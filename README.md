@@ -1,4 +1,4 @@
-# claude-in-codex
+# Codex Bridge
 
 **Use Claude and Grok models inside the OpenAI Codex app.** The installer detects your signed-in **Claude Code** and **Grok** CLIs and adds their model catalogs next to GPT. Pick a model and that chat runs through its local CLI using your existing login. GPT requests still use your ChatGPT login, through the local bridge.
 
@@ -33,7 +33,7 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 ## Setup
 
 ```bash
-git clone https://github.com/danielebogo/claude-in-codex.git && ./claude-in-codex/scripts/install.sh
+git clone https://github.com/danielebogo/codexbridge.git && ./codexbridge/scripts/install.sh
 ```
 
 Already cloned? Run `./scripts/install.sh` once from the checkout. Setup registers `codexbridge` in `~/.local/bin`, so subsequent commands work from any directory. No model JSON editing or separate Grok setup in the bridge is needed.
@@ -368,3 +368,7 @@ npm start    # run in the foreground
 ```
 
 MIT licensed.
+
+## Credits
+
+Codex Bridge builds on [EthanSK/claude-in-codex](https://github.com/EthanSK/claude-in-codex). Thanks to EthanSK and the original contributors for the Claude integration. This repository preserves their Git history and the [MIT license](LICENSE).
