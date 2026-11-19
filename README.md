@@ -63,8 +63,11 @@ When upgrading from a version without local authentication, rerun the installer 
 |---|---|
 | `codexbridge install` | Install or reinstall the bridge, discover models, and configure Codex. Restarts the service. |
 | `codexbridge add` | Discover new supported provider CLIs and refresh their model catalogs. Keeps the service and active turns running. |
+| `codexbridge doctor` | Check the launcher, running bridge, Codex route and configured provider executables. Read-only. |
 | `codexbridge uninstall` | Stop the service and restore the original Codex route. Retains the command and bridge settings for a later reinstall. |
 | `codexbridge --help` | Show available commands. |
+
+Run `codexbridge doctor` to compare this checkout with the running service, verify the configured Codex route, and see which provider executables and model routes are available. It counts routes still usable by existing chats and shows how many appear in the picker. It reports the Git revision captured when the service started, where available, and marks checkouts with local source changes. The command uses only local checks and health requests. It does not launch provider CLIs, send prompts, verify login or quota, write settings, or restart the bridge. Exit status `1` indicates a failed check. An older bridge can verify listener identity, but cannot report its running revision or loaded models. An optional provider that is absent is informational. If you updated an existing checkout with Git, run `npm ci` in that checkout to install the parser used by doctor.
 
 After installing and signing into Claude Code or Grok, run `codexbridge add`. It also refreshes models added by an existing provider. Codex sees the changes on its next model-catalog refresh. Discovery currently supports Claude Code and Grok; another provider needs its own bridge adapter.
 
@@ -343,7 +346,7 @@ Not while keeping Claude and GPT in this same model picker with this configurati
 
 ## Other platforms
 
-The server runs on Node with one WebSocket dependency. On Linux or Windows:
+The server runs on Node. On Linux or Windows:
 
 1. Run `npm ci`, then start it yourself: `node src/server.js`.
 2. Use the generated `local-auth.json` token in the `openai_base_url` line above in `~/.codex/config.toml`. Keep that config and backups private; on Windows restrict their ACLs to your account (POSIX modes are not an ACL check).

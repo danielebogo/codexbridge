@@ -13,6 +13,7 @@ const MARKER = '# Managed by codexbridge.';
 const HELP = `Usage:
   codexbridge install     Install or reinstall the bridge service
   codexbridge add         Discover newly installed providers and refresh models
+  codexbridge doctor      Inspect the bridge installation and configured providers
   codexbridge uninstall   Remove the bridge service and restore the Codex route
   codexbridge --help      Show this help
 
@@ -54,6 +55,13 @@ async function main() {
   if (command === 'setup' && args.length <= 1) { installCommand(args[0]); return; }
   if (args.length) throw new Error(HELP);
   if (['--help', '-h', 'help'].includes(command)) { console.log(HELP); return; }
+  if (command === 'doctor') {
+    const { diagnose } = await import('./doctor.js');
+    const result = await diagnose();
+    console.log(result.lines.join('\n'));
+    process.exitCode = result.exitCode;
+    return;
+  }
   if (['install', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
   if (command !== 'add') throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');

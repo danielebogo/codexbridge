@@ -18,3 +18,15 @@ export function modelsFromConfig(user) {
   }
   return models;
 }
+
+/** Resolves the same provider executables for catalog reload and read-only diagnostics. */
+export function modelRoutesFromConfig(user, env) {
+  const routes = { models: modelsFromConfig(user) };
+  for (const provider of ['claude', 'grok']) {
+    const key = `${provider}Path`;
+    const executable = env[`CODEX_CLAUDE_BRIDGE_${provider.toUpperCase()}`] || (user[key] ?? provider);
+    if (typeof executable !== 'string' || !executable.trim()) throw new Error(`Expected a non-empty ${key}`);
+    routes[key] = executable;
+  }
+  return routes;
+}

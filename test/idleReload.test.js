@@ -5,17 +5,19 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { parseMarker } from '../src/codexInput.js';
+import { checkoutRevision } from '../src/revision.js';
 
-async function startReloadBridge(t, scenario, config = {}, environment = {}) {
+async function startReloadBridge(t, scenario, config = {}, environment = {}, prepareCheckout = () => {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb reload test '));
   fs.cpSync(new URL('../src', import.meta.url), path.join(directory, 'src'), { recursive: true });
   fs.symlinkSync(new URL('../node_modules', import.meta.url).pathname, path.join(directory, 'node_modules'));
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify(config));
+  prepareCheckout(directory);
   const reservation = net.createServer();
   await new Promise((resolve) => reservation.listen(0, '127.0.0.1', resolve));
   const port = reservation.address().port;
@@ -47,6 +49,41 @@ async function startReloadBridge(t, scenario, config = {}, environment = {}) {
   const auth = JSON.parse(fs.readFileSync(path.join(directory, 'local-auth.json'), 'utf8'));
   return { directory, releaseFile, fixtureLog, child, closed, log: () => log, token: auth.token, url: `http://127.0.0.1:${port}/${auth.token}/backend-api/codex/responses` };
 }
+
+test('test_healthSnapshot_reportsBootRevisionAndLoadedCatalogWithoutRefreshing', { timeout: 8000 }, async (t) => {
+  const boot = { slug: 'claude-boot', displayName: 'Boot model', claudeModel: 'boot' };
+  const next = { slug: 'claude-next', displayName: 'Next model', claudeModel: 'next' };
+  let git;
+  let bootRevision;
+  const claudePath = new URL('./fixtures/fake-claude.js', import.meta.url).pathname;
+  const bridge = await startReloadBridge(t, 'tools', { models: [boot], claudePath }, { CODEX_CLAUDE_BRIDGE_CLAUDE: '' }, (directory) => {
+    git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+      cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    git('init', '-q');
+    git('add', 'src', 'package.json');
+    git('commit', '-qm', 'Boot');
+    bootRevision = git('rev-parse', 'HEAD');
+  });
+  const health = new URL(`/${bridge.token}/health`, bridge.url);
+  git('commit', '--allow-empty', '-qm', 'New checkout revision');
+  fs.writeFileSync(path.join(bridge.directory, 'config.json'), JSON.stringify({ models: [next], claudePath: '/missing-claude-fixture' }));
+
+  const snapshot = await (await fetch(health, { headers: { 'x-codexbridge-health-snapshot': '1' } })).json();
+
+  assert.deepEqual(snapshot.runtime, { revision: bootRevision, dirty: false });
+  assert.notEqual(snapshot.runtime.revision, git('rev-parse', 'HEAD'));
+  assert.equal(snapshot.pid, bridge.child.pid);
+  assert.equal(snapshot.diagnostics, undefined);
+  assert.deepEqual(snapshot.providers.claude, { executable: true, models: 1, selectable: 1 });
+  assert.equal(checkoutRevision(path.join(bridge.directory, 'src')), null, 'An archive inside another worktree must not inherit its revision.');
+  assert.deepEqual((await (await fetch(health)).json()).models, [next.slug]);
+  const refreshed = await (await fetch(health, { headers: { 'x-codexbridge-health-snapshot': '1' } })).json();
+  assert.deepEqual(refreshed.providers.claude, { executable: false, models: 2, selectable: 1 });
+  const publicHealth = await (await fetch(new URL('/health', bridge.url))).json();
+  assert.deepEqual(publicHealth, { ok: true });
+});
 
 test('model data hot swaps on an existing GPT WebSocket without restarting it', { timeout: 8000 }, async (t) => {
   const upstream = http.createServer((_req, res) => res.end(JSON.stringify({ models: [{ slug: 'gpt-test', visibility: 'list', priority: 1 }] })));

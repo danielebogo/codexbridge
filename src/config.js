@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { prepareLocalAuth } from './localAuth.js';
-import { modelsFromConfig } from './modelConfig.js';
+import { modelRoutesFromConfig, modelsFromConfig } from './modelConfig.js';
 
 export const BRIDGE_HOME =
   process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
@@ -25,14 +25,7 @@ function readUserConfig() {
 
 /** Reads model routes and executable paths for future turns without restarting active work. */
 export function loadModelRoutes() {
-  const user = readUserConfig();
-  const routes = { models: modelsFromConfig(user) };
-  for (const [provider, key] of [['CLAUDE', 'claudePath'], ['GROK', 'grokPath']]) {
-    const executable = process.env[`CODEX_CLAUDE_BRIDGE_${provider}`] || (user[key] ?? DEFAULTS[key]);
-    if (typeof executable !== 'string' || !executable.trim()) throw new Error(`Expected a non-empty ${key}`);
-    routes[key] = executable;
-  }
-  return routes;
+  return modelRoutesFromConfig(readUserConfig(), process.env);
 }
 
 /** Reads the model list using the same validation as live route updates. */

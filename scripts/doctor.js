@@ -1,0 +1,232 @@
+// Failure modes: missing or mismatched launcher/job, invalid local credentials
+// or route, a stale server revision, and unavailable provider executables.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { readLocalAuth } from '../src/localAuth.js';
+import { modelRoutesFromConfig } from '../src/modelConfig.js';
+import { checkoutRevision } from '../src/revision.js';
+import { findOnPath, providerLabels, providerStatus } from '../src/providerStatus.js';
+import { parse } from 'smol-toml';
+import { probeBridge } from './health-probe.js';
+
+const label = 'com.codex-claude-bridge';
+const checkoutRoot = fileURLToPath(new URL('..', import.meta.url));
+const launchdPath = '/usr/bin:/bin:/usr/sbin:/sbin';
+
+function readLaunchService() {
+  try {
+    const output = execFileSync('/bin/launchctl', ['print', `gui/${process.getuid()}/${label}`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000,
+    });
+    const args = output.match(/^\targuments = \{\n([\s\S]*?)^\t\}/m)?.[1].trim().split('\n').map((line) => line.trim());
+    const pid = Number(output.match(/^\tpid = (\d+)$/m)?.[1]);
+    if (!pid || !args?.[1]) return null;
+    const environment = output.match(/^\tenvironment = \{\n([\s\S]*?)^\t\}/m)?.[1];
+    return { pid, script: args[1], path: environment?.match(/^\s*PATH => (.+)$/m)?.[1] || launchdPath };
+  } catch {
+    return null;
+  }
+}
+
+function sameFile(left, right) {
+  try { return fs.realpathSync(left) === fs.realpathSync(right); }
+  catch { return false; }
+}
+
+function matchesLauncher(file, script) {
+  if (!file) return false;
+  try {
+    const content = fs.readFileSync(file, 'utf8');
+    const quoted = `'${script.replaceAll("'", "'\\''")}'`;
+    if (!content.startsWith('#!/bin/sh\n# Managed by codexbridge.\n')) return false;
+    const command = content.split('\n')[2] ?? '';
+    const suffix = ` ${quoted} "$@"`;
+    if (!command.startsWith('exec ') || !command.endsWith(suffix)) return false;
+    const nodeWord = command.slice('exec '.length, -suffix.length);
+    if (!/^'(?:[^'\n]|'\\'')+'$/.test(nodeWord)) return false;
+    const node = nodeWord.slice(1, -1).replaceAll("'\\''", "'");
+    return path.isAbsolute(node) && Boolean(findOnPath(node));
+  } catch { return false; }
+}
+
+function readBridgeConfig(bridgeHome, env) {
+  let config;
+  try {
+    config = JSON.parse(fs.readFileSync(path.join(bridgeHome, 'config.json'), 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    config = {};
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid bridge config');
+  const configuredPort = env.CODEX_CLAUDE_BRIDGE_PORT || (config.port ?? 18787);
+  const port = typeof configuredPort === 'string' ? Number(configuredPort) : configuredPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port');
+  return { port, ...modelRoutesFromConfig(config, env), nativeEnvironment: config.nativeEnvironment };
+}
+
+function checkProviders(add, statuses, loaded) {
+  let possible = 0;
+  for (const [provider, label] of Object.entries(providerLabels)) {
+    const status = statuses?.[provider];
+    if (![true, false, null].includes(status?.executable) || !Number.isSafeInteger(status.models) || status.models < 0 ||
+        !Number.isSafeInteger(status.selectable) || status.selectable < 0 || status.selectable > status.models) {
+      add('FAIL', `${label}: provider status unavailable.`);
+      continue;
+    }
+    const counts = `${status.models} ${loaded ? 'loaded' : 'configured'} model${status.models === 1 ? '' : 's'} (${status.selectable} in picker)`;
+    if (status.executable === null) {
+      if (status.models) possible++;
+      add(status.models ? 'WARN' : 'INFO', `${label}: CLI availability depends on the chat directory, ${counts}.`);
+    } else if (status.missingPreflight === true && status.models) {
+      add('FAIL', `${label}: a fresh CLI check cannot find the executable from the service directory, ${counts}. Set an absolute Claude executable path.`);
+    } else if (!status.executable) {
+      add(status.models ? 'FAIL' : 'INFO', `${label}: CLI unavailable in the ${loaded ? 'running' : 'configured'} service environment, ${counts}.${status.models ? ' Install it, sign in, then run codexbridge add.' : ' Optional provider skipped.'}`);
+    } else if (status.models === 0) {
+      add('INFO', `${label}: CLI found, ${counts}. Run codexbridge add to refresh the catalog.`);
+    } else {
+      possible++;
+      add('OK', `${label}: CLI found, ${counts}.`);
+    }
+  }
+  if (!possible) add('FAIL', 'No usable native provider routes found. Install and sign in to Claude Code or Grok, then run codexbridge add.');
+  add('INFO', 'Provider logins, quotas and responses were not tested.');
+}
+
+function configuredRoutePort(codexHome, auth) {
+  const config = parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), { integersAsBigInt: true });
+  const provider = config.model_provider ?? 'openai';
+  if (typeof provider !== 'string') throw new Error('Invalid model provider');
+  const route = provider === 'openai' ? config.openai_base_url : config.model_providers?.[provider]?.base_url;
+  if (typeof route !== 'string') throw new Error('Missing provider route');
+  const url = new URL(route);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password ||
+      url.search || url.hash || url.pathname !== `/${auth.token}/backend-api/codex`) {
+    throw new Error('Route mismatch');
+  }
+  const port = Number(url.port || 80);
+  if (port < 1 || port > 65535) throw new Error('Invalid Codex route port');
+  return port;
+}
+
+/** Inspects the installation without changing configuration or launching provider CLIs. */
+export async function diagnose({
+  checkout = checkoutRoot, home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService,
+} = {}) {
+  checkout = fs.realpathSync(checkout);
+  const lines = [`Codex Bridge doctor`, `Checkout: ${checkout}`];
+  let exitCode = 0;
+  function add(level, message) {
+    lines.push(`[${level}] ${message}`);
+    if (level === 'FAIL') exitCode = 1;
+  }
+
+  const mac = platform === 'darwin';
+  const current = checkoutRevision(checkout);
+  const launcher = findOnPath('codexbridge', env.PATH, platform);
+  if (matchesLauncher(launcher, path.join(checkout, 'scripts/codexbridge.js'))) add('OK', `Launcher: ${launcher}`);
+  else if (mac) add('FAIL', 'Launcher missing from PATH, points elsewhere or its Node executable is unavailable. Run node scripts/codexbridge.js setup from this checkout and check PATH.');
+  else add('INFO', 'Managed launcher not found. For a manual installation, run node scripts/codexbridge.js doctor from this checkout.');
+
+  const service = mac ? readService() : null;
+  const script = path.join(checkout, 'src/server.js');
+  if (mac && !service) add('FAIL', 'Bridge LaunchAgent is not running. Run ./scripts/install.sh from this checkout.');
+  else if (service && !sameFile(service.script, script)) {
+    add('FAIL', 'Bridge LaunchAgent uses another checkout. Run ./scripts/install.sh from this checkout when chats are idle.');
+    if (typeof service.script === 'string') add('INFO', `LaunchAgent script: ${service.script}`);
+  } else if (service) add('OK', `LaunchAgent: ${service.script}`);
+
+  // The installer sets HOME and PATH for launchd and uses the standard bridge
+  // directory. Shell-only bridge overrides do not affect that service.
+  const bridgeHome = (!mac && env.CODEX_CLAUDE_BRIDGE_HOME) || path.join(home, '.codex-claude-bridge');
+  const codexHome = env.CODEX_HOME || path.join(home, '.codex');
+  let bridge;
+  try { bridge = readBridgeConfig(bridgeHome, mac ? {} : env); }
+  catch { add('FAIL', 'Bridge configuration is invalid. Check the port, model catalog and provider executable paths in config.json.'); }
+
+  let auth;
+  try { auth = readLocalAuth(bridgeHome); }
+  catch (error) {
+    if (error.code === 'ENOENT') {
+      const start = mac ? './scripts/install.sh' : 'node src/server.js';
+      add('FAIL', `Local bridge credentials are missing. Run ${start} from this checkout when chats are idle.`);
+    } else {
+      add('FAIL', 'Local bridge credentials are invalid. Check the ownership, permissions and contents of the bridge directory and local-auth.json.');
+    }
+  }
+
+  let routePort;
+  if (auth) {
+    try { routePort = configuredRoutePort(codexHome, auth); }
+    catch { add('FAIL', 'Codex route is missing, unreadable or points elsewhere. Check the selected provider in config.toml before reinstalling.'); }
+  }
+
+  let health;
+  let listenerPort;
+  let legacyPort;
+  let wrongPid = false;
+  if (auth) {
+    const ports = new Set([routePort, bridge?.port].filter(Boolean));
+    for (const port of ports) {
+      try {
+        const status = await probeBridge(auth, port, { status: true });
+        if (status !== null && (status?.ok !== true || !Number.isSafeInteger(status.pid) || status.pid < 1)) continue;
+        if (service && status === null) {
+          // Installation credentials can be shared by more than one process.
+          legacyPort ??= port;
+          continue;
+        }
+        if (service && status && status.pid !== service.pid) {
+          wrongPid = true;
+          continue;
+        }
+        health = status;
+        listenerPort = port;
+        break;
+      } catch { /* Try the configured port if the persisted Codex route is stale. */ }
+    }
+    if (!listenerPort && legacyPort) {
+      listenerPort = legacyPort;
+      health = null;
+      add('WARN', 'The legacy listener proved installation identity, but its ownership by the LaunchAgent is unverified.');
+    }
+    if (listenerPort) {
+      add('OK', `Bridge health: responding on port ${listenerPort}.`);
+      if (routePort === listenerPort) {
+        if (service && health === null) add('INFO', 'Codex route reaches the verified legacy listener.');
+        else add('OK', 'Codex route matches this installation.');
+        if (bridge && routePort !== bridge.port) {
+          const apply = mac
+            ? `Run CODEX_CLAUDE_BRIDGE_PORT=${bridge.port} ./scripts/install.sh when chats are idle to apply the configured port.`
+            : `When chats are idle, restart the manual bridge with node src/server.js and update Codex to use port ${bridge.port}.`;
+          add('WARN', `The bridge uses port ${routePort}, but the local configuration specifies ${bridge.port}. ${apply}`);
+        }
+      } else if (routePort) {
+        add('FAIL', `Codex route uses port ${routePort}, but the bridge answered on ${listenerPort}. Point Codex at the running bridge port.`);
+      }
+    } else if (ports.size) {
+      add('FAIL', wrongPid
+        ? 'The verified listener differs from the LaunchAgent. Check which bridge process owns the configured port.'
+        : 'Could not verify the bridge listener. Check the bridge log and restart the service when chats are idle.');
+    }
+  }
+
+  const validRevision = (revision) => typeof revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision);
+  const running = validRevision(health?.runtime?.revision) ? health.runtime : null;
+  if (health === null) add('WARN', 'Running revision and model routes are unavailable. This older bridge only verifies listener identity.');
+  else if (health && !running) add('WARN', 'Running revision unavailable. The service could not identify a Git checkout at startup.');
+  else if (running) add('INFO', `Running revision: ${running.revision}${running.dirty ? ' (started with local source changes)' : ''}.`);
+  if (current) {
+    add('INFO', `Checkout revision: ${current.revision}${current.dirty ? ' (local source changes)' : ''}.`);
+    if (running?.revision && running.revision !== current.revision) add('WARN', 'Running revision differs from this checkout. Restart the bridge when chats are idle if you want to load this version.');
+    else if (running?.dirty || current.dirty) add('WARN', 'Local source changes prevent an exact comparison of loaded code and checkout.');
+  }
+  if (health) checkProviders(add, health.providers, true);
+  else if (bridge) {
+    const searchPath = mac ? service?.path || launchdPath : env.PATH;
+    checkProviders(add, providerStatus(bridge, { PATH: searchPath }, bridge.models, { platform }), false);
+  }
+  return { lines, exitCode };
+}

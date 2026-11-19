@@ -68,12 +68,13 @@ export function authenticatedPath(pathname, token) {
 }
 
 /** Proves possession without sending the secret to a potentially spoofed listener. */
-export function healthProof(auth, challenge, port) {
-  const message = JSON.stringify(['ccb-health-v1', challenge, Number(port), auth.installationId]);
+export function healthProof(auth, challenge, port, scope) {
+  const protocol = scope === 'doctor' ? 'ccb-health-doctor-v1' : 'ccb-health-v1';
+  const message = JSON.stringify([protocol, challenge, Number(port), auth.installationId]);
   return { installationId: auth.installationId, proof: crypto.createHmac('sha256', auth.token).update(message).digest('hex') };
 }
 
-export function verifyHealthProof(auth, challenge, port, response) {
+export function verifyHealthProof(auth, challenge, port, response, scope) {
   if (response?.installationId !== auth.installationId || !TOKEN.test(response?.proof)) return false;
-  return crypto.timingSafeEqual(Buffer.from(response.proof), Buffer.from(healthProof(auth, challenge, port).proof));
+  return crypto.timingSafeEqual(Buffer.from(response.proof), Buffer.from(healthProof(auth, challenge, port, scope).proof));
 }

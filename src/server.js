@@ -22,6 +22,8 @@ import { DEFAULT_LIMITS, RequestError, readBody, decodeBody } from './requestLim
 import { createDebugDumper } from './debugDumps.js';
 import { ResourceBudget, webSocketResourceCeiling, webSocketTransportBytes, withResponseLease } from './resourceBudget.js';
 import { reserveContinuation } from './continuationBudget.js';
+import { checkoutRevision } from './revision.js';
+import { providerStatus } from './providerStatus.js';
 
 export { decodeBody } from './requestLimits.js';
 
@@ -120,7 +122,7 @@ export function isAgentTurn(body) {
   );
 }
 
-export function createBridge(initialConfig, state = new State()) {
+export function createBridge(initialConfig, state = new State(), runtime = null) {
   let config = initialConfig ?? loadConfig();
   const auth = validateLocalAuth(config.localAuth);
   const limits = { ...DEFAULT_LIMITS, ...config.limits };
@@ -782,17 +784,21 @@ export function createBridge(initialConfig, state = new State()) {
     if (url.pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
       const challenge = url.searchParams.get('challenge');
-      return res.end(JSON.stringify(/^[a-f0-9]{64}$/.test(challenge || '') ? healthProof(auth, challenge, req.socket.localPort) : { ok: true }));
+      return res.end(JSON.stringify(/^[a-f0-9]{64}$/.test(challenge || '') ? healthProof(auth, challenge, req.socket.localPort, url.searchParams.get('scope')) : { ok: true }));
     }
     const pathname = authenticatedPath(url.pathname, auth.token);
     if (pathname === null) {
       res.writeHead(401, { connection: 'close' });
       return res.end();
     }
+    if (pathname === '/health' && req.headers['x-codexbridge-health-snapshot'] === '1') {
+      // Read the loaded state without refreshing model routes or pruning diagnostics.
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, pid: process.pid, runtime, providers: providerStatus(config, process.env, claudeSlugs.values(), { cwd: process.cwd() }) }));
+    }
     refreshModels();
     if (pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      // Counts, sizes, IDs and ages only: running/waiting Claude processes, sockets, cached context and state writes.
       return res.end(JSON.stringify({ ok: true, models: config.models.map((m) => m.slug), diagnostics: diagnosticsSnapshot({ state }) }));
     }
     if (pathname !== BASE_PATH && !pathname.startsWith(`${BASE_PATH}/`)) {
@@ -908,7 +914,8 @@ export function createBridge(initialConfig, state = new State()) {
 
 const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
 if (isMain) {
-  const { server, log, config, state } = createBridge();
+  const runtime = checkoutRevision(fileURLToPath(new URL('..', import.meta.url)));
+  const { server, log, config, state } = createBridge(undefined, undefined, runtime);
   for (const provider of new Set(config.models.map(providerForModel))) {
     const key = provider === 'grok' ? 'grokPath' : 'claudePath';
     claudeCapabilities(config[key]).then((caps) => {
