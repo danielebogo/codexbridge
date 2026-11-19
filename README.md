@@ -33,10 +33,10 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 ## Setup
 
 ```bash
-git clone https://github.com/danielebogo/codexbridge.git && ./codexbridge/scripts/install.sh
+git clone https://github.com/danielebogo/codexbridge.git && cd codexbridge && bash ./scripts/install.sh
 ```
 
-Already cloned? Run `./scripts/install.sh` once from the checkout. Setup registers `codexbridge` in `~/.local/bin`, so subsequent commands work from any directory. No model JSON editing or separate Grok setup in the bridge is needed.
+Already cloned? Run `bash ./scripts/install.sh` once from the checkout. Setup registers `codexbridge` in `~/.local/bin`, so subsequent commands work from any directory. No model JSON editing or separate Grok setup in the bridge is needed.
 
 Then **quit Codex completely (Cmd+Q) and reopen it**. Open the model picker: the detected Claude/Grok models are listed after GPT. Pick one and send a message. Provider installation and login are prerequisites; setup reports a missing or logged-out CLI and can continue with another ready provider. If neither is ready, it stops before changing the service or Codex route.
 
@@ -308,7 +308,7 @@ The bridge passes `--dangerously-skip-permissions` on both new and resumed turns
 - **The picker shrinks to GPT-5.5, Opus and Fable, or the current model says Custom.** Older Codex clients receive a different GPT catalogue from newer desktop clients. Earlier bridge versions kept one shared fallback, so an older client could replace the desktop's list during an upstream outage. The bridge now keeps successful catalogues separately by endpoint, request query (including client version) and account context. If no matching cached list exists, it returns a catalogue error instead of a successful incomplete list. Update/reload the bridge, then reopen the affected chat's picker after Codex refreshes its model list. A different client's success does not establish that this chat refreshed.
 
 - **Claude models don't show in the picker.** Quit Codex completely (Cmd+Q) and reopen it. Check `curl http://127.0.0.1:18787/health` and that `~/.codex/config.toml` starts with the `openai_base_url` line.
-- **The installer says the port is in use.** Something else is on 18787; the installer names it. Run `CODEX_CLAUDE_BRIDGE_PORT=18888 ./scripts/install.sh`. Reinstalling also updates the existing bridge-managed Codex route to the new port, preserving other settings. The default isn't 8787 because that's `wrangler dev`'s default.
+- **The installer says the port is in use.** Something else is on 18787; the installer names it. Run `CODEX_CLAUDE_BRIDGE_PORT=18888 bash ./scripts/install.sh`. Reinstalling also updates the existing bridge-managed Codex route to the new port, preserving other settings. The default isn't 8787 because that's `wrangler dev`'s default.
 - **Claude is selected but GPT answers.** Update the bridge (`git pull`); Codex's request format changes between versions. Then check the log for `claude turn model=…` lines.
 - **"Couldn't start Claude Code" while the CLI works.** Check `claude --help` and `claude auth status` separately. Older bridge versions permanently cached a failed 15-second startup probe, so a slow CLI startup could block every subsequent Claude turn until the bridge restarted. Current versions cache only successful probes, scoped to the executable path; a failed probe is checked again on the next request. Update and restart an older running service at a safe boundary. A capability-probe failure does not establish that login expired.
 - **"Claude Code stopped: …" in a reply.** That's Claude Code's own error (auth, usage limit, unknown model name). Run the same model in a terminal with `claude -p --model <name> "hi"` to see it directly.
