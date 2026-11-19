@@ -132,9 +132,9 @@ export async function diagnose({
 
   const service = mac ? readService() : null;
   const script = path.join(checkout, 'src/server.js');
-  if (mac && !service) add('FAIL', 'Bridge LaunchAgent is not running. Run ./scripts/install.sh from this checkout.');
+  if (mac && !service) add('FAIL', 'Bridge LaunchAgent is not running. Run bash ./scripts/install.sh from this checkout.');
   else if (service && !sameFile(service.script, script)) {
-    add('FAIL', 'Bridge LaunchAgent uses another checkout. Run ./scripts/install.sh from this checkout when chats are idle.');
+    add('FAIL', 'Bridge LaunchAgent uses another checkout. Run bash ./scripts/install.sh from this checkout when chats are idle.');
     if (typeof service.script === 'string') add('INFO', `LaunchAgent script: ${service.script}`);
   } else if (service) add('OK', `LaunchAgent: ${service.script}`);
 
@@ -150,7 +150,7 @@ export async function diagnose({
   try { auth = readLocalAuth(bridgeHome); }
   catch (error) {
     if (error.code === 'ENOENT') {
-      const start = mac ? './scripts/install.sh' : 'node src/server.js';
+      const start = mac ? 'bash ./scripts/install.sh' : 'node src/server.js';
       add('FAIL', `Local bridge credentials are missing. Run ${start} from this checkout when chats are idle.`);
     } else {
       add('FAIL', 'Local bridge credentials are invalid. Check the ownership, permissions and contents of the bridge directory and local-auth.json.');
@@ -199,7 +199,7 @@ export async function diagnose({
         else add('OK', 'Codex route matches this installation.');
         if (bridge && routePort !== bridge.port) {
           const apply = mac
-            ? `Run CODEX_CLAUDE_BRIDGE_PORT=${bridge.port} ./scripts/install.sh when chats are idle to apply the configured port.`
+            ? `Run CODEX_CLAUDE_BRIDGE_PORT=${bridge.port} bash ./scripts/install.sh when chats are idle to apply the configured port.`
             : `When chats are idle, restart the manual bridge with node src/server.js and update Codex to use port ${bridge.port}.`;
           add('WARN', `The bridge uses port ${routePort}, but the local configuration specifies ${bridge.port}. ${apply}`);
         }

@@ -347,7 +347,7 @@ test('test_doctor_portDrift_usesPersistedCodexRouteAndWarns', async (t) => {
 
   assert.equal(result.exitCode, 0, output(result));
   assert.match(output(result), /warn[^\n]*port/i);
-  assert.ok(output(result).includes(`CODEX_CLAUDE_BRIDGE_PORT=${configured.port} ./scripts/install.sh`));
+  assert.ok(output(result).includes(`CODEX_CLAUDE_BRIDGE_PORT=${configured.port} bash ./scripts/install.sh`));
   assert.equal(configured.requests.length, 0);
   assert.equal(active.requests.length, 2);
   assertDoctorChallenge(active.requests[0], f.localAuth.token);
