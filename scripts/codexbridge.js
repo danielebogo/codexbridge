@@ -7,18 +7,21 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { prepareInstallation, writeModelConfig } from './discover-models.js';
+import { modelsFromConfig } from '../src/modelConfig.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MARKER = '# Managed by codexbridge.';
 const HELP = `Usage:
   codexbridge install     Install or reinstall the bridge service
   codexbridge add         Discover newly installed providers and refresh models
+  codexbridge list        List bridge model IDs and picker visibility
+  codexbridge remove <name>  Hide a model ID or provider (claude or grok) from the picker
   codexbridge doctor      Inspect the bridge installation and configured providers
   codexbridge uninstall   Remove the bridge service and restore the Codex route
   codexbridge --help      Show this help
 
 Run add after installing and signing in to a supported CLI (Claude Code or Grok).
-It updates model configuration without reinstalling or restarting the service.
+It restores hidden models it rediscovers without restarting the service.
 `;
 
 /** Installs a user-owned launcher, preserving any unrelated command of that name. */
@@ -49,11 +52,43 @@ function runScript(command) {
   });
 }
 
+function manageCatalog(command, configFile, name) {
+  let config;
+  try { config = JSON.parse(fs.readFileSync(configFile, 'utf8')); }
+  catch { throw new Error('Could not read bridge config.json. Check that it is readable and contains valid JSON.'); }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected a bridge configuration object.');
+  const models = modelsFromConfig(config);
+  const provider = (model) => model.provider ?? 'claude';
+  const hidden = (model) => model.hidden || model.discoveryHidden;
+
+  if (command === 'list') {
+    if (!models.length) { console.log('No bridge models configured. Run codexbridge add to discover models.'); return; }
+    console.log('MODEL ID\tPROVIDER\tPICKER');
+    for (const model of models) {
+      const id = /[\s\p{Cc}]/u.test(model.slug) ? JSON.stringify(model.slug) : model.slug;
+      console.log([id, provider(model), hidden(model) ? 'hidden' : 'visible'].join('\t'));
+    }
+    return;
+  }
+
+  const matches = ['claude', 'grok'].includes(name)
+    ? models.filter((model) => provider(model) === name)
+    : models.filter((model) => model.slug === name);
+  if (!matches.length) throw new Error(`No configured model or provider named ${JSON.stringify(name)}. Run codexbridge list for model IDs.`);
+  const visible = matches.filter((model) => !hidden(model));
+  if (!visible.length) { console.log('Matching models are already hidden from the picker.'); return; }
+
+  for (const model of visible) model.discoveryHidden = true;
+  writeModelConfig(configFile, { ...config, models });
+  console.log(`Hid ${visible.length} model${visible.length === 1 ? '' : 's'} from the picker. Existing chats can still use them.`);
+  console.log('Changes apply when Codex refreshes its model list. Run codexbridge add to restore models the provider lists.');
+}
+
 async function main() {
   const [command = '--help', ...args] = process.argv.slice(2);
   // setup is also used by install.sh before any service or Codex-route mutation.
   if (command === 'setup' && args.length <= 1) { installCommand(args[0]); return; }
-  if (args.length) throw new Error(HELP);
+  if (command === 'remove' ? args.length !== 1 || !args[0].trim() : args.length) throw new Error(HELP);
   if (['--help', '-h', 'help'].includes(command)) { console.log(HELP); return; }
   if (command === 'doctor') {
     const { diagnose } = await import('./doctor.js');
@@ -63,10 +98,11 @@ async function main() {
     return;
   }
   if (['install', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
-  if (command !== 'add') throw new Error(`Unknown command: ${command}\n${HELP}`);
+  if (!['add', 'list', 'remove'].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');
   if (!fs.existsSync(configFile)) throw new Error('Bridge configuration not found. Run codexbridge install first.');
+  if (command !== 'add') { manageCatalog(command, configFile, args[0]); return; }
   const result = await prepareInstallation(configFile);
   writeModelConfig(configFile, result.config);
   for (const warning of result.warnings) console.error(warning);

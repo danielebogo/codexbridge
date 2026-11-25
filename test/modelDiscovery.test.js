@@ -3,8 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { discoverProvider, prepareInstallation } from '../scripts/discover-models.js';
 import { claudeEntries } from '../src/catalog.js';
+
+const run = promisify(execFile);
+const command = fileURLToPath(new URL('../scripts/codexbridge.js', import.meta.url));
 
 function fixture(t, providers = ['claude', 'grok'], data = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-discovery-'));
@@ -16,7 +22,10 @@ function fixture(t, providers = ['claude', 'grok'], data = {}) {
   const configFile = path.join(directory, 'config.json');
   const record = path.join(directory, 'calls.jsonl');
   const options = { home: directory, env: { PATH: bin, DISCOVERY_FIXTURE: JSON.stringify({ ...data, record }), XAI_API_KEY: 'must-be-removed' }, timeoutMs: 5000 };
-  return { directory, bin, configFile, record, options, prepare: () => prepareInstallation(configFile, 18787, options) };
+  const cli = (...args) => run(process.execPath, [command, ...args], {
+    env: { ...options.env, HOME: directory, CODEX_CLAUDE_BRIDGE_HOME: directory },
+  });
+  return { directory, bin, configFile, record, options, cli, prepare: () => prepareInstallation(configFile, 18787, options) };
 }
 
 test('test_discovery_bothProviders_returnsPinnedModelsAndNativeCapabilitiesWithoutPrompts', async (t) => {
@@ -174,4 +183,67 @@ test('test_discovery_persistedClaudeLogin_ignoresShellOnlyOverrides', async (t) 
   assert.ok(result.providers.some((provider) => provider.provider === 'claude'));
   const calls = fs.readFileSync(f.record, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(calls.some((call) => call.hasClaudeOverrides), false);
+});
+
+
+const grok = { slug: 'grok-4.7', displayName: 'Grok 4.7', provider: 'grok', model: 'grok-4.7', discovered: true };
+const retired = { ...grok, slug: 'grok-4.6', model: 'grok-4.6' };
+const claude = { slug: 'claude-opus', displayName: 'Claude Opus', claudeModel: 'claude-opus', hidden: true };
+const manual = { ...grok, slug: 'my-grok', discovered: false, priority: 10 };
+
+test('test_list_configuredModels_displaysCopyableSlugsAndPickerVisibilityWithoutChangingConfig', async (t) => {
+  const f = fixture(t);
+  const original = JSON.stringify({ models: [grok, claude, { ...retired, discoveryHidden: true }] });
+  fs.writeFileSync(f.configFile, original);
+
+  const { stdout } = await f.cli('list');
+
+  assert.match(stdout, /^grok-4\.7\s+grok\s+visible$/m);
+  assert.match(stdout, /^grok-4\.6\s+grok\s+hidden$/m);
+  assert.match(stdout, /^claude-opus\s+claude\s+hidden$/m);
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+  assert.equal(fs.existsSync(f.record), false);
+});
+
+test('test_remove_modelSlug_hidesOnlySelectedModelAndPreservesItsRoute', async (t) => {
+  const f = fixture(t);
+  const config = { models: [grok, retired, claude], extraSystemPrompt: 'keep' };
+  fs.writeFileSync(f.configFile, JSON.stringify(config));
+
+  await f.cli('remove', 'grok-4.7');
+
+  const saved = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+  assert.deepEqual(saved, { ...config, models: [{ ...grok, discoveryHidden: true }, retired, claude] });
+  const entries = claudeEntries(saved, { contextWindow: () => null });
+  assert.equal(entries.find((entry) => entry.slug === grok.slug).visibility, 'hide');
+  assert.ok(entries.find((entry) => entry.slug === grok.slug).supported_in_api);
+  assert.equal(fs.existsSync(f.record), false);
+});
+
+test('test_remove_provider_addRestoresRediscoveredRoutesAndPreservesExplicitVisibility', async (t) => {
+  const f = fixture(t, ['grok']);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok, retired, claude, manual] }));
+
+  await f.cli('remove', 'grok');
+  const removed = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+  assert.deepEqual(removed.models, [{ ...grok, discoveryHidden: true }, { ...retired, discoveryHidden: true }, claude, { ...manual, discoveryHidden: true }]);
+  assert.equal(fs.existsSync(f.record), false);
+  await f.cli('add');
+
+  const restored = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+  assert.deepEqual(restored.models.find((model) => model.slug === manual.slug), manual);
+  assert.deepEqual(restored.models.find((model) => model.slug === claude.slug), claude);
+  assert.equal(restored.models.find((model) => model.slug === grok.slug).discoveryHidden, undefined);
+  assert.equal(restored.models.find((model) => model.slug === retired.slug).discoveryHidden, true);
+});
+
+test('test_remove_unknownName_failsWithoutModifyingConfig', async (t) => {
+  const f = fixture(t);
+  const original = JSON.stringify({ models: [grok] });
+  fs.writeFileSync(f.configFile, original);
+
+  await assert.rejects(f.cli('remove', 'unknown'), /codexbridge list/);
+
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+  assert.equal(fs.existsSync(f.record), false);
 });

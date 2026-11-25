@@ -176,10 +176,9 @@ export async function prepareInstallation(configFile, port, options = {}) {
     for (const model of result.models) {
       const matches = models.filter((old) => (old.provider ?? 'claude') === model.provider && (old.model ?? old.claudeModel) === model.model);
       if (matches.length) {
-        for (const old of matches) if (old.discovered) {
-          // Keep manual labels, hidden flags and defaults; refresh capabilities
-          // and availability only on routes owned by automatic discovery.
-          delete old.discoveryHidden;
+        for (const old of matches) {
+          delete old.discoveryHidden; // Restore matching routes hidden by remove or a previous discovery.
+          if (!old.discovered) continue; // Preserve the settings of manual routes.
           for (const key of ['reasoningEfforts', 'contextWindow']) {
             delete old[key];
             if (model[key] !== undefined) old[key] = model[key];

@@ -21,3 +21,5 @@
 - Codex keeps idle/prewarmed WebSockets open. Do not impose a small default connection-count cap or evict seemingly idle sockets that may have requests in flight. Admit client and upstream transport overhead against the shared resource budget, preserve explicit operator caps, and verify more than 64 connections alongside an existing stream. Failed/aborted upgrades must release transport admission only after transport closure. Idle transport admission always uses the global budget, never a waiting turn's continuation credit; verify both HTTP and WebSocket tool results with unrelated prewarms held open.
 
 - Diagnose the launcher, loaded process revision, selected route and provider executable availability separately. Use a fresh health proof on the same connection before sending the local bearer capability, and keep diagnostics read-only and free of provider prompts.
+
+- CLI model removal is a picker visibility change. Preserve route IDs for existing chats and explicit user visibility settings; rediscovery restores only matching native models.
