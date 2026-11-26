@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { configureRoute } from '../scripts/configure-route.js';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
 import { healthProof, readLocalAuth } from '../src/localAuth.js';
 
@@ -221,4 +222,103 @@ for (const providers of [[], ['grok']]) test('installer rejects absent or logged
   assert.equal(fs.readFileSync(installer.config, 'utf8'), original);
   assert.equal(fs.existsSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist')), false);
   assert.doesNotMatch(result.stderr, /private-token-do-not-print/);
+});
+
+async function isolatedAppMigration(t, { failBootstrap = false } = {}) {
+  const installer = await isolatedInstaller(t, 'valid', ['grok']);
+  const previous = fs.realpathSync(path.dirname(installer.bin));
+  const contents = path.join(previous, 'Applications/Codex Bridge.app/Contents');
+  const payload = path.join(contents, 'Resources/bridge');
+  const runtime = path.join(contents, 'Helpers/node');
+  fs.mkdirSync(path.dirname(runtime), { recursive: true });
+  fs.symlinkSync(process.execPath, runtime);
+  fs.mkdirSync(payload, { recursive: true });
+  fs.cpSync(path.join(previous, 'scripts'), path.join(payload, 'scripts'), { recursive: true });
+  fs.cpSync(new URL('../src', import.meta.url), path.join(payload, 'src'), { recursive: true });
+  fs.copyFileSync(path.join(previous, 'package.json'), path.join(payload, 'package.json'));
+  fs.symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), path.join(payload, 'node_modules'));
+  for (const name of ['app-state.js', 'migrate-app.sh', 'doctor.js']) {
+    const source = fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
+    fs.writeFileSync(path.join(payload, 'scripts', name), source
+      .replace(/\$HOME\b/g, '$TEST_INSTALLER_HOME')
+      .replace('const home = os.homedir();', 'const home = process.env.TEST_INSTALLER_HOME;'));
+  }
+
+  fs.writeFileSync(installer.config, '');
+  fs.writeFileSync(path.join(previous, 'src/server.js'), '');
+  const installed = await installer.run('install.sh');
+  assert.equal(installed.status, 0, installed.stderr);
+  const plist = path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist');
+  const service = path.join(previous, 'loaded-runtime');
+  const oldRuntime = execFileSync('/usr/bin/plutil', ['-extract', 'ProgramArguments.0', 'raw', '-o', '-', plist], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(service, oldRuntime);
+  fs.writeFileSync(path.join(installer.bin, 'launchctl'), `#!/bin/sh
+set -eu
+case "$1" in
+  print) test -f "$MIGRATION_SERVICE";;
+  bootout) rm -f "$MIGRATION_SERVICE";;
+  bootstrap)
+    runtime="$(plutil -extract ProgramArguments.0 raw -o - "$3")"
+    if [ "$MIGRATION_FAIL_BOOTSTRAP" = yes ] && [ "$runtime" = "$MIGRATION_APP_NODE" ]; then exit 1; fi
+    printf '%s' "$runtime" > "$MIGRATION_SERVICE"
+    ;;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
+  const stateFiles = [
+    installer.config,
+    path.join(installer.home, '.codex-claude-bridge/config.json'),
+    path.join(installer.home, '.codex-claude-bridge/local-auth.json'),
+  ];
+  const invoke = () => installer.run(path.relative(path.join(previous, 'scripts'), path.join(payload, 'scripts/migrate-app.sh')), {
+    MIGRATION_SERVICE: service,
+    MIGRATION_APP_NODE: runtime,
+    MIGRATION_FAIL_BOOTSTRAP: failBootstrap ? 'yes' : 'no',
+  });
+  return { ...installer, invoke, stateFiles, runtime, payload, oldRuntime, plist, service };
+}
+
+test('app migration adopts the embedded runtime without changing existing Codex or model state', { skip: process.platform !== 'darwin' }, async (t) => {
+  const fixture = await isolatedAppMigration(t);
+  const before = fixture.stateFiles.map((file) => fs.readFileSync(file));
+  const requestsBefore = fixture.healthRequests.length;
+
+  const result = await fixture.invoke();
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.runtime);
+  const job = fs.readFileSync(fixture.plist, 'utf8');
+  assert.ok(job.includes(path.join(fixture.payload, 'src/server.js')));
+  assert.ok(job.includes(`${path.dirname(fixture.runtime)}:`));
+  assert.ok(fs.readFileSync(path.join(fixture.home, '.local/bin/codexbridge'), 'utf8').includes(path.join(fixture.payload, 'scripts/codexbridge.js')));
+  assert.deepEqual(fixture.stateFiles.map((file) => fs.readFileSync(file)), before);
+  assert.equal(fixture.healthRequests.length, requestsBefore + 1);
+});
+
+test('app migration restores the original LaunchAgent when loading the app service fails', { skip: process.platform !== 'darwin' }, async (t) => {
+  const fixture = await isolatedAppMigration(t, { failBootstrap: true });
+  const files = [...fixture.stateFiles, fixture.plist];
+  const before = files.map((file) => fs.readFileSync(file));
+
+  const result = await fixture.invoke();
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /The previous bridge is running again/);
+  assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.oldRuntime);
+  assert.deepEqual(files.map((file) => fs.readFileSync(file)), before);
+});
+
+test('app migration leaves the running bridge alone if Codex points at another route', { skip: process.platform !== 'darwin' }, async (t) => {
+  const fixture = await isolatedAppMigration(t);
+  fs.writeFileSync(fixture.config, 'openai_base_url = "https://chatgpt.com/backend-api/codex"\n');
+  const job = fs.readFileSync(fixture.plist);
+  const requestsBefore = fixture.healthRequests.length;
+
+  const result = await fixture.invoke();
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Could not verify the existing Codex route/);
+  assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.oldRuntime);
+  assert.deepEqual(fs.readFileSync(fixture.plist), job);
+  assert.equal(fixture.healthRequests.length, requestsBefore);
 });

@@ -1,0 +1,40 @@
+// Structured state for the macOS menu. Reads the existing installation only.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { configuredRoutePort, serviceStatus } from './doctor.js';
+import { readLocalAuth } from '../src/localAuth.js';
+import { modelsFromConfig } from '../src/modelConfig.js';
+
+const home = os.homedir();
+const directory = path.join(home, '.codex-claude-bridge');
+
+try {
+  if (process.argv[2] === 'check-migration') {
+    let port;
+    try {
+      port = configuredRoutePort(path.join(home, '.codex'), readLocalAuth(directory));
+    } catch {
+      throw new Error('Could not verify the existing Codex route. Run codexbridge doctor before migrating.');
+    }
+    if (port !== Number(process.argv[3])) throw new Error('Codex points to a different bridge port. Run codexbridge doctor before migrating.');
+  } else {
+    const service = await serviceStatus();
+    let models = [];
+    try {
+      const config = JSON.parse(fs.readFileSync(path.join(directory, 'config.json'), 'utf8'));
+      models = modelsFromConfig(config).map((model) => ({
+        id: model.slug,
+        name: model.displayName,
+        provider: model.provider ?? 'claude',
+        visible: !(model.hidden || model.discoveryHidden),
+      }));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw new Error('The bridge model configuration could not be read.');
+    }
+    console.log(JSON.stringify({ ...service, models }));
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

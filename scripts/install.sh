@@ -5,7 +5,7 @@
 set -euo pipefail
 umask 077
 
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 source "$DIR/scripts/launch-agent.sh"
 PORT="${CODEX_CLAUDE_BRIDGE_PORT:-18787}"
 LABEL="com.codex-claude-bridge"
@@ -21,12 +21,16 @@ die() { printf '\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "CODEX_CLAUDE_BRIDGE_PORT must be an integer from 1 to 65535."
 
 # --- find Node (login shell so nvm/homebrew PATHs are loaded) ----------------
-NODE="$(command -v node || true)"
-[ -z "$NODE" ] && NODE="$(zsh -lic 'command -v node' 2>/dev/null | tail -1 || true)"
-[ -x "$NODE" ] || die "node not found. Install Node 22+ (brew install node)."
-# Resolve version-manager shims before generating paths for launchd. Use the
-# Homebrew formula's stable opt path so upgrades can replace the old keg.
-NODE="$("$NODE" "$DIR/scripts/node-runtime.js")"
+BUNDLED_NODE="$DIR/../../Helpers/node"
+if [ -x "$BUNDLED_NODE" ]; then
+  NODE="$(cd "$(dirname "$BUNDLED_NODE")" && pwd -P)/node"
+  [ -f "$DIR/node_modules/ws/package.json" ] && [ -f "$DIR/node_modules/smol-toml/package.json" ] || die "App dependencies are missing. Install a fresh copy of Codex Bridge."
+else
+  NODE="$(command -v node || true)"
+  [ -z "$NODE" ] && NODE="$(zsh -lic 'command -v node' 2>/dev/null | tail -1 || true)"
+  [ -x "$NODE" ] || die "node not found. Install Node 22+ (brew install node)."
+  NODE="$("$NODE" "$DIR/scripts/node-runtime.js")"
+fi
 [ -x "$NODE" ] || die "could not resolve an executable Node runtime (got '$NODE')."
 NODE_MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]')"
 [ "$NODE_MAJOR" -ge 20 ] || die "Node $("$NODE" -v) is too old; need 20+."
@@ -37,8 +41,10 @@ say "node: $NODE ($("$NODE" -v))"
 
 # The bridge inspects each WebSocket message so a GPT-prewarmed side chat can
 # switch to Claude without sending that Claude request to OpenAI.
-command -v npm >/dev/null 2>&1 || die "npm not found. Install npm alongside Node.js."
-npm ci --omit=dev --prefix "$DIR"
+if [ ! -x "$BUNDLED_NODE" ]; then
+  command -v npm >/dev/null 2>&1 || die "npm not found. Install npm alongside Node.js."
+  npm ci --omit=dev --prefix "$DIR"
+fi
 
 # Reject unsupported routes before changing a service or its configuration.
 mkdir -p "$(dirname "$CODEX_CONFIG")"

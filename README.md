@@ -30,7 +30,15 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 - At least one provider CLI installed and signed in: **Claude Code** (`claude auth login`) or **Grok Build** (`grok`). You can use Grok without installing Claude.
 - **Node.js 22.15+** (Node 20+ works too; the installer then turns off Codex's request compression, which older Node can't decode)
 
-## Setup
+## macOS menu bar app (Apple Silicon)
+
+Open the DMG, drag **Codex Bridge** to **Applications**, then open the installed app. In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
+
+Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Use the minus button on a model to hide it from the picker. Existing chats can keep using its route. The bridge runs at login independently of the menu bar app.
+
+The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
+
+## CLI setup
 
 ```bash
 git clone https://github.com/danielebogo/codexbridge.git && cd codexbridge && bash ./scripts/install.sh

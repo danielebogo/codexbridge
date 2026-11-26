@@ -99,7 +99,7 @@ function checkProviders(add, statuses, loaded) {
   add('INFO', 'Provider logins, quotas and responses were not tested.');
 }
 
-function configuredRoutePort(codexHome, auth) {
+export function configuredRoutePort(codexHome, auth) {
   const config = parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), { integersAsBigInt: true });
   const provider = config.model_provider ?? 'openai';
   if (typeof provider !== 'string') throw new Error('Invalid model provider');
@@ -176,7 +176,11 @@ export async function serviceStatus({
   if (health === null) lines.push('Legacy listener verified. Running revision, listener PID and uptime are unavailable.');
   if (wrongPid) lines.push('The listener PID differs from the LaunchAgent PID.');
   if (!listenerPort) lines.push('Run codexbridge doctor for details.');
-  return { lines, exitCode: listenerPort ? 0 : 1 };
+  return {
+    state, port: listenerPort ?? configuredPort, pid: health?.pid,
+    revision: validRevision(health?.runtime?.revision) ? health.runtime.revision : undefined,
+    uptimeSeconds: health?.uptimeSeconds, lines, exitCode: listenerPort ? 0 : 1,
+  };
 }
 
 /** Inspects the installation without changing configuration or launching provider CLIs. */
