@@ -65,9 +65,13 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge add` | Discover new supported provider CLIs and refresh their model catalogs. Keeps the service and active turns running. |
 | `codexbridge list` | Show configured bridge model IDs, providers, and picker visibility. |
 | `codexbridge remove <name>` | Hide one model ID or all models for `claude` or `grok` from the picker. Existing chats can still use those routes. |
+| `codexbridge restart` | Reload the installed macOS LaunchAgent and wait for the bridge to respond. Interrupts in-flight turns. |
+| `codexbridge status` | Show whether the bridge responds, with port, PID, uptime, and running revision when available. Read-only. |
 | `codexbridge doctor` | Check the launcher, running bridge, Codex route and configured provider executables. Read-only. |
 | `codexbridge uninstall` | Stop the service and restore the original Codex route. Retains the command and bridge settings for a later reinstall. |
 | `codexbridge --help` | Show available commands. |
+
+If the bridge stops responding, run `codexbridge restart` to reload the saved LaunchAgent. The command keeps your existing settings and provider logins and reports success after verifying the local listener.
 
 Run `codexbridge doctor` to compare this checkout with the running service, verify the configured Codex route, and see which provider executables and model routes are available. It counts routes still usable by existing chats and shows how many appear in the picker. It reports the Git revision captured when the service started, where available, and marks checkouts with local source changes. The command uses only local checks and health requests. It does not launch provider CLIs, send prompts, verify login or quota, write settings, or restart the bridge. Exit status `1` indicates a failed check. An older bridge can verify listener identity, but cannot report its running revision or loaded models. An optional provider that is absent is informational. If you updated an existing checkout with Git, run `npm ci` in that checkout to install the parser used by doctor.
 
@@ -75,7 +79,7 @@ Use `codexbridge list` to copy an exact model ID, then run `codexbridge remove g
 
 After installing and signing into Claude Code or Grok, run `codexbridge add`. It also refreshes models added by an existing provider. Codex sees the changes on its next model-catalog refresh. Discovery currently supports Claude Code and Grok; another provider needs its own bridge adapter.
 
-The first installer run registers the command even if a provider still needs login. To register only the command from an existing checkout, run `node scripts/codexbridge.js setup`. If `~/.local/bin` is absent from your PATH, add `export PATH="$HOME/.local/bin:$PATH"` to your shell startup file (usually `~/.zshrc` on macOS) and open a new terminal. The launcher uses this checkout; keep it in place, or rerun setup after moving it.
+The first installer run registers the command even if a provider still needs login. To register only the command from an existing checkout, run `node scripts/codexbridge.js setup`. If `~/.local/bin` is absent from your PATH, add `export PATH="$HOME/.local/bin:$PATH"` to your shell startup file (usually `~/.zshrc` on macOS) and open a new terminal. The launcher uses this checkout; keep it in place, or rerun setup after moving it. With Homebrew Node, the launcher and LaunchAgent use the stable path for the selected formula so they can start after Homebrew replaces its versioned binary.
 
 **Uninstall:** `codexbridge uninstall` (or `./scripts/uninstall.sh`) stops the service and removes the managed route. Restart Codex afterwards.
 

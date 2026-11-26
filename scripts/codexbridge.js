@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { prepareInstallation, writeModelConfig } from './discover-models.js';
 import { modelsFromConfig } from '../src/modelConfig.js';
+import { nodeRuntime } from './node-runtime.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MARKER = '# Managed by codexbridge.';
@@ -16,6 +17,8 @@ const HELP = `Usage:
   codexbridge add         Discover newly installed providers and refresh models
   codexbridge list        List bridge model IDs and picker visibility
   codexbridge remove <name>  Hide a model ID or provider (claude or grok) from the picker
+  codexbridge restart     Restart the installed macOS bridge and verify it is healthy
+  codexbridge status      Show whether the installed bridge is responding
   codexbridge doctor      Inspect the bridge installation and configured providers
   codexbridge uninstall   Remove the bridge service and restore the Codex route
   codexbridge --help      Show this help
@@ -34,7 +37,7 @@ export function installCommand(directory = path.join(os.homedir(), '.local/bin')
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   fs.mkdirSync(destination, { recursive: true });
   const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-  const launcher = `#!/bin/sh\n${MARKER}\nexec ${quote(process.execPath)} ${quote(path.join(ROOT, 'scripts/codexbridge.js'))} "$@"\n`;
+  const launcher = `#!/bin/sh\n${MARKER}\nexec ${quote(nodeRuntime())} ${quote(path.join(ROOT, 'scripts/codexbridge.js'))} "$@"\n`;
   const temporary = `${file}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temporary, launcher, { mode: 0o755, flag: 'wx' });
@@ -90,14 +93,14 @@ async function main() {
   if (command === 'setup' && args.length <= 1) { installCommand(args[0]); return; }
   if (command === 'remove' ? args.length !== 1 || !args[0].trim() : args.length) throw new Error(HELP);
   if (['--help', '-h', 'help'].includes(command)) { console.log(HELP); return; }
-  if (command === 'doctor') {
-    const { diagnose } = await import('./doctor.js');
-    const result = await diagnose();
+  if (command === 'doctor' || command === 'status') {
+    const { diagnose, serviceStatus } = await import('./doctor.js');
+    const result = await (command === 'doctor' ? diagnose() : serviceStatus());
     console.log(result.lines.join('\n'));
     process.exitCode = result.exitCode;
     return;
   }
-  if (['install', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
+  if (['install', 'restart', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
   if (!['add', 'list', 'remove'].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');

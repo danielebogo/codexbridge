@@ -23,3 +23,5 @@
 - Diagnose the launcher, loaded process revision, selected route and provider executable availability separately. Use a fresh health proof on the same connection before sending the local bearer capability, and keep diagnostics read-only and free of provider prompts.
 
 - CLI model removal is a picker visibility change. Preserve route IDs for existing chats and explicit user visibility settings; rediscovery restores only matching native models.
+
+- Persist Homebrew's stable opt path for the selected Node formula in the CLI launcher and LaunchAgent. A versioned Cellar path can disappear on upgrade and prevent the bridge from starting at login.

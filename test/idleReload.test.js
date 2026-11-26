@@ -75,6 +75,7 @@ test('test_healthSnapshot_reportsBootRevisionAndLoadedCatalogWithoutRefreshing',
   assert.deepEqual(snapshot.runtime, { revision: bootRevision, dirty: false });
   assert.notEqual(snapshot.runtime.revision, git('rev-parse', 'HEAD'));
   assert.equal(snapshot.pid, bridge.child.pid);
+  assert.ok(Number.isSafeInteger(snapshot.uptimeSeconds) && snapshot.uptimeSeconds >= 0);
   assert.equal(snapshot.diagnostics, undefined);
   assert.deepEqual(snapshot.providers.claude, { executable: true, models: 1, selectable: 1 });
   assert.equal(checkoutRevision(path.join(bridge.directory, 'src')), null, 'An archive inside another worktree must not inherit its revision.');

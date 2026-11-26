@@ -794,7 +794,13 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     if (pathname === '/health' && req.headers['x-codexbridge-health-snapshot'] === '1') {
       // Read the loaded state without refreshing model routes or pruning diagnostics.
       res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({ ok: true, pid: process.pid, runtime, providers: providerStatus(config, process.env, claudeSlugs.values(), { cwd: process.cwd() }) }));
+      return res.end(JSON.stringify({
+        ok: true,
+        pid: process.pid,
+        uptimeSeconds: Math.floor(process.uptime()),
+        runtime,
+        providers: providerStatus(config, process.env, claudeSlugs.values(), { cwd: process.cwd() }),
+      }));
     }
     refreshModels();
     if (pathname === '/health') {

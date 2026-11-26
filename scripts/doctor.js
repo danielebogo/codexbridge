@@ -52,7 +52,7 @@ function matchesLauncher(file, script) {
   } catch { return false; }
 }
 
-function readBridgeConfig(bridgeHome, env) {
+function readBridgeConfig(bridgeHome) {
   let config;
   try {
     config = JSON.parse(fs.readFileSync(path.join(bridgeHome, 'config.json'), 'utf8'));
@@ -61,10 +61,14 @@ function readBridgeConfig(bridgeHome, env) {
     config = {};
   }
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid bridge config');
+  return config;
+}
+
+function bridgePort(config, env) {
   const configuredPort = env.CODEX_CLAUDE_BRIDGE_PORT || (config.port ?? 18787);
   const port = typeof configuredPort === 'string' ? Number(configuredPort) : configuredPort;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port');
-  return { port, ...modelRoutesFromConfig(config, env), nativeEnvironment: config.nativeEnvironment };
+  return port;
 }
 
 function checkProviders(add, statuses, loaded) {
@@ -111,6 +115,70 @@ function configuredRoutePort(codexHome, auth) {
   return port;
 }
 
+function bridgeDirectory(home, env, mac) {
+  return (!mac && env.CODEX_CLAUDE_BRIDGE_HOME) || path.join(home, '.codex-claude-bridge');
+}
+
+function validRevision(revision) {
+  return typeof revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision);
+}
+
+async function inspectListener(auth, ports, service) {
+  let legacyPort;
+  let wrongPid = false;
+  for (const port of ports) {
+    try {
+      const health = await probeBridge(auth, port, { status: true });
+      if (health === null && service) {
+        // Installation credentials can be shared by more than one process.
+        legacyPort ??= port;
+        continue;
+      }
+      if (health !== null && (health?.ok !== true || !Number.isSafeInteger(health.pid) || health.pid < 1)) continue;
+      if (service && health && health.pid !== service.pid) {
+        wrongPid = true;
+        continue;
+      }
+      return { health, listenerPort: port };
+    } catch { /* Try the next installed port if the Codex route is stale. */ }
+  }
+  return legacyPort ? { health: null, listenerPort: legacyPort } : { wrongPid };
+}
+
+/** Reports the installed listener and runtime without the doctor configuration checks. */
+export async function serviceStatus({
+  home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService,
+} = {}) {
+  const mac = platform === 'darwin';
+  const service = mac ? readService() : null;
+  const directory = bridgeDirectory(home, env, mac);
+  let configuredPort;
+  let routePort;
+  let auth;
+  try { configuredPort = bridgePort(readBridgeConfig(directory), mac ? {} : env); } catch { /* A valid Codex route can still identify the running port. */ }
+  try { auth = readLocalAuth(directory); } catch { /* Report an unverified service if credentials are unavailable. */ }
+  if (auth) {
+    try { routePort = configuredRoutePort(env.CODEX_HOME || path.join(home, '.codex'), auth); } catch { /* Status can still check the installed port. */ }
+  }
+
+  const ports = new Set([routePort, configuredPort].filter(Boolean));
+  const { health, listenerPort, wrongPid } = auth ? await inspectListener(auth, ports, service) : {};
+  let state = mac ? 'stopped' : 'unreachable';
+  if (listenerPort) state = 'running';
+  else if (service) state = 'unverified';
+  const lines = [`Bridge: ${state}`];
+  if (listenerPort) lines.push(`Port: ${listenerPort}`);
+  else if (configuredPort) lines.push(`Configured port: ${configuredPort}`);
+  if (health?.pid) lines.push(`PID: ${health.pid}`);
+  else if (service) lines.push(`LaunchAgent PID: ${service.pid}`);
+  if (Number.isSafeInteger(health?.uptimeSeconds) && health.uptimeSeconds >= 0) lines.push(`Uptime: ${health.uptimeSeconds}s`);
+  if (validRevision(health?.runtime?.revision)) lines.push(`Running revision: ${health.runtime.revision}${health.runtime.dirty ? ' (local source changes at startup)' : ''}`);
+  if (health === null) lines.push('Legacy listener verified. Running revision, listener PID and uptime are unavailable.');
+  if (wrongPid) lines.push('The listener PID differs from the LaunchAgent PID.');
+  if (!listenerPort) lines.push('Run codexbridge doctor for details.');
+  return { lines, exitCode: listenerPort ? 0 : 1 };
+}
+
 /** Inspects the installation without changing configuration or launching provider CLIs. */
 export async function diagnose({
   checkout = checkoutRoot, home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService,
@@ -140,10 +208,14 @@ export async function diagnose({
 
   // The installer sets HOME and PATH for launchd and uses the standard bridge
   // directory. Shell-only bridge overrides do not affect that service.
-  const bridgeHome = (!mac && env.CODEX_CLAUDE_BRIDGE_HOME) || path.join(home, '.codex-claude-bridge');
+  const bridgeHome = bridgeDirectory(home, env, mac);
   const codexHome = env.CODEX_HOME || path.join(home, '.codex');
   let bridge;
-  try { bridge = readBridgeConfig(bridgeHome, mac ? {} : env); }
+  try {
+    const config = readBridgeConfig(bridgeHome);
+    const configEnv = mac ? {} : env;
+    bridge = { port: bridgePort(config, configEnv), ...modelRoutesFromConfig(config, configEnv), nativeEnvironment: config.nativeEnvironment };
+  }
   catch { add('FAIL', 'Bridge configuration is invalid. Check the port, model catalog and provider executable paths in config.json.'); }
 
   let auth;
@@ -163,35 +235,10 @@ export async function diagnose({
     catch { add('FAIL', 'Codex route is missing, unreadable or points elsewhere. Check the selected provider in config.toml before reinstalling.'); }
   }
 
-  let health;
-  let listenerPort;
-  let legacyPort;
-  let wrongPid = false;
+  const ports = new Set([routePort, bridge?.port].filter(Boolean));
+  const { health, listenerPort, wrongPid } = auth ? await inspectListener(auth, ports, service) : {};
   if (auth) {
-    const ports = new Set([routePort, bridge?.port].filter(Boolean));
-    for (const port of ports) {
-      try {
-        const status = await probeBridge(auth, port, { status: true });
-        if (status !== null && (status?.ok !== true || !Number.isSafeInteger(status.pid) || status.pid < 1)) continue;
-        if (service && status === null) {
-          // Installation credentials can be shared by more than one process.
-          legacyPort ??= port;
-          continue;
-        }
-        if (service && status && status.pid !== service.pid) {
-          wrongPid = true;
-          continue;
-        }
-        health = status;
-        listenerPort = port;
-        break;
-      } catch { /* Try the configured port if the persisted Codex route is stale. */ }
-    }
-    if (!listenerPort && legacyPort) {
-      listenerPort = legacyPort;
-      health = null;
-      add('WARN', 'The legacy listener proved installation identity, but its ownership by the LaunchAgent is unverified.');
-    }
+    if (service && health === null) add('WARN', 'The legacy listener proved installation identity, but its ownership by the LaunchAgent is unverified.');
     if (listenerPort) {
       add('OK', `Bridge health: responding on port ${listenerPort}.`);
       if (routePort === listenerPort) {
@@ -213,7 +260,6 @@ export async function diagnose({
     }
   }
 
-  const validRevision = (revision) => typeof revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision);
   const running = validRevision(health?.runtime?.revision) ? health.runtime : null;
   if (health === null) add('WARN', 'Running revision and model routes are unavailable. This older bridge only verifies listener identity.');
   else if (health && !running) add('WARN', 'Running revision unavailable. The service could not identify a Git checkout at startup.');

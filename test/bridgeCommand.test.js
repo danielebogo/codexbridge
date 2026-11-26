@@ -14,9 +14,9 @@ function fixture(t) {
   const bridgeHome = path.join(directory, 'bridge');
   for (const folder of [scripts, source, bin]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
-  for (const name of ['codexbridge.js', 'discover-models.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
+  for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
   for (const name of ['modelConfig.js', 'models.json']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
-  for (const name of ['install.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
+  for (const name of ['install.sh', 'restart.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');
   const record = path.join(directory, 'scripts.jsonl');
@@ -34,7 +34,7 @@ function fixture(t) {
   return { directory, bin, scripts, bridgeHome, configFile, record, run, configure };
 }
 
-for (const command of ['install', 'uninstall']) test(`test_command_${command}_delegatesFromAnyDirectoryAndPreservesExitStatus`, async (t) => {
+for (const command of ['install', 'restart', 'uninstall']) test(`test_command_${command}_delegatesFromAnyDirectoryAndPreservesExitStatus`, async (t) => {
   const f = fixture(t);
 
   const result = await f.run([command], { CLI_SCRIPT_STATUS: '7' });

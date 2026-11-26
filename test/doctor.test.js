@@ -50,7 +50,7 @@ function fixture(t, { credentials = true, bridgeDirectory = '.codex-claude-bridg
   return { home, env, service, serviceBin, command, node, launchRecord, localAuth, configFile, authFile, codexConfig };
 }
 
-async function listen(t, f, { proof = 'valid', runtime, providers = availableProviders } = {}) {
+async function listen(t, f, { proof = 'valid', runtime, uptimeSeconds, providers = availableProviders } = {}) {
   const requests = [];
   const provedSockets = new WeakSet();
   const server = http.createServer((req, res) => {
@@ -68,7 +68,7 @@ async function listen(t, f, { proof = 'valid', runtime, providers = availablePro
     } else if (f.localAuth && req.method === 'GET' && req.url === `/${f.localAuth.token}/health` && provedSockets.has(req.socket)) {
       const status = proof === 'legacy'
         ? { ok: true, models: [route.slug], diagnostics: { pid: f.service.pid } }
-        : { ok: true, pid: f.service.pid, runtime, providers };
+        : { ok: true, pid: f.service.pid, runtime, uptimeSeconds, providers };
       res.end(JSON.stringify(status));
     } else {
       res.writeHead(404).end('{}');
@@ -493,4 +493,47 @@ test('test_doctor_cliAdvertisesDoctorAndReportsMissingInstallation', async (t) =
 
   assert.match(help.stdout, /codexbridge doctor/);
   assert.equal(fs.existsSync(env.CODEX_CLAUDE_BRIDGE_HOME), false);
+});
+
+
+async function statusFixture(f, readService = () => f.service) {
+  const { serviceStatus } = await import('../scripts/doctor.js');
+  return serviceStatus({ home: f.home, env: f.env, platform: 'darwin', readService });
+}
+
+test('status reports verified service metadata without changing settings', async (t) => {
+  const f = fixture(t);
+  const runtime = { revision: 'a'.repeat(40), dirty: false };
+  const { port, requests } = await listen(t, f, { runtime, uptimeSeconds: 73 });
+  configure(f, port);
+  const original = fs.readFileSync(f.configFile, 'utf8');
+
+  const result = await statusFixture(f);
+
+  assert.equal(result.exitCode, 0, output(result));
+  assert.match(output(result), /Bridge: running/);
+  assert.ok(result.lines.includes(`Port: ${port}`));
+  assert.ok(result.lines.includes(`PID: ${process.pid}`));
+  assert.ok(result.lines.includes(`Running revision: ${runtime.revision}`));
+  assert.ok(result.lines.includes('Uptime: 73s'));
+  assert.equal(requests.length, 2);
+  assertDoctorChallenge(requests[0], f.localAuth.token);
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+  assert.equal(fs.existsSync(f.launchRecord), false);
+});
+
+test('status separates an unverified listener from an absent service', async (t) => {
+  const f = fixture(t);
+  const { port, requests } = await listen(t, f, { proof: 'wrong' });
+  configure(f, port);
+
+  const unverified = await statusFixture(f);
+  const stopped = await statusFixture(f, () => null);
+
+  assert.equal(unverified.exitCode, 1, output(unverified));
+  assert.match(output(unverified), /Bridge: unverified/);
+  assert.equal(stopped.exitCode, 1, output(stopped));
+  assert.match(output(stopped), /Bridge: stopped/);
+  assert.equal(requests.length, 2);
+  for (const request of requests) assertDoctorChallenge(request, f.localAuth.token);
 });

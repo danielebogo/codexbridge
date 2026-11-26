@@ -20,7 +20,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  for (const name of ['install.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'codexbridge.js']) {
+  for (const name of ['install.sh', 'restart.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'codexbridge.js', 'node-runtime.js']) {
     const source = fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
     fs.writeFileSync(path.join(scripts, name), source.replace(/\$HOME\b/g, '$TEST_INSTALLER_HOME')); // Redirect script paths in the test copy without changing HOME or touching the user's service/config.
   }
@@ -51,7 +51,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
     const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
     child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
   });
-  return { config, run, home, port, healthRequests };
+  return { bin, config, run, home, port, healthRequests };
 }
 
 test('reinstalling on a different port updates only the managed Codex route', async (t) => {
@@ -61,6 +61,91 @@ test('reinstalling on a different port updates only the managed Codex route', as
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(fs.readFileSync(path.join(installer.home, '.codex-claude-bridge/config.json'))).port, installer.port);
   assert.equal(fs.readFileSync(installer.config, 'utf8'), `openai_base_url = "http://127.0.0.1:${installer.port}/${readLocalAuth(path.join(installer.home, '.codex-claude-bridge')).token}/backend-api/codex" # codex-claude-bridge\nmodel = "gpt-test"\n`);
+});
+
+test('Homebrew Node upgrades leave the launcher and saved LaunchAgent executable', async (t) => {
+  const installer = await isolatedInstaller(t);
+  const prefix = path.join(installer.home, 'fake brew');
+  const formula = 'node@22';
+  const nodeAt = (version) => path.join(prefix, 'Cellar', formula, version, 'bin/node');
+  const oldNode = nodeAt('22.1.0_1');
+  const newNode = nodeAt('22.1.0_2');
+  const opt = path.join(prefix, 'opt', formula);
+  const stableNode = path.join(opt, 'bin/node');
+  for (const executable of [oldNode, newNode]) {
+    fs.mkdirSync(path.dirname(executable), { recursive: true });
+    fs.writeFileSync(executable, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  }
+  const keg = (executable) => path.dirname(path.dirname(executable));
+  fs.mkdirSync(path.dirname(opt));
+  fs.symlinkSync(keg(oldNode), opt);
+  const preload = 'data:text/javascript,' + encodeURIComponent(
+    "Object.defineProperty(process, 'execPath', { value: process.env.TEST_BREW_NODE });",
+  );
+
+  const result = await installer.run('install.sh', { NODE_OPTIONS: `--import=${preload}`, TEST_BREW_NODE: oldNode });
+  assert.equal(result.status, 0, result.stderr);
+  const plist = fs.readFileSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), 'utf8');
+  assert.ok(plist.includes(`<string>${stableNode}</string>`));
+  assert.ok(plist.includes(`<string>${path.dirname(stableNode)}:`));
+
+  fs.unlinkSync(opt);
+  fs.symlinkSync(keg(newNode), opt);
+  fs.rmSync(keg(oldNode), { recursive: true });
+  assert.equal(fs.realpathSync(stableNode), fs.realpathSync(newNode));
+  const launcher = path.join(installer.home, '.local/bin/codexbridge');
+  const help = await new Promise((resolve, reject) => {
+    const child = spawn(launcher, ['--help'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stdout.resume();
+    child.stderr.on('data', (data) => { stderr += data; });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stderr }));
+  });
+  assert.equal(help.status, 0, help.stderr);
+});
+
+test('restart reloads the saved agent and proves health without changing configuration', async (t) => {
+  const installer = await isolatedInstaller(t, 'valid', ['grok']);
+  const providerCalls = path.join(installer.home, 'providers.log');
+  const discovery = { DISCOVERY_FIXTURE: JSON.stringify({ record: providerCalls }) };
+  assert.equal((await installer.run('install.sh', discovery)).status, 0);
+  const bridge = path.join(installer.home, '.codex-claude-bridge');
+  const plist = path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist');
+  const files = [installer.config, plist, path.join(bridge, 'config.json'), path.join(bridge, 'local-auth.json'), providerCalls];
+  const before = files.map((file) => fs.readFileSync(file, 'utf8'));
+  const requestedBefore = installer.healthRequests.length;
+  const calls = path.join(installer.home, 'launchctl.log');
+  fs.writeFileSync(path.join(installer.bin, 'launchctl'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$RESTART_CALLS"\n[ "$1" != print ]\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(installer.bin, 'plutil'), '#!/bin/sh\ncase "$2" in Label) echo com.codex-claude-bridge;; ProgramArguments.0|ProgramArguments.1) command -v node;; *) exit 1;; esac\n', { mode: 0o755 });
+
+  const result = await installer.run('restart.sh', { ...discovery, RESTART_CALLS: calls, CODEX_CLAUDE_BRIDGE_PORT: '1' });
+
+  assert.equal(result.status, 0, result.stderr);
+  const launchCalls = fs.readFileSync(calls, 'utf8');
+  assert.match(launchCalls, /^bootout gui\/\d+\/com\.codex-claude-bridge$/m);
+  assert.match(launchCalls, /^bootstrap gui\/\d+ /m);
+  assert.ok(installer.healthRequests.length > requestedBefore);
+  assert.deepEqual(files.map((file) => fs.readFileSync(file, 'utf8')), before);
+  const token = readLocalAuth(bridge).token;
+  assert.equal(installer.healthRequests.slice(requestedBefore).some((url) => url.includes(token)), false);
+});
+
+test('restart leaves launchd alone when the saved Node executable is missing', async (t) => {
+  const installer = await isolatedInstaller(t);
+  const plist = path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist');
+  fs.mkdirSync(path.dirname(plist), { recursive: true });
+  fs.writeFileSync(plist, 'stub');
+  const calls = path.join(installer.home, 'launchctl.log');
+  fs.writeFileSync(path.join(installer.bin, 'launchctl'), '#!/bin/sh\n: > "$RESTART_CALLS"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(installer.bin, 'plutil'), '#!/bin/sh\ncase "$2" in Label) echo com.codex-claude-bridge;; ProgramArguments.0) echo /nonexistent/node;; ProgramArguments.1) command -v node;; *) exit 1;; esac\n', { mode: 0o755 });
+
+  const result = await installer.run('restart.sh', { RESTART_CALLS: calls });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Node executable is unavailable/);
+  assert.equal(fs.existsSync(calls), false);
+  assert.deepEqual(installer.healthRequests, []);
 });
 
 test('uninstall restores the direct route even when the bridge line is the entire config', async (t) => {
