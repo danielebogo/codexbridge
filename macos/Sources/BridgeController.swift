@@ -39,7 +39,7 @@ final class BridgeController: ObservableObject {
     private var runtime: URL { app.appendingPathComponent("Contents/Helpers/node") }
 
     var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.4"
     }
 
     var inApplications: Bool {

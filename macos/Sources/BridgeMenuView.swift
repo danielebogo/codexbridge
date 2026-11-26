@@ -63,14 +63,10 @@ struct BridgeMenuView: View {
 
     private var header: some View {
         HStack(spacing: 11) {
-            Image(systemName: "arrow.left.arrow.right")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+                .resizable()
+                .scaledToFit()
                 .frame(width: 36, height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(LinearGradient(colors: [.indigo, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
-                )
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Codex Bridge").font(.headline)
