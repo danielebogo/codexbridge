@@ -42,13 +42,19 @@ cp -R "$ROOT/src" "$ROOT/scripts" "$ROOT/package.json" "$ROOT/package-lock.json"
 )
 
 codesign --force --sign - "$BUNDLE_NODE"
+# Xcode's embedded copy strips framework headers, so seal the copy before sealing the app.
+codesign --force --sign - "$APP/Contents/Frameworks/Sparkle.framework"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
 VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist")"
+# Sparkle installs the same signed app from a ZIP without mounting a disk image.
+UPDATE_ARCHIVE="Codex.Bridge-$VERSION-arm64.zip"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$WORK/$UPDATE_ARCHIVE"
 ln -s /Applications "$WORK/image/Applications"
 hdiutil create -volname "Codex Bridge" -srcfolder "$WORK/image" -format UDZO "$WORK/Codex Bridge.dmg"
 mkdir -p "$ROOT/macos/dist"
 OUTPUT="$ROOT/macos/dist/Codex Bridge-$VERSION-arm64.dmg"
 mv -f "$WORK/Codex Bridge.dmg" "$OUTPUT"
-printf '%s\n' "$OUTPUT"
+mv -f "$WORK/$UPDATE_ARCHIVE" "$ROOT/macos/dist/$UPDATE_ARCHIVE"
+printf '%s\n' "$OUTPUT" "$ROOT/macos/dist/$UPDATE_ARCHIVE"

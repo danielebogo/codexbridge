@@ -15,8 +15,15 @@ CODEX_CONFIG="$HOME/.codex/config.toml"
 LOG="$HOME/Library/Logs/codex-claude-bridge.log"
 TAG="# codex-claude-bridge"
 
-say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
-die() { printf '\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+say() {
+  if [ -t 1 ]; then printf '\033[1m==>\033[0m %s\n' "$*"
+  else printf '==> %s\n' "$*"; fi
+}
+die() {
+  if [ -t 2 ]; then printf '\033[31mError:\033[0m %s\n' "$*" >&2
+  else printf 'Error: %s\n' "$*" >&2; fi
+  exit 1
+}
 
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "CODEX_CLAUDE_BRIDGE_PORT must be an integer from 1 to 65535."
 

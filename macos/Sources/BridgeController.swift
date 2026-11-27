@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 struct BridgeModel: Decodable, Identifiable {
@@ -30,16 +31,19 @@ final class BridgeController: ObservableObject {
     @Published private(set) var snapshot: BridgeSnapshot?
     @Published private(set) var installation: Installation = .missing
     @Published private(set) var operation: String?
-    @Published private(set) var message: String?
-    @Published private(set) var failed = false
+    /// A short, actionable failure message for the menu.
+    @Published private(set) var issue: String?
 
     private let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
     private let userHome = FileManager.default.homeDirectoryForCurrentUser
     private var bridgeDirectory: URL { app.appendingPathComponent("Contents/Resources/bridge") }
     private var runtime: URL { app.appendingPathComponent("Contents/Helpers/node") }
 
+    /// The same local log that launchd uses for the bridge service.
+    private var log: URL { userHome.appendingPathComponent("Library/Logs/codex-claude-bridge.log") }
+
     var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.7"
     }
 
     var inApplications: Bool {
@@ -50,6 +54,7 @@ final class BridgeController: ObservableObject {
     func refresh() async {
         guard operation == nil else { return }
         operation = "Checking bridge"
+        issue = nil
         defer { operation = nil }
         await readSnapshot()
     }
@@ -78,12 +83,10 @@ final class BridgeController: ObservableObject {
     }
 
     func openLog() {
-        let log = userHome.appendingPathComponent("Library/Logs/codex-claude-bridge.log")
-        if FileManager.default.fileExists(atPath: log.path) {
-            NSWorkspace.shared.open(log)
-        } else {
-            failed = true
-            message = "A bridge log has not been created yet."
+        if !FileManager.default.fileExists(atPath: log.path) {
+            issue = "A bridge log has not been created yet."
+        } else if !NSWorkspace.shared.open(log) {
+            issue = "Could not open the bridge log."
         }
     }
 
@@ -103,15 +106,17 @@ final class BridgeController: ObservableObject {
     private func perform(title: String, executable: URL, arguments: [String]) async {
         guard operation == nil else { return }
         operation = title
-        message = nil
+        issue = nil
         defer { operation = nil }
         do {
             let result = try await execute(executable, arguments: arguments)
-            failed = result.exitCode != 0
-            message = result.text.isEmpty ? (failed ? "The operation failed." : "Done.") : result.text
+            let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
+            if result.exitCode != 0 {
+                issue = failureMessage("Action failed", logged: logged)
+            }
         } catch {
-            failed = true
-            message = error.localizedDescription
+            let logged = appendLog(title, details: error.localizedDescription)
+            issue = failureMessage("Action failed", logged: logged)
         }
         await readSnapshot()
     }
@@ -131,48 +136,42 @@ final class BridgeController: ObservableObject {
             let result = try await execute(runtime, arguments: [script("app-state.js")])
             guard result.exitCode == 0 else {
                 snapshot = nil
-                failed = true
-                message = result.text
+                let logged = appendLog("Checking bridge", details: result.text)
+                issue = issue ?? failureMessage("Could not read bridge status", logged: logged)
                 return
             }
             snapshot = try JSONDecoder().decode(BridgeSnapshot.self, from: Data(result.text.utf8))
         } catch {
             snapshot = nil
-            failed = true
-            message = "Could not read the bridge state. \(error.localizedDescription)"
+            let logged = appendLog("Checking bridge", details: error.localizedDescription)
+            issue = issue ?? failureMessage("Could not read bridge status", logged: logged)
         }
     }
 
-    private func execute(_ executable: URL, arguments: [String]) async throws -> CommandResult {
-        let directory = bridgeDirectory
-        let home = userHome
-        return try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            process.currentDirectoryURL = directory
-            var environment = ProcessInfo.processInfo.environment
-            let directories = [".grok/bin", ".local/bin", ".volta/bin"].map { home.appendingPathComponent($0).path }
-            environment["PATH"] = (directories + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).joined(separator: ":")
-            environment.removeValue(forKey: "NODE_OPTIONS")
-            environment.removeValue(forKey: "NODE_PATH")
-            environment.removeValue(forKey: "CODEX_CLAUDE_BRIDGE_HOME")
-            process.environment = environment
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return CommandResult(
-                exitCode: process.terminationStatus,
-                text: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        }.value
+    /// Directs the user to diagnostics when the file is available.
+    private func failureMessage(_ summary: String, logged: Bool) -> String {
+        logged ? "\(summary). See Log." : "\(summary). The log could not be written."
     }
-}
 
-private struct CommandResult: Sendable {
-    let exitCode: Int32
-    let text: String
+    /// Appends one command result without overwriting output from the running service.
+    private func appendLog(_ title: String, details: String) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let descriptor = open(log.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+            if descriptor < 0 {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            let entry = "\n[\(Date().ISO8601Format())] App · \(title)\n\(details)\n"
+            try file.write(contentsOf: Data(entry.utf8))
+            return true
+        } catch {
+            NSLog("Could not append to the Codex Bridge log: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    private func execute(_ executable: URL, arguments: [String]) async throws -> AppCommand.Result {
+        try await AppCommand.run(executable, arguments: arguments, from: bridgeDirectory)
+    }
 }

@@ -7,21 +7,28 @@ settings:
     SWIFT_VERSION: '5.0'
     ARCHS: arm64
     CODE_SIGNING_ALLOWED: NO
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: '2.10.1'
 targets:
   CodexBridge:
     type: application
     platform: macOS
     sources: [Sources]
+    dependencies:
+      - package: Sparkle
     settings:
       base:
         PRODUCT_NAME: Codex Bridge
         PRODUCT_BUNDLE_IDENTIFIER: com.danielebogo.codexbridge
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: '0.1.4'
-        CURRENT_PROJECT_VERSION: '5'
+        MARKETING_VERSION: '0.1.7'
+        CURRENT_PROJECT_VERSION: '8'
 schemes:
   CodexBridge:
     build:

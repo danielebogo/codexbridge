@@ -38,6 +38,12 @@ Use **Models → Add Models** to discover supported CLIs you have installed and 
 
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
 
+### In-app updates
+
+Choose **Check for Updates…** from the menu bar panel. The private release repository requires an authenticated GitHub CLI session with read access to `danielebogo/codexbridge`. The app checks the latest stable release and presents the verified update in Sparkle. Finish active Codex turns before installing. The app restarts its bundled bridge after the update relaunch.
+
+For a release that supports in-app updates, upload the ZIP produced by `bash macos/package.sh` to the GitHub release draft first. Read the ZIP's asset ID from the GitHub release API, then run `CODEXBRIDGE_SPARKLE_TOOLS_DIR=/path/to/sparkle/bin bash macos/sign-appcast.sh /path/to/Codex.Bridge-VERSION-arm64.zip ASSET_ID`. The script signs the ZIP and appcast with the `com.danielebogo.codexbridge` key in the macOS Keychain and saves `appcast.xml` next to the ZIP. Attach the appcast and DMG and publish the release.
+
 ## CLI setup
 
 ```bash

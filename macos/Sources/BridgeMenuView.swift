@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BridgeMenuView: View {
     @ObservedObject var bridge: BridgeController
+    @ObservedObject var updates: BridgeUpdates
     @State private var selection: Section = .bridge
 
     private enum Section: String, CaseIterable {
@@ -33,15 +34,23 @@ struct BridgeMenuView: View {
                     ProgressView().controlSize(.small)
                     Text(operation).foregroundStyle(.secondary)
                 }
-            } else if let message = bridge.message, !message.isEmpty {
-                Text(message)
+            } else if let issue = bridge.issue {
+                Text(issue)
                     .font(.caption)
-                    .foregroundStyle(bridge.failed ? Color.orange : Color.secondary)
-                    .lineLimit(5)
-                    .textSelection(.enabled)
+                    .foregroundStyle(.orange)
             }
 
             Divider()
+            Button(updates.checking ? "Checking for Updates…" : "Check for Updates…") {
+                Task { await updates.check(installedVersion: bridge.version) }
+            }
+            .buttonStyle(.borderless)
+            .disabled(updates.checking)
+            if let status = updates.status {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Button { Task { await bridge.refresh() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")

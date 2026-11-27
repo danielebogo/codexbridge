@@ -7,6 +7,9 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate {
     /// Shares service state between each opening of the popover.
     private let bridge = BridgeController()
 
+    /// Retains the updater across openings of the popover.
+    private let updates = BridgeUpdates()
+
     /// Retains the icon and its click target for the lifetime of the app.
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
@@ -16,7 +19,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate {
     /// Configures the menu bar item and loads its SwiftUI content.
     func applicationDidFinishLaunching(_ notification: Notification) {
         popover.behavior = .applicationDefined
-        popover.contentViewController = NSHostingController(rootView: BridgeMenuView(bridge: bridge))
+        popover.contentViewController = NSHostingController(rootView: BridgeMenuView(bridge: bridge, updates: updates))
 
         guard let button = statusItem.button else { return }
         button.image = NSImage(
@@ -27,6 +30,12 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate {
         button.toolTip = "Codex Bridge"
         button.target = self
         button.action = #selector(togglePopover)
+        if updates.takeBridgeRestartRequest() {
+            Task {
+                await bridge.refresh()
+                await bridge.restart()
+            }
+        }
     }
 
     /// Toggles the popover and refreshes service state whenever it opens.
