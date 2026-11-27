@@ -19,6 +19,12 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Holds the authenticated feed's GitHub API URL for the active check.
     private var feed: URL?
 
+    /// Serves the authenticated GitHub feed to Sparkle without reshaping its signed bytes.
+    private var feedServer: UpdateFeedServer?
+
+    /// Retained only through a manual check and applied to authorized archive requests.
+    private var archiveAuthorization: String?
+
     /// Retains the updater for the app session so its install driver can finish.
     private lazy var controller = SPUStandardUpdaterController(
         startingUpdater: false,
@@ -35,8 +41,8 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         checking = true
         status = nil
         do {
-            let json = try await github(["api", "--hostname", "github.com", "repos/\(Self.repository)/releases/latest"])
-            let release = try JSONDecoder().decode(UpdateRelease.self, from: Data(json.utf8))
+            let metadata = try await github(["api", "--hostname", "github.com", "repos/\(Self.repository)/releases/latest"])
+            let release = try JSONDecoder().decode(UpdateRelease.self, from: metadata.data)
             let version = try release.version()
             if version.compare(installedVersion, options: .numeric) != .orderedDescending {
                 finish("Codex Bridge is up to date.")
@@ -46,15 +52,20 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
                 finish("Version \(version) is on GitHub. Its in-app package is unavailable.")
                 return
             }
-            let token = try await github(["auth", "token", "--hostname", "github.com"])
+            // Sparkle overrides the appcast's Accept header with an RSS media type.
+            // The private GitHub asset endpoint only returns binary content with this explicit Accept.
+            let appcast = try await github([
+                "api", "--hostname", "github.com", "-H", "Accept: application/octet-stream",
+                "repos/\(Self.repository)/releases/assets/\(feedID)",
+            ])
+            let token = try await github(["auth", "token", "--hostname", "github.com"]).text
             guard token.range(of: #"^[A-Za-z0-9_]+$"#, options: .regularExpression) != nil else {
                 throw UpdateFailure.githubAccess
             }
-            feed = URL(string: "https://api.github.com/repos/\(Self.repository)/releases/assets/\(feedID)")
-            controller.updater.httpHeaders = [
-                "Authorization": "Bearer \(token)",
-                "Accept": "application/octet-stream",
-            ]
+            let server = try UpdateFeedServer(data: appcast.data)
+            feedServer = server
+            feed = try await server.start()
+            archiveAuthorization = "Bearer \(token)"
             if !started {
                 try controller.updater.start()
                 started = true
@@ -68,7 +79,7 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
 
-    /// Returns the authenticated GitHub release asset address for Sparkle's current check.
+    /// Returns the local endpoint serving the exact signed GitHub feed.
     func feedURLString(for updater: SPUUpdater) -> String? {
         feed?.absoluteString
     }
@@ -79,9 +90,10 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
               url.scheme == "https", url.host == "api.github.com", url.port == nil,
               url.path.hasPrefix("/repos/\(Self.repository)/releases/assets/")
         else {
-            request.setValue(nil, forHTTPHeaderField: "Authorization")
             return
         }
+        request.setValue(archiveAuthorization, forHTTPHeaderField: "Authorization")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
     }
 
     /// Uses the notes embedded in the signed feed without fetching another authenticated URL.
@@ -96,7 +108,6 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// Releases the short-lived authorization header at the end of the update session.
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-        updater.httpHeaders = nil
         finish(error == nil ? nil : "The update check did not finish. Try again from the menu.")
     }
 
@@ -113,21 +124,30 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     /// Uses the existing GitHub CLI session without saving or logging its credentials.
-    private func github(_ arguments: [String]) async throws -> String {
+    private func github(_ arguments: [String]) async throws -> AppCommand.Result {
         let result = try await AppCommand.run(
             URL(fileURLWithPath: "/usr/bin/env"),
             arguments: ["gh"] + arguments,
             from: Bundle.main.bundleURL,
-            environment: ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"]
+            options: .init(
+                environment: [
+                    "GH_PROMPT_DISABLED": "1",
+                    "GH_NO_UPDATE_NOTIFIER": "1",
+                    "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
+                ],
+                output: .standardOutput
+            )
         )
         if result.exitCode == 127 { throw UpdateFailure.missingGitHubCLI }
         if result.exitCode != 0 { throw UpdateFailure.githubAccess }
-        return result.text
+        return result
     }
 
     /// Ends the active check and removes any retained GitHub authorization.
     private func finish(_ message: String?) {
-        if feed != nil { controller.updater.httpHeaders = nil }
+        feedServer?.stop()
+        feedServer = nil
+        archiveAuthorization = nil
         feed = nil
         status = message
         checking = false

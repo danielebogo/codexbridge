@@ -7,8 +7,28 @@ enum AppCommand {
         /// The exit status reported by the subprocess.
         let exitCode: Int32
 
-        /// The command's stdout and stderr, with surrounding whitespace removed.
-        let text: String
+        /// The captured output bytes, unchanged for signed feeds.
+        let data: Data
+
+        /// Captured output as text for commands with a human-readable or JSON result.
+        var text: String {
+            String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// Controls subprocess environment and whether stderr is included in the result.
+    struct Options {
+        /// Display diagnostics for bridge actions, or retain only stdout for machine output.
+        enum Output {
+            case combined
+            case standardOutput
+        }
+
+        /// Environment overrides passed to the child process.
+        var environment: [String: String] = [:]
+
+        /// Which output streams to capture.
+        var output: Output = .combined
     }
 
     /// Collects command output off the main thread so the menu stays responsive.
@@ -16,7 +36,7 @@ enum AppCommand {
         _ executable: URL,
         arguments: [String],
         from directory: URL,
-        environment overrides: [String: String] = [:]
+        options: Options = Options()
     ) async throws -> Result {
         return try await Task.detached(priority: .userInitiated) {
             let home = FileManager.default.homeDirectoryForCurrentUser
@@ -30,16 +50,16 @@ enum AppCommand {
             environment.removeValue(forKey: "NODE_OPTIONS")
             environment.removeValue(forKey: "NODE_PATH")
             environment.removeValue(forKey: "CODEX_CLAUDE_BRIDGE_HOME")
-            process.environment = environment.merging(overrides) { _, value in value }
+            process.environment = environment.merging(options.environment) { _, value in value }
             let pipe = Pipe()
             process.standardOutput = pipe
-            process.standardError = pipe
+            process.standardError = options.output == .combined ? pipe : FileHandle.nullDevice
             try process.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             return Result(
                 exitCode: process.terminationStatus,
-                text: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                data: data
             )
         }.value
     }
