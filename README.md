@@ -32,7 +32,7 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 
 ## macOS menu bar app (Apple Silicon)
 
-Download the Apple Silicon DMG from [GitHub Releases](https://github.com/danielebogo/codexbridge/releases/latest), drag **Codex Bridge** to **Applications**, then open the installed app. In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
+Download the Apple Silicon DMG from [GitHub Releases](https://github.com/danielebogo/codexbridge/releases/latest), drag **Codex Bridge** to **Applications**, then open the installed app. If macOS blocks it, see [First launch on macOS](#first-launch-on-macos). In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
 
 Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Use the minus button on a model to hide it from the picker. Existing chats can keep using its route. The bridge runs at login independently of the menu bar app.
 
@@ -46,7 +46,7 @@ On Apple Silicon with macOS Ventura or later, Homebrew can download and verify t
 brew install --cask danielebogo/tap/codex-bridge
 ```
 
-Open **Codex Bridge** from **Applications** and choose **Install Bridge** or **Migrate Existing Bridge**. Quit and reopen Codex after setup. If macOS blocks the first launch of the current build, follow [Apple’s instructions to open the app](https://support.apple.com/en-us/102445).
+Open **Codex Bridge** from **Applications**. If macOS blocks it, see [First launch on macOS](#first-launch-on-macos). In the menu bar, choose **Install Bridge** or **Migrate Existing Bridge**, then quit and reopen Codex.
 
 Trust the service-management command once for updates and removal:
 
@@ -62,6 +62,17 @@ brew codex-bridge uninstall
 ```
 
 See the [Homebrew tap](https://github.com/danielebogo/homebrew-tap) for instructions to adopt an app already in Applications.
+
+### First launch on macOS
+
+If macOS displays **Codex Bridge Not Opened** when you open the app from **Applications**, follow these steps for the copy you installed from this project's GitHub release or Homebrew tap.
+
+1. Click **Done** in the macOS alert.
+2. Open **System Settings → Privacy & Security** and scroll to **Security**.
+3. Click **Open Anyway** next to the message about Codex Bridge.
+4. Confirm **Open** in the dialog and authenticate if prompted.
+
+macOS remembers the exception for the app. See [Apple's guide to opening apps safely](https://support.apple.com/en-us/102445).
 
 ### In-app updates
 
