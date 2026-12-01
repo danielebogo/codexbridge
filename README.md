@@ -28,7 +28,7 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 - macOS (the installer uses a LaunchAgent; see [Other platforms](#other-platforms))
 - The **Codex** app (or Codex CLI), signed in with ChatGPT
 - At least one provider CLI installed and signed in: **Claude Code** (`claude auth login`) or **Grok Build** (`grok`). You can use Grok without installing Claude.
-- **Node.js 22.15+** (Node 20+ works too; the installer then turns off Codex's request compression, which older Node can't decode)
+- For CLI setup, **Node.js 22.15+** (Node 20+ works too; the installer then turns off Codex's request compression, which older Node can't decode)
 
 ## macOS menu bar app (Apple Silicon)
 
@@ -37,6 +37,31 @@ Download the Apple Silicon DMG from [GitHub Releases](https://github.com/daniele
 Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Use the minus button on a model to hide it from the picker. Existing chats can keep using its route. The bridge runs at login independently of the menu bar app.
 
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
+
+### Homebrew
+
+On Apple Silicon with macOS Ventura or later, Homebrew can download and verify the public release directly. Installing does not require a GitHub account or the GitHub CLI.
+
+```bash
+brew install --cask danielebogo/tap/codex-bridge
+```
+
+Open **Codex Bridge** from **Applications** and choose **Install Bridge** or **Migrate Existing Bridge**. Quit and reopen Codex after setup. If macOS blocks the first launch of the current build, follow [Apple’s instructions to open the app](https://support.apple.com/en-us/102445).
+
+Trust the service-management command once for updates and removal:
+
+```bash
+brew trust --command danielebogo/tap/codex-bridge
+```
+
+Finish active turns and quit Codex before upgrading or removing its running bridge:
+
+```bash
+brew codex-bridge upgrade
+brew codex-bridge uninstall
+```
+
+See the [Homebrew tap](https://github.com/danielebogo/homebrew-tap) for instructions to adopt an app already in Applications.
 
 ### In-app updates
 
