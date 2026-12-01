@@ -32,7 +32,7 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 
 ## macOS menu bar app (Apple Silicon)
 
-Open the DMG, drag **Codex Bridge** to **Applications**, then open the installed app. In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
+Download the Apple Silicon DMG from [GitHub Releases](https://github.com/danielebogo/codexbridge/releases/latest), drag **Codex Bridge** to **Applications**, then open the installed app. In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
 
 Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Use the minus button on a model to hide it from the picker. Existing chats can keep using its route. The bridge runs at login independently of the menu bar app.
 
@@ -40,7 +40,7 @@ The Apple Silicon build bundles Node and the bridge dependencies. To build a loc
 
 ### In-app updates
 
-Choose **Check for Updates…** from the menu bar panel. The private release repository requires an authenticated GitHub CLI session with read access to `danielebogo/codexbridge`. The app checks the latest stable release and presents the verified update in Sparkle. Finish active Codex turns before installing. The app restarts its bundled bridge after the update relaunch.
+Choose **Check for Updates…** from the menu bar panel. The current app uses a signed-in GitHub CLI (`gh auth login`) to download in-app updates. The app checks the latest stable release and presents the verified update in Sparkle. Finish active Codex turns before installing. The app restarts its bundled bridge after the update relaunch.
 
 For a release that supports in-app updates, upload the ZIP produced by `bash macos/package.sh` to the GitHub release draft first. Read the ZIP's asset ID from the GitHub release API, then run `CODEXBRIDGE_SPARKLE_TOOLS_DIR=/path/to/sparkle/bin bash macos/sign-appcast.sh /path/to/Codex.Bridge-VERSION-arm64.zip ASSET_ID`. The script signs the ZIP and appcast with the `com.danielebogo.codexbridge` key in the macOS Keychain and saves `appcast.xml` next to the ZIP. Attach the appcast and DMG and publish the release.
 
