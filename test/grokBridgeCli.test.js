@@ -46,7 +46,7 @@ function launch(t, { scenario = 'success', args = [], input = envelope, inputChu
   } else child.stdin.end(input);
   let output = '';
   let stderr = '';
-  child.stdout.on('data', (data) => { output += data; });
+  child.stdout.setEncoding('utf8').on('data', (data) => { output += data; });
   child.stderr.on('data', (data) => { stderr += data; });
   const done = new Promise((resolve) => child.on('close', (code, signal) => resolve({
     code, signal, stderr, events: output.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)),
@@ -105,6 +105,112 @@ test('Grok resume waits for session/load and discards replayed old messages', as
   assert.equal(JSON.stringify(result.events).includes('OLD TEXT'), false);
 });
 
+test('Grok resumes a session with an ACP replay above 4 MiB without forwarding old text', async (t) => {
+  const result = await launch(t, { scenario: 'large-load-replay', args: ['--resume', 'grok-session'] }).done;
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  assert.equal(result.events.at(-1).session_id, 'grok-session');
+  assert.equal(result.events.at(-1).result, 'Hello world.');
+  assert.equal(JSON.stringify(result.events).includes('OLD TEXT'), false);
+});
+
+test('Grok finishes a turn after a single ACP tool update above 4 MiB', async (t) => {
+  const result = await launch(t, { scenario: 'large-tool-output' }).done;
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  assert.equal(result.events.at(-1).result, 'Hello world.');
+  const calls = result.events.filter((event) => event.type === 'assistant').flatMap((event) => event.message.content).filter((block) => block.type === 'tool_use');
+  assert.deepEqual(calls, [{ type: 'tool_use', id: 'mcp-1', name: 'mcp__codex__exec', input: { code: 'return 1' } }]);
+  assert.equal(JSON.stringify(result.events).includes('RAW OUTPUT'), false);
+});
+
+test('Grok can identify a deferred tool after discarding its large raw output', async (t) => {
+  const result = await launch(t, {
+    scenario: 'large-deferred-output',
+    environment: { NODE_OPTIONS: '--max-old-space-size=64 --max-semi-space-size=1' },
+  }).done;
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  const calls = result.events.filter((event) => event.type === 'assistant').flatMap((event) => event.message.content).filter((block) => block.type === 'tool_use');
+  assert.deepEqual(calls, [{ type: 'tool_use', id: 'mcp-1', name: 'mcp__codex__exec', input: { code: 'return 1' } }]);
+  assert.equal(result.events.at(-1).result, 'Hello world.');
+  assert.equal(JSON.stringify(result.events).includes('RAW OUTPUT'), false);
+});
+
+test('Grok accepts a deeply nested pending tool update until the agent replaces its input', async (t) => {
+  const result = await launch(t, { scenario: 'deep-deferred-input' }).done;
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  const calls = result.events.filter((event) => event.type === 'assistant').flatMap((event) => event.message.content).filter((block) => block.type === 'tool_use');
+  assert.deepEqual(calls, [{ type: 'tool_use', id: 'mcp-1', name: 'mcp__codex__exec', input: {} }]);
+});
+
+test('Grok rejects an unterminated ACP frame when it exhausts its buffering capacity', async (t) => {
+  const result = await launch(t, {
+    scenario: 'oversized',
+    environment: { NODE_OPTIONS: '--max-old-space-size=24 --max-semi-space-size=1' },
+  }).done;
+
+  assert.equal(result.code, 1);
+  assert.equal(result.events.at(-1).is_error, true);
+  assert.match(result.events.at(-1).result, /Grok ACP message exceeds this process's buffering capacity/);
+});
+
+test('Grok rejects a dense ACP update before parsing can exhaust the heap', async (t) => {
+  const result = await launch(t, {
+    scenario: 'dense-tool-output',
+    environment: { NODE_OPTIONS: '--max-old-space-size=64 --max-semi-space-size=1' },
+  }).done;
+
+  assert.equal(result.code, 1);
+  assert.equal(result.events.at(-1).is_error, true);
+  assert.match(result.events.at(-1).result, /Grok ACP message structure exceeds this process's buffering capacity/);
+});
+
+test('Grok accounts for retained text before accepting another large ACP update', async (t) => {
+  const result = await launch(t, {
+    scenario: 'consecutive-large-output',
+    environment: { NODE_OPTIONS: '--max-old-space-size=64 --max-semi-space-size=1' },
+  }).done;
+
+  const deltas = result.events.filter((event) => event.event?.type === 'content_block_delta');
+  assert.deepEqual(deltas.map((event) => Buffer.byteLength(event.event.delta.text)), [5 * 1024 * 1024 + 4]);
+  assert.equal(result.code, 1);
+  assert.equal(result.events.at(-1).is_error, true);
+  assert.match(result.events.at(-1).result, /Grok ACP message .*exceeds this process's buffering capacity/);
+});
+
+test('Grok delivers its buffered completion when the native agent exits before stdout drains', async (t) => {
+  const running = launch(t, {
+    scenario: 'slow-output-consumer',
+    environment: { NODE_OPTIONS: '--max-old-space-size=64 --max-semi-space-size=1' },
+  });
+  running.child.stdout.pause();
+  const deadline = Date.now() + 5000;
+  let outputFlushed = false;
+  try {
+    while (!outputFlushed && Date.now() < deadline) {
+      outputFlushed = fs.existsSync(running.record) && fs.readFileSync(running.record, 'utf8').includes('"outputFlushed":true');
+      if (!outputFlushed) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(outputFlushed, 'fake Grok flushed the completion before exiting');
+    await new Promise((resolve) => setTimeout(resolve, 1350));
+  } finally {
+    running.child.stdout.resume();
+  }
+
+  const result = await running.done;
+  assert.equal(result.code, 0, result.events.at(-1)?.result);
+  assert.equal(Buffer.byteLength(result.events.at(-1).result), 5 * 1024 * 1024 + 4);
+});
+
+test('Grok bounds the exit grace even when a descendant keeps writing to stdout', async (t) => {
+  const result = await launch(t, { scenario: 'inherited-output-pipe' }).done;
+
+  assert.equal(result.code, 1);
+  assert.equal(result.events.at(-1).result, 'Grok ACP exited before completing the request.');
+});
+
 test('Grok unwraps deferred Codex MCP tool names after their arguments arrive', async (t) => {
   const result = await launch(t, { scenario: 'mcp-wrapper' }).done;
   const calls = result.events.filter((event) => event.type === 'assistant').flatMap((event) => event.message.content).filter((block) => block.type === 'tool_use');
@@ -133,7 +239,7 @@ for (const [mode, expected, sandbox] of [
   });
 }
 
-for (const scenario of ['missing-auth', 'auth-error', 'malformed', 'oversized', 'early-exit', 'session-error', 'prompt-error', 'cancelled']) {
+for (const scenario of ['missing-auth', 'auth-error', 'malformed', 'early-exit', 'session-error', 'prompt-error', 'cancelled']) {
   test(`Grok fails promptly and explicitly on ${scenario}`, async (t) => {
     const started = Date.now();
     const result = await launch(t, { scenario }).done;

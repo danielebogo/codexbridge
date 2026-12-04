@@ -1,14 +1,19 @@
 #!/usr/bin/env node
 // Internal Claude-stream compatibility transport. Grok keeps its own login and
 // sessions; only this turn's Codex MCP servers are supplied over ACP.
+import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
+import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
+import { defaultBufferBudget } from './resourceBudget.js';
 
-const MAX_LINE_BYTES = 4 * 1024 * 1024;
+// Leave room for UTF-8 decoding and the parsed JSON object in the adapter.
+const ACP_BUFFER_BUDGET = defaultBufferBudget();
+const MAX_ACP_MESSAGE_BYTES = Math.min(ACP_BUFFER_BUDGET, bufferConstants.MAX_STRING_LENGTH);
 const MAX_INPUT_BYTES = 32 * 1024 * 1024;
 const SETUP_TIMEOUT_MS = 30000;
+const EXIT_PIPE_GRACE_MS = 1200;
 const PROMPT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const HELP = 'Internal Grok ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh --include-partial-messages --resume SESSION';
 
@@ -126,31 +131,162 @@ function observedUsage(source) {
   return Object.keys(usage).length ? usage : undefined;
 }
 
+// Charge an estimate for decoded containers, strings, and slots before
+// JSON.parse materializes them. Punctuation inside quoted text is payload.
+function estimateAcpMessageBytes(line, wireBytes, budget) {
+  let estimated = wireBytes + line.length * 2;
+  if (estimated > budget) return null;
+  let quoted = false;
+  for (let index = 0; index < line.length; index++) {
+    const codeUnit = line.charCodeAt(index);
+    if (quoted) {
+      if (codeUnit === 0x5c) index++; // Escape.
+      else if (codeUnit === 0x22) quoted = false;
+      continue;
+    }
+    switch (codeUnit) {
+      case 0x7b: // {
+      case 0x5b: // [
+        estimated += 128;
+        break;
+      case 0x22: // "
+        quoted = true;
+        estimated += 32;
+        break;
+      case 0x2c: // ,
+      case 0x3a: // :
+        estimated += 32;
+        break;
+    }
+    if (estimated > budget) return null;
+  }
+  return estimated;
+}
+
+// Size only the parsed fields that outlive this frame. Use an explicit
+// worklist so even deeply nested pending arguments need no recursive walk.
+function estimatePendingToolBytes(title, rawInput) {
+  const pending = [title, rawInput];
+  let bytes = 0;
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      bytes += 32 + value.length * 2;
+    } else if (Array.isArray(value)) {
+      bytes += 128 + value.length * 32;
+      for (const item of value) pending.push(item);
+    } else if (value && typeof value === 'object') {
+      bytes += 128;
+      for (const key of Object.keys(value)) {
+        bytes += 64 + key.length * 2;
+        pending.push(value[key]);
+      }
+    }
+  }
+  return bytes;
+}
+
 /** Owns bounded JSON-RPC lines and deadlines; never forwards native auth metadata or stderr. */
 class AcpConnection {
-  constructor(child, onUpdate, onRequest) {
+  constructor(child, events, onRequest) {
     this.child = child;
     this.pending = new Map();
     this.nextId = 0;
     this.failure = null;
-    const decoder = new StringDecoder('utf8');
-    let buffer = '';
-    child.stdout.on('data', (chunk) => {
-      if (this.failure) return;
-      buffer += decoder.write(chunk);
-      let newline;
-      while ((newline = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        if (Buffer.byteLength(line) > MAX_LINE_BYTES) return this.fail(new Error('Grok ACP line exceeded the 4 MiB limit.'));
+    let frame = Buffer.alloc(0);
+    let bufferedBytes = 0;
+    let chunk;
+    let offset = 0;
+    let outputClosed = false;
+    let waitingForDrain = false;
+    let exitTimer;
+    let exitGraceStarted;
+    let exitGraceRemaining = EXIT_PIPE_GRACE_MS;
+    const pauseExitGrace = () => {
+      if (!exitTimer) return;
+      clearTimeout(exitTimer);
+      exitTimer = undefined;
+      exitGraceRemaining = Math.max(0, exitGraceRemaining - (performance.now() - exitGraceStarted));
+    };
+    const resume = () => {
+      waitingForDrain = false;
+      readAvailable();
+    };
+    const failAfterExit = () => this.fail(new Error('Grok ACP exited before completing the request.'));
+    const readAvailable = () => {
+      if (this.failure || waitingForDrain) return;
+      while (!this.failure) {
+        // Pull only when the downstream pipe can accept more. A child exit
+        // can auto-resume a flowing stream before the downstream pipe drains.
+        if (process.stdout.writableNeedDrain) {
+          pauseExitGrace();
+          waitingForDrain = true;
+          process.stdout.once('drain', resume);
+          return;
+        }
+        if (child.exitCode !== null || child.signalCode !== null) {
+          if (!exitTimer) {
+            // Count active reads and processing even if a descendant never
+            // lets the pipe go idle. Time spent blocked on drain is separate.
+            if (exitGraceRemaining === 0) return failAfterExit();
+            exitGraceStarted = performance.now();
+            exitTimer = setTimeout(failAfterExit, exitGraceRemaining);
+          } else if (performance.now() - exitGraceStarted >= exitGraceRemaining) {
+            return failAfterExit();
+          }
+        }
+        if (!chunk || offset === chunk.length) {
+          chunk = child.stdout.read();
+          offset = 0;
+          if (!chunk) {
+            if (outputClosed) this.fail(new Error('Grok ACP output closed before completing the request.'));
+            return;
+          }
+        }
+        const newline = chunk.indexOf(0x0a, offset);
+        const end = newline < 0 ? chunk.length : newline;
+        const wireBytes = bufferedBytes + end - offset;
+        const availableBytes = Math.max(0, ACP_BUFFER_BUDGET - events.retainedBytes);
+        const frameCapacity = Math.min(MAX_ACP_MESSAGE_BYTES, availableBytes);
+        if (wireBytes > frameCapacity) {
+          frame = Buffer.alloc(0);
+          return this.fail(new Error(`Grok ACP message exceeds this process's buffering capacity (${frameCapacity} bytes available).`));
+        }
+
+        // Coalesce partial reads without retaining a Buffer object per fragment.
+        // The fast path decodes a complete line directly from the pipe chunk.
+        let line;
+        if (bufferedBytes || newline < 0) {
+          if (wireBytes > frame.length) {
+            const capacity = Math.min(frameCapacity, Math.max(wireBytes, frame.length * 2));
+            const grown = Buffer.allocUnsafe(capacity);
+            frame.copy(grown, 0, 0, bufferedBytes);
+            frame = grown;
+          }
+          chunk.copy(frame, bufferedBytes, offset, end);
+          bufferedBytes = wireBytes;
+          if (newline < 0) {
+            offset = end;
+            continue;
+          }
+          line = frame.toString('utf8', 0, bufferedBytes);
+          frame = Buffer.alloc(0);
+          bufferedBytes = 0;
+        } else {
+          line = chunk.toString('utf8', offset, end);
+        }
+        offset = newline + 1;
         if (!line.trim()) continue;
+        if (estimateAcpMessageBytes(line, wireBytes, availableBytes) === null) {
+          return this.fail(new Error(`Grok ACP message structure exceeds this process's buffering capacity (${availableBytes} bytes available).`));
+        }
         let message;
         try { message = JSON.parse(line); } catch { return this.fail(new Error('Grok ACP returned malformed JSON.')); }
         if (!message || message.jsonrpc !== '2.0') return this.fail(new Error('Grok ACP returned an invalid JSON-RPC message.'));
         if (message.method && message.id !== undefined) {
           try { this.send({ id: message.id, ...onRequest(message) }); } catch (error) { this.fail(error); }
         } else if (message.method === 'session/update') {
-          try { onUpdate(message.params); } catch (error) { this.fail(error); }
+          try { events.update(message.params); } catch (error) { this.fail(error); }
         } else if (message.id !== undefined) {
           const pending = this.pending.get(message.id);
           if (!pending) continue;
@@ -163,10 +299,24 @@ class AcpConnection {
           else pending.resolve(message.result);
         }
       }
-      if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) this.fail(new Error('Grok ACP line exceeded the 4 MiB limit.'));
-    });
+    };
+    const closeOutput = () => {
+      outputClosed = true;
+      readAvailable();
+    };
+    this.stopReading = () => {
+      clearTimeout(exitTimer);
+      process.stdout.off('drain', resume);
+      child.stdout.off('readable', readAvailable);
+      frame = Buffer.alloc(0);
+      chunk = null;
+    };
+    child.stdout.on('readable', readAvailable);
+    child.stdout.once('end', closeOutput);
+    child.stdout.once('close', closeOutput);
+    child.stdout.once('error', closeOutput);
+    child.once('exit', readAvailable);
     child.on('error', () => this.fail(new Error('Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
-    child.on('exit', (code, signal) => this.fail(new Error(`Grok ACP exited before completing the request (${signal || code}).`)));
     child.stdin.on('error', () => this.fail(new Error('Grok ACP input pipe closed before the request completed.')));
     // Drain a bounded tail for process hygiene; native stderr is never emitted because it may contain login metadata.
     let stderr = '';
@@ -191,6 +341,7 @@ class AcpConnection {
   fail(error) {
     if (this.failure) return;
     this.failure = error;
+    this.stopReading();
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
     this.pending.clear();
   }
@@ -207,7 +358,7 @@ class ClaudeEvents {
     this.index = -1;
     this.tools = new Set();
     this.toolCalls = new Map();
-    this.text = '';
+    this.retainedBytes = 0;
   }
 
   emit(event) {
@@ -229,7 +380,7 @@ class ClaudeEvents {
     }
     const key = type === 'text' ? 'text' : 'thinking';
     this.blocks.at(-1)[key] += text;
-    if (type === 'text') this.text += text;
+    this.retainedBytes += text.length * 2 + 128;
     this.stream({ type: 'content_block_delta', index: this.index, delta: { type: `${key}_delta`, [key]: text } });
   }
 
@@ -244,16 +395,26 @@ class ClaudeEvents {
       if (update.content?.type !== 'text' || typeof update.content.text !== 'string') throw new Error('Grok returned unsupported non-text assistant content.');
       this.chunk(update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking', update.content.text);
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-      if (!update.toolCallId) return;
-      const call = { ...this.toolCalls.get(update.toolCallId), ...update };
-      this.toolCalls.set(update.toolCallId, call);
-      if (!call.title || this.tools.has(call.toolCallId)) return;
-      // The wrapper's first update can precede its argument delta. Wait until
-      // its identity is known, otherwise Codex would briefly show a duplicate.
-      if (call.title === 'use_tool' && !call.rawInput?.tool_name) return;
-      this.tools.add(call.toolCallId);
-      const tool = toolDetails(call);
-      this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: call.toolCallId, ...tool }] } });
+      const { toolCallId } = update;
+      if (typeof toolCallId !== 'string' || !toolCallId || this.tools.has(toolCallId)) return;
+      if (update.title === undefined && update.rawInput === undefined) return;
+      const pending = this.toolCalls.get(toolCallId);
+      const { title = pending?.title, rawInput = pending?.rawInput } = update;
+      // Completed updates can carry large raw outputs; hold only the
+      // metadata required to identify and emit a pending call.
+      this.retainedBytes -= pending?.retainedBytes ?? 0;
+      const idBytes = toolCallId.length * 2 + 64;
+      if (!title || (title === 'use_tool' && !rawInput?.tool_name)) {
+        const retainedBytes = idBytes + estimatePendingToolBytes(title, rawInput);
+        this.toolCalls.set(toolCallId, { title, rawInput, retainedBytes });
+        this.retainedBytes += retainedBytes;
+        return;
+      }
+      this.toolCalls.delete(toolCallId);
+      this.tools.add(toolCallId);
+      this.retainedBytes += idBytes;
+      const tool = toolDetails({ title, rawInput });
+      this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
       const usage = observedUsage(update.usage || update);
       if (usage) this.usage = { ...this.usage, ...usage };
@@ -272,7 +433,8 @@ class ClaudeEvents {
   }
 
   result(error, usage) {
-    const event = { type: 'result', subtype: error ? 'error_during_execution' : 'success', is_error: Boolean(error), session_id: this.sessionId, result: error ? error.message : this.text, ...(usage ? { usage } : {}) };
+    const result = error ? error.message : this.blocks.filter((block) => block.type === 'text').map((block) => block.text).join('');
+    const event = { type: 'result', subtype: error ? 'error_during_execution' : 'success', is_error: Boolean(error), session_id: this.sessionId, result, ...(usage ? { usage } : {}) };
     if (this.options.output === 'json') process.stdout.write(`${JSON.stringify(event)}\n`);
     else this.emit(event);
   }
@@ -311,8 +473,7 @@ async function run() {
     delete env.XAI_API_KEY;
     child = spawn(process.env.CODEX_BRIDGE_GROK_PATH || 'grok', args, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
     stopper = createProcessStopper(child, { graceMs: 500, killGraceMs: 500 });
-    closeStdioAfterExit(child, 1200);
-    rpc = new AcpConnection(child, (params) => events.update(params), (message) => message.method === 'session/request_permission'
+    rpc = new AcpConnection(child, events, (message) => message.method === 'session/request_permission'
       ? { result: permissionOutcome(message.params, options, events.sessionId) }
       : { error: { code: -32601, message: 'Codex Grok bridge does not provide this ACP client method.' } });
     const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-grok-bridge', version: '1' } });

@@ -77,7 +77,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (typeof message.id === 'string' && message.id.startsWith('permission-')) return nextPermission();
   if (message.method === 'initialize') {
     if (scenario === 'malformed') return process.stdout.write('{bad json}\n');
-    if (scenario === 'oversized') return process.stdout.write('x'.repeat(4 * 1024 * 1024 + 1));
+    if (scenario === 'oversized') {
+      const chunk = Buffer.alloc(64 * 1024, 'x');
+      for (let index = 0; index < 192; index++) process.stdout.write(chunk);
+      return;
+    }
     if (scenario === 'early-exit') return process.exit(3);
     return send({ id: message.id, result: { protocolVersion: 1,
       authMethods: [{ id: scenario === 'missing-auth' ? 'grok.com' : 'cached_token' }],
@@ -92,7 +96,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     sessionId = message.params.sessionId || sessionId;
     servers = message.params.mcpServers;
     if (scenario !== 'no-compact') update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact' }] });
-    if (scenario === 'load-replay') update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD TEXT' } });
+    if (scenario === 'load-replay' || scenario === 'large-load-replay') {
+      const replay = scenario === 'large-load-replay' ? 'OLD TEXT ' + '🦊'.repeat(1280 * 1024) : 'OLD TEXT';
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replay } });
+    }
     return send({ id: message.id, result: { sessionId, configOptions: [{ id: 'reasoning_effort', options: ['low', 'medium', 'high', 'xhigh'].map((value) => ({ value, name: value })) }] } });
   }
   if (message.method === 'session/set_config_option') return send({ id: message.id, result: {} });
@@ -101,6 +108,37 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (scenario === 'permissions' || scenario === 'hyphenated-codex') {
       if (scenario === 'hyphenated-codex') update({ sessionUpdate: 'tool_call', ...permissionCalls[0], status: 'pending' });
       return nextPermission();
+    }
+    if (scenario === 'consecutive-large-output' || scenario === 'slow-output-consumer') {
+      const text = 'x'.repeat(5 * 1024 * 1024) + '🦊';
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+      if (scenario === 'consecutive-large-output') update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+      send({ id: message.id, result: { stopReason: 'end_turn' } });
+      if (scenario === 'slow-output-consumer') {
+        process.stdout.write('', () => {
+          record({ outputFlushed: true });
+          process.exit(0);
+        });
+      }
+      return;
+    }
+    if (scenario === 'inherited-output-pipe') {
+      const descendant = spawn(process.execPath, ['-e', `
+        process.stdout.on('error', () => process.exit(0));
+        const ticker = setInterval(() => process.stdout.write('\\n'), 200);
+        setTimeout(() => clearInterval(ticker), 3500);
+      `], { stdio: ['ignore', 'inherit', 'ignore'] });
+      descendant.unref();
+      return process.exit(0);
+    }
+    if (scenario === 'dense-tool-output') {
+      // Write valid JSON without constructing millions of objects in the fixture.
+      process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":' +
+        JSON.stringify(sessionId) + ',"update":{"sessionUpdate":"tool_call_update","toolCallId":"dense","rawOutput":[');
+      const entries = '{},'.repeat(2000);
+      for (let index = 0; index < 900; index++) process.stdout.write(entries);
+      process.stdout.write('{}]}}}\n');
+      return send({ id: message.id, result: { stopReason: 'end_turn' } });
     }
     if (scenario === 'mcp-call') {
       void callCodex(message.id).catch((error) => send({ id: message.id, error: { code: -32000, message: error.message } }));
@@ -120,12 +158,24 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     }
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking.' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } });
-    if (scenario === 'mcp-wrapper') {
-      update({ sessionUpdate: 'tool_call', toolCallId: 'mcp-1', title: 'use_tool', kind: 'other', status: 'pending' });
+    if (scenario === 'deep-deferred-input') {
+      const rawInput = '['.repeat(10000) + '{"toJSON":"ordinary data"}' + ']'.repeat(10000);
+      process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":' +
+        JSON.stringify(sessionId) + ',"update":{"sessionUpdate":"tool_call","toolCallId":"mcp-1","title":"use_tool","rawInput":' +
+        rawInput + '}}}\n');
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', rawInput: { tool_name: 'codex__exec', tool_input: {} } });
+      return send({ id: message.id, result: { stopReason: 'end_turn' } });
+    }
+    if (scenario === 'mcp-wrapper' || scenario === 'large-deferred-output') {
+      const initial = scenario === 'large-deferred-output'
+        ? { rawInput: {}, rawOutput: { text: 'RAW OUTPUT ' + '🦊'.repeat(1280 * 1024) } } : {};
+      update({ sessionUpdate: 'tool_call', toolCallId: 'mcp-1', title: 'use_tool', kind: 'other', status: 'pending', ...initial });
       update({ sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', rawInput: { tool_name: 'codex__exec', tool_input: { code: 'return 1' } }, status: 'completed' });
     } else {
       update({ sessionUpdate: 'tool_call', toolCallId: 'mcp-1', title: 'codex__exec', kind: 'other', rawInput: { code: 'return 1' }, status: 'pending' });
-      update({ sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', title: 'codex__exec', kind: 'other', rawInput: { code: 'return 1' }, status: 'completed' });
+      const output = scenario === 'large-tool-output'
+        ? { rawOutput: { text: 'RAW OUTPUT ' + '🦊'.repeat(1280 * 1024) } } : {};
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', title: 'codex__exec', kind: 'other', rawInput: { code: 'return 1' }, status: 'completed', ...output });
     }
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world.' } });
     send({ id: message.id, result: { stopReason: 'end_turn', ...(['usage', 'usage-combined'].includes(scenario) ? { usage: { inputTokens: 100, outputTokens: 9, cachedReadTokens: 20 } } : {}), ...(['usage-meta', 'usage-combined', 'usage-sparse'].includes(scenario) ? { _meta: { totalTokens: 123, secret: 'not forwarded' } } : {}) } });

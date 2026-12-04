@@ -43,7 +43,7 @@ final class BridgeController: ObservableObject {
     private var log: URL { userHome.appendingPathComponent("Library/Logs/codex-claude-bridge.log") }
 
     var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.9"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.10"
     }
 
     var inApplications: Bool {
