@@ -11,8 +11,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import vm from 'node:vm';
 import WebSocket from 'ws';
-import { chatDelivery } from './fixtures/codex-delegation.js';
+import { chatDelivery, codexCodeMode } from './fixtures/codex-delegation.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-test-'));
 process.env.CODEX_CLAUDE_BRIDGE_HOME = tmp;
@@ -1310,6 +1311,78 @@ const codexTools = [
 ];
 const codexToolsLog = () => fs.readFileSync(`${claudeLog}.codex-tools`, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
 const doneItems = (data) => parseSse(data).filter((e) => e.type === 'response.output_item.done').map((e) => e.item);
+
+test('a Claude workspace command goes through the native Codex executor and returns its result', async (t) => {
+  fs.rmSync(claudeLog, { force: true });
+  process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+  process.env.FAKE_CODEX_TOOL = 'exec_command';
+  const command = { cmd: "rg -n 'quoted text' file.txt", workdir };
+  process.env.FAKE_CODEX_TOOL_ARGS = JSON.stringify(command);
+  t.after(() => {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+    delete process.env.FAKE_CODEX_TOOL_ARGS;
+  });
+  const headers = { 'content-type': 'application/json', 'thread-id': 'native-workspace-tools' };
+  const input = [perms, envContext(workdir), userMsg('Search the fixture.')];
+  const body = (items) => responsesBody('claude-fable-5-2', items, { tools: [codexCodeMode] });
+
+  const first = await request('/backend-api/codex/responses', { headers, body: body(input) });
+  const items = doneItems(first.data);
+  const call = items.find((item) => item.type === 'custom_tool_call');
+  assert.ok(call);
+  assert.equal(call.name, 'exec');
+  const received = [];
+  const result = [];
+  await vm.runInNewContext(`(async () => {${call.input}})()`, {
+    ALL_TOOLS: [{ name: 'exec_command' }],
+    tools: { exec_command: async (args) => { received.push(JSON.parse(JSON.stringify(args))); return { output: '1:quoted text', exit_code: 0 }; } },
+    text: (item) => result.push(item),
+  });
+  assert.deepEqual(received, [command]);
+  await assert.rejects(
+    () => vm.runInNewContext(`(async () => {${call.input}})()`, { ALL_TOOLS: [] }),
+    /Codex exec_command is unavailable/,
+  );
+  const output = { type: 'custom_tool_call_output', call_id: call.call_id, output: JSON.stringify(result[0]) };
+  const second = await request('/backend-api/codex/responses', { headers, body: body([...input, ...items, output]) });
+
+  assert.match(second.data, /1:quoted text/);
+  assert.equal(readClaudeLog().length, 1);
+  const { args } = readClaudeLog()[0];
+  const prompt = args[args.indexOf('--append-system-prompt') + 1];
+  assert.match(prompt, /Use `mcp__codex__exec_command` for ordinary file reads, workspace searches, and shell commands/);
+  assert.match(prompt, /tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec/);
+});
+
+test('Plan mode keeps built-in file and search tools and omits the synthetic shell tool', async (t) => {
+  fs.rmSync(claudeLog, { force: true });
+  fs.rmSync(`${claudeLog}.codex-tools`, { force: true });
+  process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+  process.env.FAKE_CODEX_TOOL = 'exec_command';
+  t.after(() => {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+  });
+  const plan = { type: 'message', role: 'developer', content: [{ type: 'input_text', text: '<collaboration_mode># Plan Mode</collaboration_mode>' }] };
+  const input = [perms, plan, envContext(workdir), userMsg('Read the fixture in plan mode.')];
+  const headers = { 'content-type': 'application/json', 'thread-id': 'native-workspace-plan' };
+
+  const result = await request('/backend-api/codex/responses', {
+    headers,
+    body: responsesBody('claude-fable-5-2', input, { tools: [codexCodeMode] }),
+  });
+
+  assert.equal(parseSse(result.data).at(-1).type, 'response.completed');
+  const { args } = readClaudeLog()[0];
+  const prompt = args[args.indexOf('--append-system-prompt') + 1];
+  assert.match(prompt, /Use your built-in tools for ordinary file reads, workspace searches/);
+  assert.doesNotMatch(prompt, /Use `mcp__codex__exec_command` for ordinary file reads/);
+  assert.ok(!args.includes('--allowedTools'));
+  assert.deepEqual(codexToolsLog()[0].tools.map((tool) => tool.name), ['exec']);
+  assert.match(result.data, /Codex does not offer a tool named exec_command/);
+  assert.equal(doneItems(result.data).some((item) => item.type === 'custom_tool_call'), false);
+});
 
 test('Claude calls Codex tools that Codex runs, and the same Claude process continues with the result', async () => {
   process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';

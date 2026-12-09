@@ -1,12 +1,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findCodexResults, waitForCodexResults, forgetCodexCalls, waitingCodexTurnsReferencedBy, waitingCodexTurns } from '../src/codexTools.js';
-import { chatDelivery } from './fixtures/codex-delegation.js';
+import { codexToolCatalog, findCodexResults, waitForCodexResults, forgetCodexCalls, waitingCodexTurnsReferencedBy, waitingCodexTurns } from '../src/codexTools.js';
+import { chatDelivery, codexCodeMode } from './fixtures/codex-delegation.js';
 
 // Failure modes:
 // - Matching call/thread IDs resume a waiting process from a different provider.
 // - A mailbox delivery bypasses provider checks when a tool result is absent.
 // - Filtering continuations accidentally hides foreign turns from cancellation.
+test('the workspace command is exposed only for an offered Codex executor', () => {
+  const generic = { ...codexCodeMode, description: codexCodeMode.description.split('\n')[0] };
+  const direct = { type: 'function', name: 'shell_command', parameters: { type: 'object' } };
+  const fromCodeMode = codexToolCatalog([codexCodeMode]);
+
+  assert.equal(codexToolCatalog([generic]).has('exec_command'), false);
+  assert.equal(codexToolCatalog([{ type: 'namespace', name: 'other', tools: [codexCodeMode] }]).has('exec_command'), false);
+  assert.equal(codexToolCatalog([codexCodeMode, direct]).has('exec_command'), false);
+  assert.equal(fromCodeMode.get('exec_command')?.mcpTool.name, 'exec_command');
+});
+
+test('the workspace command rejects missing commands and invalid working directories', () => {
+  const command = codexToolCatalog([codexCodeMode]).get('exec_command');
+
+  assert.equal(command.prepareArgs({}), null);
+  assert.equal(command.prepareArgs({ cmd: '   ' }), null);
+  assert.equal(command.prepareArgs({ cmd: 'pwd', workdir: 42 }), null);
+  assert.equal(command.prepareArgs({ cmd: 'pwd', tty: true }), null);
+});
+
 test('tool results continue only a waiting turn owned by the requested native provider', () => {
   const claude = { threadId: 'shared-provider-thread' };
   const grok = { threadId: claude.threadId, provider: 'grok' };

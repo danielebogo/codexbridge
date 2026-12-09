@@ -164,7 +164,9 @@ async function callCodexTool(sid, messageId, out) {
   const { result } = await rpc('tools/list', {});
   if (log) fs.appendFileSync(`${log}.codex-tools`, `${JSON.stringify({ tools: result.tools, descriptionLimit: process.env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH, toolTimeout: process.env.MCP_TOOL_TIMEOUT })}\n`);
   const name = process.env.FAKE_CODEX_TOOL || 'codex_app__list_threads';
-  const input = name === 'exec' ? { input: 'text(1)' } : { limit: 5 };
+  const input = process.env.FAKE_CODEX_TOOL_ARGS
+    ? JSON.parse(process.env.FAKE_CODEX_TOOL_ARGS)
+    : name === 'exec' ? { input: 'text(1)' } : { limit: 5 };
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: messageId, content: [{ type: 'text', text: "I'll check the file." }, { type: 'tool_use', id: 'tu_codex', name: `mcp__codex__${name}`, input }] } });
   const called = await rpc('tools/call', { name, arguments: input, _meta: { 'claudecode/toolUseId': 'tu_codex' } });
   const awaitSteerFixtureRelease = () => new Promise((resolve) => {

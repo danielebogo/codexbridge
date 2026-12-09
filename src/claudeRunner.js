@@ -13,6 +13,7 @@ import {
   CODEX_TOOLS_SERVER,
   CodexToolServer,
   codexToolCatalog,
+  codexWorkspaceTool,
   codexOutputToMcp,
   forgetCodexCalls,
   isCodexToolName,
@@ -32,7 +33,6 @@ const PLAIN_TEXT_QUESTIONS_NOTE = 'You cannot show interactive permission prompt
 const CODEX_TOOLS_NOTE = [
   `Tools named \`mcp__${CODEX_TOOLS_SERVER}__*\` are the Codex app's own tools, the same ones Codex gives GPT. Codex runs them itself, shows them in its UI and applies its own approvals.`,
   'Use them for abilities only Codex has, such as the task and app tools inside `exec` (filter `ALL_TOOLS` there to find them), Computer Use and the in-app browser, Codex sub-agents, and asking the user questions when that tool is offered.',
-  'Prefer your built-in tools for ordinary file and shell work.',
   'For agents that must keep working after your turn ends, use the offered Codex collaboration tools, not native Agent background tasks. Follow the user\'s delegation and messaging instructions.',
 ].join('\n');
 
@@ -202,14 +202,27 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     if (parsed.resume) args.push('--resume', parsed.resume.sid);
     if (parsed.fork) args.push('--fork-session');
     const skills = parsed.skills
-      ? `The user's Codex skills are listed below. They are in addition to your own ${label} skills. When a task matches one, read its SKILL.md with the Read tool and follow it, exactly as you would one of your own skills. When the user names a skill (e.g. $name), use it.\n\n${parsed.skills}`
+      ? `The user's Codex skills are listed below. They are in addition to your own ${label} skills. When a task matches one, read its SKILL.md and follow it as you would for one of your own skills. When the user names a skill (e.g. $name), use it.\n\n${parsed.skills}`
       : '';
-    const catalog = codexToolCatalog(codexTools);
+    const inPlanMode = permissionMode === 'plan';
+    const catalog = codexToolCatalog(codexTools, { workspaceAlias: !inPlanMode });
+    const workspaceTool = inPlanMode ? undefined : codexWorkspaceTool(catalog);
+    const workspaceNote = workspaceTool
+      ? [
+          `Use \`mcp__${CODEX_TOOLS_SERVER}__${workspaceTool}\` for ordinary file reads, workspace searches, and shell commands.`,
+          'Use recognizable read and search commands such as sed -n, rg -n, and rg --files so Codex can show what you did.',
+          'Use provider tools for operations the workspace tool cannot perform, such as reading an image. Respect any denial from Codex without rerunning the operation through a provider tool.',
+          'If a Codex shell command returns a session ID, use Codex write_stdin when offered, or the write_stdin tool inside Codex exec, to continue it.',
+          catalog.get(workspaceTool).prepareArgs
+            ? 'For executor options beyond cmd and workdir, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
+            : '',
+        ].filter(Boolean).join('\n')
+      : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
     const questionTool = catalog.get('request_user_input_async') ?? catalog.get('request_user_input'); // The desktop's async card works in every mode; the CLI's request_user_input is Plan-mode only.
     // Claude Code's own question tool has nowhere to appear in Codex, so Codex's question card replaces it.
     if (questionTool) args.push('--disallowedTools', 'AskUserQuestion');
     const questionsNote = questionTool ? codexQuestionsNote(questionTool) : PLAIN_TEXT_QUESTIONS_NOTE;
-    const system = [providerNote(BRIDGE_NOTE), providerNote(questionsNote), catalog.size ? providerNote(CODEX_TOOLS_NOTE) : '', config.extraSystemPrompt, ...parsed.agentsMd, skills, parsed.codexMemory]
+    const system = [providerNote(BRIDGE_NOTE), providerNote(questionsNote), catalog.size ? providerNote(CODEX_TOOLS_NOTE) : '', workspaceNote, config.extraSystemPrompt, ...parsed.agentsMd, skills, parsed.codexMemory]
       .filter(Boolean)
       .join('\n\n');
     args.push('--append-system-prompt', system);
@@ -230,7 +243,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
         timeout: CODEX_TOOL_TIMEOUT_MS, // Claude Code's separate 30-minute stdio idle timeout otherwise aborts silent Codex waits despite MCP_TOOL_TIMEOUT.
       };
       // Codex runs its tools under its own approval policy, so Claude should not block them too. Plan mode keeps Claude's read-only rules.
-      if (permissionMode !== 'plan') args.push('--allowedTools', `mcp__${CODEX_TOOLS_SERVER}`);
+      if (!inPlanMode) args.push('--allowedTools', `mcp__${CODEX_TOOLS_SERVER}`);
       // Codex's `exec` lists every nested tool in its description (about 17 KB); Claude Code otherwise cuts MCP descriptions at 2,048 characters.
       const longestDescription = Math.max(...[...catalog.values()].map((entry) => entry.mcpTool.description.length));
       env.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH = String(Math.max(2048, longestDescription));

@@ -13,6 +13,7 @@ import { State } from '../src/state.js';
 import { parseMarker } from '../src/codexInput.js';
 import { cancelWaitingCodexTurns } from '../src/codexTools.js';
 import { localAuth } from './fixtures/local-auth.js';
+import { codexCodeMode } from './fixtures/codex-delegation.js';
 
 // Failure modes: foreign native sessions/tool results, Grok-only configuration,
 // broken HTTP/WS replay, unscoped fork compaction, and lost MCP continuations.
@@ -291,6 +292,30 @@ for (const from of ['claude', 'grok']) test(`switching from waiting ${from} neve
     assert.equal(bridge.records().some((entry) => entry.mcpResult), false);
     assert.match(bridge.claudeCalls().at(-1).stdin, /foreign completed tool output/);
   } else assert.match(JSON.stringify(bridge.records().filter((entry) => entry.method === 'session/prompt').at(-1).params.prompt), /foreign completed tool output/);
+});
+
+test('Grok can use the native Codex workspace executor and keep its active ACP turn', async (t) => {
+  const bridge = await setup(t);
+  process.env.GROK_FIXTURE_MODE = 'mcp-call';
+  process.env.GROK_FIXTURE_TOOL = 'exec_command';
+  process.env.GROK_FIXTURE_TOOL_ARGS = JSON.stringify({ cmd: 'rg --files', workdir: bridge.directory });
+  t.after(() => {
+    delete process.env.GROK_FIXTURE_TOOL;
+    delete process.env.GROK_FIXTURE_TOOL_ARGS;
+  });
+  const input = [message('List files in the workspace.')];
+  const body = (items) => bridge.body(items, { tools: [codexCodeMode] });
+
+  const first = completed(await bridge.request(body(input)));
+  const call = first.output.find((item) => item.type === 'custom_tool_call');
+  assert.equal(call?.name, 'exec');
+  assert.match(call.input, /tools\.exec_command\(\{"cmd":"rg --files"/);
+  const reply = { type: 'custom_tool_call_output', call_id: call.call_id, output: 'one.txt' };
+  const continued = completed(await bridge.request(body([...input, ...first.output, reply])));
+
+  assert.equal(continued.end_turn, true);
+  assert.equal(bridge.records().filter((entry) => entry.method === 'session/prompt').length, 1);
+  assert.match(JSON.stringify(bridge.records().find((entry) => entry.mcpResult).mcpResult), /one\.txt/);
 });
 
 test('Grok compaction after a tool handoff returns a provider-qualified compaction item', async (t) => {

@@ -31,11 +31,36 @@ export function isCodexToolName(name) {
   return typeof name === 'string' && name.startsWith(CLAUDE_TOOL_PREFIX);
 }
 
+// Prefer the workspace tools Codex exposes directly. Code-mode clients can advertise
+// the command executor inside their JavaScript tool instead.
+export function codexWorkspaceTool(catalog) {
+  return ['exec_command', 'shell_command', 'shell'].find((name) => {
+    const entry = catalog.get(name);
+    return entry && !entry.namespace && (!entry.custom || entry.prepareArgs);
+  });
+}
+
+function workspaceCommandArgs(args) {
+  if (Object.keys(args).some((name) => name !== 'cmd' && name !== 'workdir')) return null;
+  const { cmd, workdir } = args;
+  if (typeof cmd !== 'string' || !cmd.trim() || cmd.includes('\0')) return null;
+  if (workdir !== undefined && (typeof workdir !== 'string' || !workdir.trim() || workdir.includes('\0'))) return null;
+  const request = { cmd, workdir };
+  // Serialize the arguments as data. The shell command never becomes JavaScript source.
+  const invoke = `text(await tools.exec_command(${JSON.stringify(request)}));`;
+  return {
+    input: `if (!ALL_TOOLS.some((tool) => tool.name === 'exec_command')) {
+  throw new Error('Codex exec_command is unavailable in this request.');
+}
+${invoke}`,
+  };
+}
+
 /**
  * Converts the `tools` array of a Codex request into MCP tool definitions for Claude.
- * @returns {Map<string, { name: string, namespace?: string, custom: boolean, mcpTool: object }>} keyed by MCP tool name
+ * @returns {Map<string, { name: string, namespace?: string, custom: boolean, mcpTool: object, prepareArgs?: (args: object) => object | null }>} keyed by MCP tool name
  */
-export function codexToolCatalog(tools) {
+export function codexToolCatalog(tools, { workspaceAlias = true } = {}) {
   const catalog = new Map();
   const add = (tool, namespace) => {
     if (tool?.type !== 'function' && tool?.type !== 'custom') return; // Hosted tools such as web_search run on OpenAI's side; Claude Code has its own.
@@ -63,6 +88,27 @@ export function codexToolCatalog(tools) {
   for (const tool of Array.isArray(tools) ? tools : []) {
     if (tool?.type === 'namespace') for (const nested of tool.tools || []) add(nested, tool);
     else add(tool, null);
+  }
+  const exec = catalog.get('exec');
+  if (workspaceAlias && !catalog.has('exec_command') && !codexWorkspaceTool(catalog) && exec?.custom && !exec.namespace &&
+      /^declare const tools:\s*\{\s*exec_command\(/m.test(exec.mcpTool.description) && exec.mcpTool.description.includes('ALL_TOOLS')) {
+    catalog.set('exec_command', {
+      ...exec,
+      prepareArgs: workspaceCommandArgs,
+      mcpTool: {
+        name: 'exec_command',
+        description: 'Run a shell command in the Codex workspace and show it in Codex activity. Use Codex exec for executor options beyond cmd and workdir.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            cmd: { type: 'string', description: 'Shell command to execute.' },
+            workdir: { type: 'string', description: 'Working directory. Omit to use the Codex workspace.' },
+          },
+          required: ['cmd'],
+          additionalProperties: false,
+        },
+      },
+    });
   }
   return catalog;
 }
@@ -116,10 +162,16 @@ export class CodexToolServer {
           send({ id, result: { content: [{ type: 'text', text: `Codex does not offer a tool named ${params?.name}.` }], isError: true } });
           return;
         }
+        const rawArgs = params.arguments || {};
+        const args = entry.prepareArgs ? entry.prepareArgs(rawArgs) : rawArgs;
+        if (args === null) {
+          send({ id, result: { content: [{ type: 'text', text: 'Provide a non-empty cmd string and, optionally, a valid workdir string. For additional executor options, use Codex exec with tools.exec_command.' }], isError: true } });
+          return;
+        }
         this.onCall({
           callId: rid('call_ccb_'),
           entry,
-          args: params.arguments || {},
+          args,
           toolUseId: params._meta?.['claudecode/toolUseId'],
           queuedAt: Date.now(),
           reply: (content) => send({ id, result: { content } }),
