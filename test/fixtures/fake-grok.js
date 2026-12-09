@@ -12,6 +12,10 @@ const record = (value) => {
 record({ argv: process.argv.slice(2), sandbox: process.env.GROK_SANDBOX, updater: process.env.GROK_DISABLE_AUTOUPDATER, hasApiKey: Boolean(process.env.XAI_API_KEY) });
 const send = (value) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...value })}\n`);
 let sessionId = process.env.GROK_FIXTURE_SESSION || 'grok-session';
+let selectedModel = process.argv[process.argv.indexOf('-m') + 1];
+const modelSelectionFixture = ['model-selection', 'refuse-model-selection'].includes(scenario);
+const effortConfig = { id: 'reasoning_effort', options: ['low', 'medium', 'high', 'xhigh'].map((value) => ({ value, name: value })) };
+const modelConfig = () => ({ id: 'model', category: 'model', currentValue: selectedModel });
 let servers = [];
 const update = (value) => send({ method: 'session/update', params: { sessionId, update: value } });
 let promptId;
@@ -100,10 +104,22 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const replay = scenario === 'large-load-replay' ? 'OLD TEXT ' + '🦊'.repeat(1280 * 1024) : 'OLD TEXT';
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replay } });
     }
-    return send({ id: message.id, result: { sessionId, configOptions: [{ id: 'reasoning_effort', options: ['low', 'medium', 'high', 'xhigh'].map((value) => ({ value, name: value })) }] } });
+    if (modelSelectionFixture && message.method === 'session/load') {
+      const fixtureLog = process.env.GROK_FIXTURE_RECORD;
+      const records = fs.readFileSync(fixtureLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      selectedModel = records.findLast((row) => row.inferenceModel)?.inferenceModel ?? selectedModel;
+    }
+    return send({ id: message.id, result: { sessionId, configOptions: modelSelectionFixture ? [modelConfig(), effortConfig] : [effortConfig] } });
   }
-  if (message.method === 'session/set_config_option') return send({ id: message.id, result: {} });
+  if (message.method === 'session/set_config_option') {
+    if (modelSelectionFixture && message.params.configId === 'model') {
+      if (scenario !== 'refuse-model-selection') selectedModel = message.params.value;
+      return send({ id: message.id, result: { configOptions: [modelConfig(), effortConfig] } });
+    }
+    return send({ id: message.id, result: {} });
+  }
   if (message.method === 'session/prompt') {
+    if (modelSelectionFixture) record({ inferenceModel: selectedModel });
     promptId = message.id;
     if (scenario === 'permissions' || scenario === 'hyphenated-codex') {
       if (scenario === 'hyphenated-codex') update({ sessionUpdate: 'tool_call', ...permissionCalls[0], status: 'pending' });

@@ -1,6 +1,22 @@
 // Pure model-data validation shared by the server and installer.
 import fs from 'node:fs';
 
+const CLAUDE_FAST_MODELS = new Set(['claude-fable-5-2', 'claude-opus-5-5']);
+export const GROK_STANDARD_MODEL = 'grok-4.7';
+export const GROK_FAST_MODEL = 'grok-4.7-build-fast';
+
+/** Returns the native model to use for Fast when the route supports the toggle. */
+export function fastModelForRoute(models, route) {
+  const provider = route.provider ?? 'claude';
+  const model = route.model ?? route.claudeModel;
+  if (provider === 'claude') return CLAUDE_FAST_MODELS.has(model) ? model : null;
+  if (provider === 'grok' && model === GROK_STANDARD_MODEL &&
+      models?.some((entry) => entry.provider === 'grok' && entry.model === GROK_FAST_MODEL && !entry.hidden && !entry.discoveryHidden)) {
+    return GROK_FAST_MODEL;
+  }
+  return null;
+}
+
 export function modelsFromConfig(user) {
   const models = user.models === undefined ? JSON.parse(fs.readFileSync(new URL('./models.json', import.meta.url), 'utf8')) : user.models;
   const slugs = new Set();

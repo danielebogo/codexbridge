@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
 import { defaultBufferBudget } from './resourceBudget.js';
+import { GROK_STANDARD_MODEL, GROK_FAST_MODEL } from './modelConfig.js';
 
 // Leave room for UTF-8 decoding and the parsed JSON object in the adapter.
 const ACP_BUFFER_BUDGET = defaultBufferBudget();
@@ -28,6 +29,7 @@ function parseArgs(args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (['-p', '--verbose', '--include-partial-messages'].includes(arg)) continue;
+    if (arg === '--confirm-session-model') { options.confirmModel = true; continue; }
     if (arg === '--dangerously-skip-permissions') { options.permission = 'bypassPermissions'; continue; }
     if (arg === '--fork-session') throw new Error('Grok ACP cannot fork sessions; start a new session and replay the conversation.');
     if (arg === '/compact') { options.compact = true; continue; }
@@ -487,7 +489,24 @@ async function run() {
     if (typeof events.sessionId !== 'string' || !events.sessionId) throw new Error('Grok session/new returned no session ID.');
     if (options.resume && session?.sessionId && session.sessionId !== options.resume) throw new Error('Grok session/load returned a different session ID.');
     if (options.compact && !events.compactAvailable) throw new Error('Installed Grok did not advertise the native /compact command; compaction cannot be confirmed.');
-    if (options.effort && session?.configOptions?.some((option) => option.id === 'reasoning_effort')) await rpc.request('session/set_config_option', { sessionId: events.sessionId, configId: 'reasoning_effort', value: options.effort });
+    let configOptions = session?.configOptions;
+    // The loaded model can differ from -m even if the Fast route became hidden
+    // after the previous turn or the user chose the standalone Fast model.
+    const modelOption = configOptions?.find((option) => option.category === 'model' || option.id === 'model');
+    const currentModel = modelOption?.currentValue ?? session?.models?.currentModelId;
+    const speedModels = [GROK_STANDARD_MODEL, GROK_FAST_MODEL];
+    const switchingSpeedModel = speedModels.includes(options.model) && speedModels.includes(currentModel);
+    if (currentModel !== options.model && (options.confirmModel || switchingSpeedModel)) {
+      if (!modelOption) throw new Error('Grok did not expose a session model selector. Update Grok Build to use the speed toggle.');
+      const selected = await rpc.request('session/set_config_option', {
+        sessionId: events.sessionId, configId: modelOption.id, value: options.model,
+      });
+      configOptions = selected?.configOptions;
+      if (configOptions?.find((option) => option.id === modelOption.id)?.currentValue !== options.model) {
+        throw new Error('Grok did not confirm the requested model for this speed.');
+      }
+    }
+    if (options.effort && configOptions?.some((option) => option.id === 'reasoning_effort')) await rpc.request('session/set_config_option', { sessionId: events.sessionId, configId: 'reasoning_effort', value: options.effort });
     events.emit({ type: 'system', subtype: 'init', session_id: events.sessionId, model: options.model });
     events.active = true;
     const result = await rpc.request('session/prompt', { sessionId: events.sessionId, prompt }, PROMPT_TIMEOUT_MS);

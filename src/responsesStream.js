@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { ACTIVITY_ID_PREFIX } from './codexInput.js';
 
 export function rid(prefix) {
   return `${prefix}${crypto.randomBytes(12).toString('hex')}`;
@@ -53,11 +54,18 @@ export class ResponsesStream {
   }
 
   // ---- assistant text ------------------------------------------------------
-  textDelta(delta) {
+  textDelta(delta, phase) {
     if (!delta) return;
     if (this.open?.kind !== 'message') {
       this.closeOpen('commentary');
-      const item = { id: rid('msg_ccb_'), type: 'message', role: 'assistant', status: 'in_progress', content: [] };
+      const item = {
+        id: rid(phase === 'commentary' ? ACTIVITY_ID_PREFIX : 'msg_ccb_'),
+        type: 'message',
+        role: 'assistant',
+        status: 'in_progress',
+        content: [],
+        ...(phase && { phase }),
+      };
       this.open = { kind: 'message', item, text: '' };
       this.send('response.output_item.added', { output_index: this.outputIndex, item });
       this.send('response.content_part.added', {
@@ -76,11 +84,18 @@ export class ResponsesStream {
     });
   }
 
+  // A completed annotation can render in the timeline while the tool is still running.
+  activity(text) {
+    this.closeOpen('commentary');
+    this.textDelta(text, 'commentary');
+    this.closeOpen('commentary');
+  }
+
   hasOpenMessage() {
     return this.open?.kind === 'message';
   }
 
-  // ---- reasoning (thinking + tool activity) ---------------------------------
+  // ---- reasoning (thinking + diagnostic details) ---------------------------------
   reasoningDelta(delta, { marker } = {}) {
     if (!delta) return;
     if (this.open?.kind !== 'reasoning') {
@@ -104,7 +119,7 @@ export class ResponsesStream {
     });
   }
 
-  // A complete one-shot reasoning item (used for tool activity lines).
+  // A complete one-shot reasoning item.
   reasoning(text, opts) {
     this.closeOpen('commentary');
     this.reasoningDelta(text, opts);

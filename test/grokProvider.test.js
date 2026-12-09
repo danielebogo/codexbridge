@@ -19,7 +19,9 @@ import { localAuth } from './fixtures/local-auth.js';
 const message = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
 const grokModel = { slug: 'grok-4.7', displayName: 'Grok 4.7', provider: 'grok', model: 'grok-4.7' };
 
-async function setup(t) {
+const grokFastModel = { slug: 'grok-4.7-build-fast', displayName: 'Grok 4.7 Fast', provider: 'grok', model: 'grok-4.7-build-fast' };
+
+async function setup(t, additionalModels = []) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-grok-provider-'));
   const record = path.join(directory, 'grok.jsonl');
   const claudeLog = path.join(directory, 'claude.jsonl');
@@ -44,7 +46,7 @@ async function setup(t) {
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const state = new State(path.join(directory, 'state.json'));
   const bridge = createBridge({ ...DEFAULTS, localAuth, logLevel: 'error', codexComputerUseMcpConfig: null,
-    models: [...DEFAULTS.models, grokModel], fallbackModel: 'gpt-test',
+    models: [...DEFAULTS.models, grokModel, ...additionalModels], fallbackModel: 'gpt-test',
     claudePath: new URL('./fixtures/fake-claude.js', import.meta.url).pathname,
     grokPath: new URL('./fixtures/fake-grok.js', import.meta.url).pathname,
     upstream: `http://127.0.0.1:${upstream.address().port}/backend-api/codex`,
@@ -109,6 +111,7 @@ test('Grok catalog and housekeeping preserve the GPT route and advertised Grok l
   const catalog = await response.json();
   const grok = catalog.models.find((model) => model.slug === grokModel.slug);
   assert.equal(grok.context_window, 256000);
+  assert.deepEqual(grok.service_tiers, []);
   assert.deepEqual(grok.supported_reasoning_levels.map((level) => level.effort), ['low', 'medium', 'high', 'xhigh']);
   assert.ok(catalog.models.some((model) => model.slug === 'claude-opus-5-5'));
   const housekeeping = await bridge.request(bridge.body([message('make a title')], { tools: [] }));
@@ -139,6 +142,72 @@ test('WebSocket Grok follow-ups resolve connection-local previous response IDs',
   assert.equal(marker(second.response).provider, 'grok');
   assert.equal(bridge.records().filter((entry) => entry.method === 'session/load').length, 1);
   socket.terminate();
+});
+
+test('Grok toggles Fast on a resumed WebSocket session and returns to Standard', async (t) => {
+  const bridge = await setup(t, [grokFastModel]);
+  process.env.GROK_FIXTURE_MODE = 'model-selection';
+  const catalog = await (await fetch(`${bridge.base}/models`)).json();
+  const socket = new WebSocket(`${bridge.base.replace('http:', 'ws:')}/responses`, { headers: { 'thread-id': bridge.thread } });
+  t.after(() => socket.terminate());
+  await once(socket, 'open');
+  async function turn(body) {
+    const event = await new Promise((resolve) => {
+      const receive = (data) => {
+        const event = JSON.parse(data);
+        if (event.type !== 'response.completed' && event.type !== 'error') return;
+        socket.off('message', receive);
+        resolve(event);
+      };
+      socket.on('message', receive);
+      socket.send(JSON.stringify(body));
+    });
+    assert.equal(event.type, 'response.completed');
+    return event.response;
+  }
+
+  const first = await turn(bridge.body([message('First Grok turn')]));
+  const second = await turn(bridge.body([message('Choose Fast')], { previous_response_id: first.id, service_tier: 'priority', reasoning: { effort: 'low' } }));
+  const third = await turn(bridge.body([message('Return to Standard')], { previous_response_id: second.id }));
+
+  assert.ok(catalog.models.find((entry) => entry.slug === grokModel.slug).service_tiers.some((tier) => tier.id === 'priority'));
+  assert.deepEqual(catalog.models.find((entry) => entry.slug === grokFastModel.slug).service_tiers, []);
+  assert.equal(third.model, grokModel.slug);
+  const changes = bridge.records().filter((row) => row.method === 'session/set_config_option');
+  assert.deepEqual(changes.map((row) => [row.params.configId,row.params.value]), [['model',grokFastModel.model],['reasoning_effort','low'],['model',grokModel.model]]);
+  assert.ok(changes.every((row) => row.params.sessionId === marker(first).sid));
+  assert.deepEqual(bridge.records().filter((row) => row.inferenceModel).map((row) => row.inferenceModel), [grokModel.model, grokFastModel.model, grokModel.model]);
+});
+
+test('Grok Fast is unavailable when the provider removed its fast model', async (t) => {
+  const bridge = await setup(t, [{ ...grokFastModel, discoveryHidden: true }]);
+  const catalog = await (await fetch(`${bridge.base}/models`)).json();
+  const response = completed(await bridge.request(bridge.body([message('Run normally')], { service_tier: 'priority' })));
+
+  assert.deepEqual(catalog.models.find((entry) => entry.slug === grokModel.slug).service_tiers, []);
+  assert.equal(response.model, grokModel.slug);
+  const argv = bridge.records()[0].argv;
+  assert.equal(argv[argv.indexOf('-m') + 1], grokModel.model);
+});
+
+test('Grok returns to Standard when the saved session was Fast and the Fast route is now hidden', async (t) => {
+  const bridge = await setup(t, [{ ...grokFastModel, hidden: true }]);
+  process.env.GROK_FIXTURE_MODE = 'model-selection';
+  const previous = completed(await bridge.request(bridge.body([message('Existing Fast chat')], { model: grokFastModel.slug })));
+  const resumed = completed(await bridge.request(bridge.body([...previous.output, message('Use Standard')])));
+
+  assert.equal(marker(resumed).sid, marker(previous).sid);
+  assert.deepEqual(bridge.records().filter((row) => row.inferenceModel).map((row) => row.inferenceModel), [grokFastModel.model, grokModel.model]);
+});
+
+test('Grok stops before prompting when the agent does not confirm a speed change', async (t) => {
+  const bridge = await setup(t, [grokFastModel]);
+  process.env.GROK_FIXTURE_MODE = 'refuse-model-selection';
+  const previous = completed(await bridge.request(bridge.body([message('Existing Standard chat')])));
+  const failed = completed(await bridge.request(bridge.body([...previous.output, message('Use Fast')], { service_tier: 'priority' })));
+
+  assert.match(JSON.stringify(failed.output), /Grok did not confirm the requested model/);
+  assert.equal(bridge.records().filter((row) => row.method === 'session/prompt').length, 1);
 });
 
 test('Grok fork replays into a new session and cannot compact its parent session', async (t) => {

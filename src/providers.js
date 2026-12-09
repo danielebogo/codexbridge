@@ -1,6 +1,7 @@
 // Provider dispatch reuses native process/tool lifecycle while keeping CLI protocols and durable sessions separate.
 import { fileURLToPath } from 'node:url';
 import { runClaudeTurn, compactSession, hasActiveClaudeTurns } from './claudeRunner.js';
+import { fastModelForRoute } from './modelConfig.js';
 
 // Failure modes: unsupported provider, missing native model, foreign session ownership,
 // and a Grok fork compaction that cannot safely mutate its parent's native session.
@@ -27,10 +28,15 @@ export function providerState(state, provider) {
 }
 
 /** Adapts only the executable, environment and model; auth, streaming and bounded admission remain shared. */
-export function nativeRuntime(config, modelCfg) {
+export function nativeRuntime(config, modelCfg, serviceTier) {
   const provider = providerForModel(modelCfg);
   const model = modelCfg.model ?? modelCfg.claudeModel;
   if (typeof model !== 'string' || !model.trim()) throw new Error(`Missing native model for ${provider} route ${modelCfg.slug}.`);
+  const fastModel = fastModelForRoute(config.models, modelCfg);
+  const fast = Boolean(fastModel && ['priority', 'fast'].includes(serviceTier));
+  const speedArgs = [];
+  if (fastModel && provider === 'claude') speedArgs.push('--settings', JSON.stringify({ fastMode: fast }));
+  if (fastModel && provider === 'grok') speedArgs.push('--confirm-session-model');
   return {
     config: {
       ...config,
@@ -40,12 +46,12 @@ export function nativeRuntime(config, modelCfg) {
         nativeEnvironment: { CODEX_BRIDGE_GROK_PATH: config.grokPath || 'grok' },
       } : {}),
     },
-    modelCfg: { ...modelCfg, claudeModel: model },
+    modelCfg: { ...modelCfg, claudeModel: fast ? fastModel : model, speedArgs },
   };
 }
 
 export function runNativeTurn(args) {
-  const runtime = nativeRuntime(args.config, args.modelCfg);
+  const runtime = nativeRuntime(args.config, args.modelCfg, args.serviceTier);
   return runClaudeTurn({ ...args, ...runtime, state: providerState(args.state, providerForModel(args.modelCfg)) });
 }
 
@@ -53,7 +59,7 @@ export function compactNativeSession(args) {
   if (providerForModel(args.modelCfg) === 'grok' && args.fork) {
     return Promise.resolve({ ok: false, sessionId: null, error: 'Grok cannot compact a fork before its first message. Send a normal Grok message to create its separate session first.' });
   }
-  return compactSession({ ...args, ...nativeRuntime(args.config, args.modelCfg) });
+  return compactSession({ ...args, ...nativeRuntime(args.config, args.modelCfg, args.serviceTier) });
 }
 
 export const hasActiveNativeTurns = hasActiveClaudeTurns;

@@ -1,3 +1,7 @@
+import { fastModelForRoute } from './modelConfig.js';
+
+const FAST_TIER = { id: 'priority', name: 'Fast', description: 'Faster responses using the provider’s Fast mode and applicable usage rates.' };
+
 const EFFORT_LEVELS = [
   { effort: 'low', description: 'Fastest; light thinking' },
   { effort: 'medium', description: 'Balanced speed and depth' },
@@ -29,6 +33,7 @@ export function claudeEntries(config, state, template, maxPriority = 0) {
   return config.models.map((m, i) => {
     const entry = structuredClone(base);
     const isGrok = m.provider === 'grok';
+    const supportsFast = Boolean(fastModelForRoute(config.models, m));
     const efforts = m.reasoningEfforts === undefined
       ? EFFORT_LEVELS.filter((level) => !isGrok || level.effort !== 'max')
       : EFFORT_LEVELS.filter((level) => m.reasoningEfforts.includes(level.effort));
@@ -44,8 +49,8 @@ export function claudeEntries(config, state, template, maxPriority = 0) {
       priority: (m.priority ?? maxPriority + 1 + i),
       upgrade: null,
       availability_nux: null,
-      additional_speed_tiers: [],
-      service_tiers: [],
+      additional_speed_tiers: supportsFast ? ['fast'] : [],
+      service_tiers: supportsFast ? [{ ...FAST_TIER }] : [],
       context_window: contextWindow,
       max_context_window: contextWindow,
       input_modalities: ['text', 'image'],

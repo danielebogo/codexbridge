@@ -346,7 +346,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
           stream.reasoning(`**Compacting ${provider === 'grok' ? 'Grok Build' : 'Claude Code'} context**`);
           const keep = setInterval(() => stream.keepAlive(), config.keepAliveSeconds * 1000);
           const toolOutputs = (body.input || []).slice((parsed.marker?.index ?? -1) + 1).filter((item) => ['function_call_output', 'custom_tool_call_output'].includes(item?.type)); // These results may not have reached the stopped native turn; retain them even when retrying a failed compact.
-          const r = await compactNativeSession({ config, sid, cwd: parsed.cwd, log, threadId, modelCfg, toolOutputs, fork: differentSessionOwner });
+          const r = await compactNativeSession({ config, sid, cwd: parsed.cwd, log, threadId, modelCfg, serviceTier: body.service_tier, toolOutputs, fork: differentSessionOwner });
           clearInterval(keep);
           if (!r.ok) {
             stream.fail(r.error); // A failed compaction must not replace Codex's history or claim the parent's session.
@@ -370,6 +370,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         parsed,
         modelCfg,
         effort: body.reasoning?.effort,
+        serviceTier: body.service_tier,
         userMessage,
         log,
         req,

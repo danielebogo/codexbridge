@@ -75,6 +75,22 @@ test('OpenAI sanitation removes both native control marker versions while retain
   assert.doesNotMatch(JSON.stringify(sanitized.input), /ccb:v[12]:|Claude/);
 });
 
+test('display-only tool activity stays out of provider history while authored commentary is kept', () => {
+  const authored = { type: 'message', id: 'msg_ccb_authored', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: "I'll inspect the project." }] };
+  const activity = { ...authored, id: 'msg_ccb_activity_1', content: [{ type: 'output_text', text: '**Reading** `src/a.ts`' }] };
+  const input = [userMessage('First question.'), authored, activity, userMessage('Follow-up.')];
+
+  const parsed = parseCodexRequest({ input: [...input, activity] });
+  const forwarded = sanitizeInputForOpenAI(input);
+
+  assert.equal(parsed.promptText, 'Follow-up.');
+  assert.match(parsed.context, /inspect the project/);
+  assert.doesNotMatch(parsed.context, /Reading/);
+  assert.equal(forwarded.changed, true);
+  assert.equal(forwarded.input.length, 3);
+  assert.deepEqual(forwarded.input[1].content, authored.content);
+});
+
 test('incoming chat deliveries stay complete and attributed on new and resumed turns', () => {
   const delivery = { ...chatDelivery, output: chatDelivery.output.replace('Remember apricot.', 'Remember apricot. '.repeat(5000)) };
   const marker = { type: 'reasoning', encrypted_content: makeMarker('session', 'turn') };

@@ -21,46 +21,50 @@ function fence(code, lang = '') {
   return `${tick}${lang}\n${code}\n${tick}`;
 }
 
-// Returns { kind: 'reasoning', text } | { kind: 'web', action } | { kind: 'plan', plan } | null
+// Returns { kind: 'activity', text, details? } | { kind: 'web', action } | { kind: 'plan', plan } | null
 export function describeToolUse(block, cwd) {
   const name = block.name || 'tool';
   const input = block.input || {};
+  // Keep shell commands, prompts and raw tool inputs in diagnostics outside the timeline.
   switch (name) {
     case 'Bash': {
       const cmd = String(input.command || '');
       const head = input.description ? `**Running:** ${short(input.description, 100)}` : '**Running command**';
-      return { kind: 'reasoning', text: `${head}\n\n${fence(cmd.length > 1500 ? `${cmd.slice(0, 1500)}\n…` : cmd, 'sh')}` };
+      return { kind: 'activity', text: head, details: `${head}\n\n${fence(cmd.length > 1500 ? `${cmd.slice(0, 1500)}\n…` : cmd, 'sh')}` };
     }
     case 'BashOutput':
     case 'KillShell':
     case 'KillBash':
-      return { kind: 'reasoning', text: `**${name === 'BashOutput' ? 'Checking background command' : 'Stopping background command'}**` };
+      return { kind: 'activity', text: `**${name === 'BashOutput' ? 'Checking background command' : 'Stopping background command'}**` };
     case 'Read':
-      return { kind: 'reasoning', text: `**Reading** \`${rel(input.file_path, cwd)}\`` };
+      return { kind: 'activity', text: `**Reading** \`${rel(input.file_path, cwd)}\`` };
     case 'Edit': {
       const removed = lines(input.old_string);
       const added = lines(input.new_string);
-      return { kind: 'reasoning', text: `**Editing** \`${rel(input.file_path, cwd)}\` (+${added} −${removed})` };
+      return { kind: 'activity', text: `**Editing** \`${rel(input.file_path, cwd)}\` (+${added} −${removed})` };
     }
     case 'MultiEdit': {
       const edits = Array.isArray(input.edits) ? input.edits : [];
       const added = edits.reduce((n, e) => n + lines(e.new_string), 0);
       const removed = edits.reduce((n, e) => n + lines(e.old_string), 0);
-      return { kind: 'reasoning', text: `**Editing** \`${rel(input.file_path, cwd)}\` (${edits.length} edits, +${added} −${removed})` };
+      return { kind: 'activity', text: `**Editing** \`${rel(input.file_path, cwd)}\` (${edits.length} edits, +${added} −${removed})` };
     }
     case 'Write':
-      return { kind: 'reasoning', text: `**Writing** \`${rel(input.file_path, cwd)}\` (${lines(input.content)} lines)` };
+      return { kind: 'activity', text: `**Writing** \`${rel(input.file_path, cwd)}\` (${lines(input.content)} lines)` };
     case 'NotebookEdit':
-      return { kind: 'reasoning', text: `**Editing notebook** \`${rel(input.notebook_path, cwd)}\`` };
-    case 'Grep':
+      return { kind: 'activity', text: `**Editing notebook** \`${rel(input.notebook_path, cwd)}\`` };
+    case 'Grep': {
+      const where = input.path ? ` in \`${rel(input.path, cwd)}\`` : '';
       return {
-        kind: 'reasoning',
-        text: `**Searching** for \`${short(input.pattern, 80)}\`${input.path ? ` in \`${rel(input.path, cwd)}\`` : ''}`,
+        kind: 'activity',
+        text: `**Searching files**${where}`,
+        details: `**Searching** for \`${short(input.pattern, 80)}\`${where}`,
       };
+    }
     case 'Glob':
-      return { kind: 'reasoning', text: `**Finding files** \`${short(input.pattern, 80)}\`` };
+      return { kind: 'activity', text: '**Finding files**', details: `**Finding files** \`${short(input.pattern, 80)}\`` };
     case 'LS':
-      return { kind: 'reasoning', text: `**Listing** \`${rel(input.path, cwd) || '.'}\`` };
+      return { kind: 'activity', text: `**Listing** \`${rel(input.path, cwd) || '.'}\`` };
     case 'WebSearch':
       return { kind: 'web', action: { type: 'search', query: String(input.query || '') } };
     case 'WebFetch':
@@ -74,26 +78,32 @@ export function describeToolUse(block, cwd) {
           return `- ${box} ${t.content}${now}`;
         })
         .join('\n');
-      return { kind: 'reasoning', text: `**Updated plan**\n\n${list}` };
+      return { kind: 'activity', text: '**Updated plan**', details: list ? `**Updated plan**\n\n${list}` : undefined };
     }
     case 'Task':
-    case 'Agent':
+    case 'Agent': {
+      const target = input.subagent_type ? `\`${input.subagent_type}\` subagent` : 'subagent';
+      const head = `**Delegating to ${target}**`;
       return {
-        kind: 'reasoning',
-        text: `**Delegating to ${input.subagent_type ? `\`${input.subagent_type}\` ` : ''}subagent:** ${short(input.description || input.prompt, 140)}`,
+        kind: 'activity',
+        text: input.description ? `${head} · ${short(input.description, 140)}` : head,
+        details: !input.description && input.prompt ? `${head} · ${short(input.prompt, 140)}` : undefined,
       };
+    }
     case 'ExitPlanMode':
       return { kind: 'plan', plan: String(input.plan || '') };
     case 'Skill':
-      return { kind: 'reasoning', text: `**Using skill** \`${input.skill || input.name || ''}\`` };
+      return { kind: 'activity', text: `**Using skill** \`${input.skill || input.name || ''}\`` };
     case 'AskUserQuestion':
       return null;
     default: {
+      let label = name;
       if (name.startsWith('mcp__')) {
         const [, server, ...tool] = name.split('__');
-        return { kind: 'reasoning', text: `**${server} · ${tool.join('__')}** ${short(JSON.stringify(input), 140)}` };
+        label = `${server} · ${tool.join('__')}`;
       }
-      return { kind: 'reasoning', text: `**${name}** ${short(JSON.stringify(input), 140)}` };
+      const text = `**${short(label, 100)}**`;
+      return { kind: 'activity', text, details: `${text} ${short(JSON.stringify(input), 140)}` };
     }
   }
 }

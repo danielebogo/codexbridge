@@ -212,6 +212,42 @@ test('model catalog adds Claude models after GPT', async () => {
   assert.equal(upstreamRequests.at(-1).headers.authorization, 'Bearer test');
 });
 
+test('Claude advertises Fast only on known compatible model versions', async () => {
+  const result = await request('/backend-api/codex/models?client_version=1.0', { method: 'GET' });
+  const { models } = JSON.parse(result.data);
+  for (const slug of ['claude-fable-5-2', 'claude-opus-5-5']) {
+    const model = models.find((entry) => entry.slug === slug);
+    assert.ok(model.service_tiers.some((tier) => tier.id === 'priority' && tier.name === 'Fast'));
+    assert.deepEqual(model.additional_speed_tiers, ['fast']);
+  }
+  assert.deepEqual(models.find((model) => model.slug === 'claude-fable-5-1').service_tiers, []);
+});
+
+test('Claude applies Codex Fast and Standard per turn without changing reasoning', async () => {
+  fs.rmSync(claudeLog, { force: true });
+  const input = [perms, envContext(workdir), userMsg('Check this setting.')];
+  const reasoning = { effort: 'high' };
+  const headers = { 'content-type': 'application/json', 'thread-id': 'fast-claude-test' };
+  const first = await request('/backend-api/codex/responses', {
+    body: responsesBody('claude-fable-5-2', input, { service_tier: 'priority', reasoning }), headers,
+  });
+  const second = await request('/backend-api/codex/responses', {
+    body: responsesBody('claude-fable-5-2', [...input, ...doneItems(first.data), userMsg('Standard now.')], { reasoning }), headers,
+  });
+  const older = await request('/backend-api/codex/responses', {
+    body: responsesBody('claude-fable-5-1', input, { service_tier: 'priority' }), headers: { ...headers, 'thread-id': 'fast-unsupported-claude-test' },
+  });
+
+  for (const result of [first, second, older]) assert.ok(parseSse(result.data).some((event) => event.type === 'response.completed'));
+  const [fast, standard, unsupported] = readClaudeLog();
+  assert.equal(JSON.parse(fast.args[fast.args.indexOf('--settings') + 1]).fastMode, true);
+  assert.equal(JSON.parse(standard.args[standard.args.indexOf('--settings') + 1]).fastMode, false);
+  assert.equal(fast.args[fast.args.indexOf('--effort') + 1], 'high');
+  assert.equal(standard.args[standard.args.indexOf('--effort') + 1], 'high');
+  assert.ok(standard.args.includes('--resume'));
+  assert.ok(!unsupported.args.includes('--settings'));
+});
+
 test('hidden upstream models stay available without appearing in the picker', () => {
   const hiddenModels = ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'];
   const olderModels = hiddenModels.map((slug, index) => ({ ...GPT_MODEL, slug, priority: index + 4 }));
@@ -221,7 +257,7 @@ test('hidden upstream models stay available without appearing in the picker', ()
   assert.deepEqual(models.slice(-3).map((model) => model.slug), ['claude-opus-5-5', 'claude-fable-5-2', 'claude-fable-5-1']);
 });
 
-test('Claude turn streams text, reasoning, web search and a marker; second turn resumes', async () => {
+test('Claude turn streams visible activity, reasoning, web search and a marker; second turn resumes', async () => {
   fs.rmSync(claudeLog, { force: true });
   const input1 = [perms, agents, memory, envContext(workdir), userMsg('fix the bug')];
   const r1 = await request('/backend-api/codex/responses', { body: responsesBody('claude-opus-5-5', input1), headers: { 'content-type': 'application/json' } });
@@ -232,14 +268,21 @@ test('Claude turn streams text, reasoning, web search and a marker; second turn 
   assert.equal(types.at(-1), 'response.completed');
   const done = ev.filter((e) => e.type === 'response.output_item.done').map((e) => e.item);
   const messages = done.filter((i) => i.type === 'message');
-  assert.equal(messages.length, 2);
-  assert.equal(messages[0].content[0].text, "I'll check the file.");
-  assert.equal(messages[0].phase, 'commentary');
-  assert.equal(messages[1].content[0].text, 'Done.');
-  assert.equal(messages[1].phase, 'final_answer');
+  assert.deepEqual(messages.map((item) => [item.phase, item.content[0].text]), [
+    ['commentary', "I'll check the file."],
+    ['commentary', '**Editing** `src/a.ts` (+2 −1)'],
+    ['commentary', '**Running:** Run checks'],
+    ['commentary', '**Compacted context**'],
+    ['final_answer', 'Done.'],
+  ]);
+  for (const item of messages.slice(1, -1)) {
+    const started = ev.find((e) => e.type === 'response.output_item.added' && e.item.id === item.id);
+    assert.equal(started.item.phase, 'commentary');
+    assert.match(item.id, /^msg_ccb_activity_/);
+  }
   const reasoning = done.filter((i) => i.type === 'reasoning');
   assert.ok(reasoning.some((i) => i.summary[0]?.text === 'Considering the repo.'));
-  assert.ok(reasoning.some((i) => i.summary[0]?.text === '**Editing** `src/a.ts` (+2 −1)'));
+  assert.ok(reasoning.some((i) => i.summary[0]?.text.includes('printf debug-only-argument')));
   const web = done.find((i) => i.type === 'web_search_call');
   assert.deepEqual(web.action, { type: 'search', query: 'node zstd' });
   assert.equal(web.status, 'completed');

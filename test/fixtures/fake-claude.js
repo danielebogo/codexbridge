@@ -87,11 +87,13 @@ process.stdin.on('end', () => {
           { type: 'text', text: "I'll check the file." },
           { type: 'tool_use', id: 'tu1', name: 'Edit', input: { file_path: `${process.cwd()}/src/a.ts`, old_string: 'a', new_string: 'b\nc' } },
           { type: 'tool_use', id: 'tu2', name: 'WebSearch', input: { query: 'node zstd' } },
+          { type: 'tool_use', id: 'tu3', name: 'Bash', input: { command: 'printf debug-only-argument', description: 'Run checks' } },
         ],
         usage: { input_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 5, output_tokens: 50 },
       },
     });
     out({ type: 'user', session_id: sid, parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }, { type: 'tool_result', tool_use_id: 'tu2', content: 'results' }] } });
+    out({ type: 'system', subtype: 'compact_boundary', session_id: sid });
     const msg2 = 'msg_2';
     out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start', message: { id: msg2 } } });
     out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done.' } } });

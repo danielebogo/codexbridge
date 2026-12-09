@@ -184,6 +184,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       '--verbose',
       '--model',
       modelCfg.claudeModel,
+      ...(modelCfg.speedArgs ?? []),
       ...permissionArgs(permissionMode),
     ];
     if (caps.partial) args.push('--include-partial-messages');
@@ -501,7 +502,7 @@ export function handleEvent(ev, ctx, stream) {
   switch (ev.type) {
     case 'system':
       if (ev.subtype === 'init' && ev.session_id) ctx.sid = ev.session_id;
-      if (ev.subtype === 'compact_boundary') stream.reasoning('**Compacted context**');
+      if (ev.subtype === 'compact_boundary') stream.activity('**Compacted context**');
       return;
 
     case 'stream_event': {
@@ -553,7 +554,10 @@ export function handleEvent(ev, ctx, stream) {
           if (!shown) continue;
           if (shown.kind === 'web') entry.web = stream.webSearchStart(shown.action);
           else if (shown.kind === 'plan') ctx.plan = shown.plan;
-          else stream.reasoning(shown.text);
+          else {
+            stream.activity(shown.text);
+            if (shown.details) stream.reasoning(shown.details);
+          }
         }
       }
       return;
@@ -588,7 +592,7 @@ export function handleEvent(ev, ctx, stream) {
 
 /** Runs Claude Code's /compact on a session (used when Codex asks to compact a Claude thread). */
 export async function compactSession({ config, sid, cwd, log, threadId, modelCfg, toolOutputs = [], fork = false }) {
-  const args = ['-p', '--resume', sid, ...(fork ? ['--fork-session'] : []), '--model', modelCfg.claudeModel, '--output-format', 'json', ...(toolOutputs.length ? [] : ['/compact'])]; // Side chats can compact before their first ordinary turn; fork here too or the parent session is changed and reassigned.
+  const args = ['-p', '--resume', sid, ...(fork ? ['--fork-session'] : []), '--model', modelCfg.claudeModel, ...(modelCfg.speedArgs ?? []), '--output-format', 'json', ...(toolOutputs.length ? [] : ['/compact'])]; // Side chats can compact before their first ordinary turn; fork here too or the parent session is changed and reassigned.
   return new Promise((resolve) => {
     // stdin must be closed: `claude -p` waits for piped stdin otherwise.
     const child = spawn(config.claudePath, args, {
