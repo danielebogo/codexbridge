@@ -29,7 +29,7 @@ process.stdin.on('end', () => {
     const grandchild = spawn(process.execPath, ['-e', "process.on('SIGINT',()=>{});process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' });
     grandchildPid = grandchild.pid;
   }
-  if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, pid: process.pid, grandchildPid }) + '\n');
+  if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, sid, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, pid: process.pid, grandchildPid }) + '\n');
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 
   if (args.includes('/compact') || stdin.startsWith('/compact ')) {
@@ -57,8 +57,27 @@ process.stdin.on('end', () => {
     return;
   }
 
-  const scenario = process.env.FAKE_CLAUDE_SCENARIO || 'tools';
+  const configuredScenario = process.env.FAKE_CLAUDE_SCENARIO || 'tools';
+  const scenario = configuredScenario.startsWith('steer-tools')
+    ? (stdin.includes('STEER_REDIRECT') ? 'steer' : 'codex-tools')
+    : configuredScenario;
   out({ type: 'system', subtype: 'init', session_id: sid, model: 'fake' });
+  if (scenario === 'steer') {
+    const held = stdin.includes('STEER_INITIAL') && !stdin.includes('STEER_REDIRECT');
+    const text = held ? 'Steer fixture is running.' : 'Steer fixture answered.';
+    out({ type: 'assistant', session_id: sid, message: { id: 'steer-fixture', content: [{ type: 'text', text }] } });
+    if (held) {
+      process.on('SIGINT', () => setTimeout(() => process.exit(0), 100)); // Keep the slot occupied while multiple test steers arrive.
+      const waiting = setInterval(() => {
+        if (!fs.existsSync(process.env.FAKE_CLAUDE_HOLD_FILE)) return;
+        clearInterval(waiting);
+        out({ type: 'result', subtype: 'success', is_error: false, session_id: sid });
+      }, 20);
+      return;
+    }
+    out({ type: 'result', subtype: 'success', is_error: false, session_id: sid });
+    return;
+  }
   if (scenario === 'hold-native') {
     const waiting = setInterval(() => {
       if (!fs.existsSync(process.env.FAKE_CLAUDE_HOLD_FILE)) return;
@@ -148,11 +167,24 @@ async function callCodexTool(sid, messageId, out) {
   const input = name === 'exec' ? { input: 'text(1)' } : { limit: 5 };
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: messageId, content: [{ type: 'text', text: "I'll check the file." }, { type: 'tool_use', id: 'tu_codex', name: `mcp__codex__${name}`, input }] } });
   const called = await rpc('tools/call', { name, arguments: input, _meta: { 'claudecode/toolUseId': 'tu_codex' } });
+  const awaitSteerFixtureRelease = () => new Promise((resolve) => {
+    const waiting = setInterval(() => {
+      if (!fs.existsSync(process.env.FAKE_CLAUDE_HOLD_FILE)) return;
+      clearInterval(waiting);
+      resolve();
+    }, 20);
+  });
+  if (process.env.FAKE_CLAUDE_SCENARIO === 'steer-tools-early') await awaitSteerFixtureRelease();
   out({ type: 'user', session_id: sid, parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tu_codex', content: called.result.content }] } });
+  if (process.env.FAKE_CLAUDE_SCENARIO === 'steer-tools-ack') {
+    out({ type: 'system', subtype: 'compact_boundary', session_id: sid }); // A visible event after the native tool result, before the assistant starts.
+    await awaitSteerFixtureRelease();
+  }
   const text = `Codex said: ${called.result.content.map((part) => part.text ?? `[${part.type} ${part.mimeType}]`).join(' | ')}`;
   out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'msg_codex_2' } } });
   out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'msg_codex_2', content: [{ type: 'text', text }] } });
+  if (process.env.FAKE_CLAUDE_SCENARIO === 'steer-tools') await awaitSteerFixtureRelease();
   out({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: sid, usage: { output_tokens: 7 } });
   mcp.kill();
 }

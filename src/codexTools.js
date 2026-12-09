@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { rid } from './responsesStream.js';
-import { classifyUserText, normalizeAgentMessageForClaude } from './codexInput.js';
+import { classifyUserText, normalizeAgentMessageForClaude, isPromptMessage } from './codexInput.js';
 
 // Claude sees each tool as mcp__codex__<name>.
 export const CODEX_TOOLS_SERVER = 'codex';
@@ -191,12 +191,16 @@ export function findCodexResults(input, threadId, provider = 'claude') {
   const userText = [];
   const userAttachments = [];
   const agentMessageIds = [];
+  let userPromptId;
   for (const [index, rawItem] of input.entries()) {
     const item = normalizeAgentMessageForClaude(rawItem);
     if (item !== rawItem && typeof item.id === 'string') {
       if (turn.agentMessageIds?.has(item.id) || agentMessageIds.includes(item.id)) continue;
       agentMessageIds.push(item.id); // Scan unread agent deliveries even before the current marker; native work can emit that marker after Codex received the message.
-    } else if (index <= messagesStart) continue;
+    } else {
+      if (index <= messagesStart) continue;
+      if (typeof item?.id === 'string' && isPromptMessage(item)) userPromptId = item.id;
+    }
     if (item?.type !== 'message' || item.role !== 'user') continue;
     for (const part of item.content || []) {
       if (part?.type === 'input_image') userAttachments.push(...codexOutputToMcp([part])); // A screenshot sent while a Codex tool runs must reach the waiting Claude process, not just its accompanying text.
@@ -206,7 +210,8 @@ export function findCodexResults(input, threadId, provider = 'claude') {
       else if (kind === 'aborted') userText.push('(The user stopped the turn while this tool was running.)');
     }
   }
-  return { turn, outputs, userText: userText.join('\n\n'), userAttachments, agentMessageIds };
+  const handoffMarker = pending.find(([, waiting]) => waiting.marker)?.[1].marker;
+  return { turn, outputs, userText: userText.join('\n\n'), userAttachments, agentMessageIds, userPromptId, handoffMarker };
 }
 
 /** Claude turns in this Codex thread that still wait for Codex tool results. */

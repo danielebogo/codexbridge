@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { rid, usageObject } from './responsesStream.js';
-import { makeMarker } from './codexInput.js';
+import { buildClaudeUserMessage, makeMarker } from './codexInput.js';
 import { describeToolUse, describeToolError } from './toolDisplay.js';
 import { diagnostics, logLifecycle } from './diagnostics.js';
 import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
@@ -139,7 +139,7 @@ function claudeEnvironment(threadId) {
  * Runs one Claude Code turn and streams it into Codex.
  * @returns {Promise<void>}
  */
-export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, effort, userMessage, log, req, codexTools }) {
+export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, effort, userMessage, log, req, codexTools, steerAttempt, replayWithoutResume }) {
   const provider = config.nativeProvider ?? 'claude';
   const label = provider === 'grok' ? 'Grok Build' : 'Claude Code';
   const providerNote = (text) => provider === 'grok' ? text.replaceAll('Claude Code', 'Grok Build').replaceAll('Claude', 'Grok') : text;
@@ -175,6 +175,11 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
   if (sessionLocks.has(lockKey)) log.info(`claude session ${lockKey} is busy; this turn waits for the running one`); // The "claude turn" line only appears once the wait ends.
   await withSessionLock(lockKey, async () => {
     if (stream.res.destroyed || stream.res.writableEnded) return; // A request stopped while queued must not start a paid turn or run tools after the previous turn releases this session.
+    if (parsed.resume?.turnId && !state.isLatestTurn(parsed.resume.sid, parsed.resume.turnId)) {
+      // A previous process can retire this marker while the request waits for its session lock.
+      parsed = replayWithoutResume();
+      userMessage = buildClaudeUserMessage(parsed, { newSession: true });
+    }
     const args = [
       '-p',
       '--input-format',
@@ -245,6 +250,10 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
           CODEX_CUA_MODEL: modelCfg.claudeModel,
         },
       };
+    }
+    if (stream.res.destroyed || stream.res.writableEnded) {
+      codexToolServer?.close();
+      return;
     }
     if (Object.keys(mcpConfig.mcpServers).length) args.push('--mcp-config', JSON.stringify(mcpConfig));
     if (catalog.size) log.info(`codex tools for claude: ${[...catalog.keys()].join(', ')}`); // Tool names only; shows which Codex surfaces this turn could reach.
@@ -322,13 +331,39 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
 
     // While Codex runs a tool there is no open response (`stream` is null); keep Claude's events for the next one.
     const heldEvents = [];
-    const handle = (ev) => {
+    let confirmedSteerSession = false;
+    let toolDelivery;
+    function acknowledgeAgentMessages(ids) {
+      for (const id of ids) turn.agentMessageIds.add(id);
+      if (ctx.sid && ids.length) state.recordAgentMessageIds(ctx.sid, [...turn.agentMessageIds]);
+    }
+    function receivedToolResults(ev) {
+      if (ev.type !== 'user' || !toolDelivery.remainingToolUseIds) return false;
+      for (const block of ev.message?.content || []) {
+        if (block.type === 'tool_result') toolDelivery.remainingToolUseIds.delete(block.tool_use_id);
+      }
+      return toolDelivery.remainingToolUseIds.size === 0;
+    }
+    const handle = (ev, replayed = false) => {
       if (!stream) {
         heldEvents.push(ev);
         return;
       }
       try {
         handleEvent(ev, ctx, stream);
+        const answered = !ev.parent_tool_use_id &&
+          (ev.type === 'assistant' || (ev.type === 'stream_event' && ev.event?.type === 'message_start'));
+        if (steerAttempt && !confirmedSteerSession && ctx.sid && answered) {
+          steerAttempt.confirm(ctx.sid, turn.agentMessageIds);
+          confirmedSteerSession = true;
+        }
+        // An MCP reply only queued for the proxy is not yet in Claude's session.
+        if (toolDelivery && !replayed && !ev.parent_tool_use_id &&
+            (receivedToolResults(ev) || answered || (ev.type === 'result' && !ev.is_error))) {
+          steerAttempt.acknowledge(toolDelivery);
+          acknowledgeAgentMessages(toolDelivery.agentMessageIds);
+          toolDelivery = null;
+        }
       } catch (err) {
         log.error(`event handling failed: ${err.stack || err}`);
       }
@@ -354,10 +389,22 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       threadId: parsed.threadId,
       agentMessageIds: new Set(parsed.agentMessageIds),
       // Codex sent the results: continue this same Claude process in Codex's new response.
-      resume(nextStream, { outputs, userText, userAttachments, agentMessageIds }) {
+      resume(nextStream, { outputs, userText, userAttachments, agentMessageIds, userPromptId, handoffMarker }) {
         stream = nextStream;
         watchClient(stream.res);
         const calls = [...waiting.values()];
+        if (steerAttempt) {
+          steerAttempt.attach(stream.res);
+          toolDelivery = {
+            userPromptId,
+            handoffMarker,
+            agentMessageIds,
+            callIds: new Set(outputs.keys()),
+            remainingToolUseIds: calls.every((call) => call.toolUseId)
+              ? new Set(calls.map((call) => call.toolUseId))
+              : null,
+          };
+        }
         const waitedMs = diagnostics.processResumed(nativeTurnId);
         logLifecycle(log, 'resume', { turn: nativeTurnId, thread: parsed.threadId, waitedMs, results: [...outputs.keys()].length, calls: calls.length });
         forgetCodexCalls(waiting.keys());
@@ -372,9 +419,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
           }
           call.reply(content);
         });
-        for (const id of agentMessageIds) turn.agentMessageIds.add(id);
-        if (ctx.sid && agentMessageIds.length) state.recordAgentMessageIds(ctx.sid, [...turn.agentMessageIds]); // Save acknowledgements after replying; replay/reconnect must not repeat the delivery.
-        for (const ev of heldEvents.splice(0)) handle(ev);
+        if (!steerAttempt) acknowledgeAgentMessages(agentMessageIds);
+        for (const ev of heldEvents.splice(0)) handle(ev, true);
         scheduleCodexHandoff();
       },
       // Stop this waiting process before a new request, a GPT switch or compaction; otherwise its MCP call can wait for up to 24 hours.
@@ -385,6 +431,13 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
         await exited; // Bounded: SIGINT, then SIGTERM/SIGKILL to the tree, then forced stdio close.
       },
     };
+    function recordSessionMarker() {
+      if (!ctx.sid) return null;
+      const turnId = rid('t');
+      state.recordTurn(ctx.sid, turnId, parsed.threadId, [...turn.agentMessageIds]);
+      return makeMarker(ctx.sid, turnId, provider);
+    }
+
     let handoffTimer = null;
     function scheduleCodexHandoff() {
       if (!stream || handoffTimer || !queuedCodexCalls.length) return;
@@ -404,13 +457,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       finishWebSearches(ctx, stream);
       stream.closeOpen('commentary');
       // A marker lets a fresh Claude process resume this session if the bridge restarts before Codex replies.
-      let marker;
-      if (ctx.sid) {
-        const turnId = rid('t');
-        marker = makeMarker(ctx.sid, turnId, provider);
-        stream.marker(marker);
-        state.recordTurn(ctx.sid, turnId, parsed.threadId, [...turn.agentMessageIds]);
-      }
+      const marker = recordSessionMarker();
+      if (marker) stream.marker(marker);
       for (const call of calls) {
         stream.codexToolCall(call);
         waiting.set(call.callId, call);
@@ -438,6 +486,11 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     codexToolServer?.close();
 
     if (!stream || stream.closed) return;
+    if (stream.res.destroyed) {
+      // Claude can have saved an interrupted turn. Earlier markers must still trigger replay on rollback.
+      recordSessionMarker();
+      return;
+    }
 
     const r = ctx.result;
     if (ctx.plan) {
@@ -452,11 +505,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     }
     stream.closeOpen('final_answer');
 
-    if (ctx.sid) {
-      const turnId = rid('t');
-      stream.marker(makeMarker(ctx.sid, turnId, provider));
-      state.recordTurn(ctx.sid, turnId, parsed.threadId, [...turn.agentMessageIds]);
-    }
+    const marker = recordSessionMarker();
+    if (marker) stream.marker(marker);
 
     for (const mu of Object.values(r?.modelUsage || {})) {
       if (mu?.contextWindow) state.setContextWindow(modelCfg.slug, mu.contextWindow);

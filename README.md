@@ -21,6 +21,8 @@ While Claude or Grok is working, Codex can show the activities reported by the p
 
 For WebSocket follow-ups, Codex may send only the new message plus `previous_response_id`. The bridge retains the latest Claude response context on that connection and expands this reference before resuming Claude. This preserves earlier messages, the project folder, and permission instructions. The cache stays in memory, is separate for each connection, and disappears when the connection closes. An unknown reference returns `previous_response_not_found` so the client can resend full history rather than silently start an empty session.
 
+If you steer an active Claude turn, the bridge resumes the same Claude Code session when Codex sends the new instruction. Codex may deliver a steer after the current response or tool handoff, depending on the transport.
+
 Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and MCP servers. Codex is the window. The bridge, a small local service named `codex-claude-bridge`, relays Codex's OpenAI authentication headers without persisting them. For Claude it runs the official `claude` binary using its existing login. A separate private local capability authenticates access to the bridge.
 
 > Unofficial side project. Not affiliated with or endorsed by OpenAI or Anthropic. You're responsible for using each service within its terms.

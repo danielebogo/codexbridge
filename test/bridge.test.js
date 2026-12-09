@@ -913,6 +913,258 @@ test('a new side chat does not wait for its parent\'s running Claude turn', asyn
   }
 });
 
+test('a Fable steer resumes the interrupted native session and forwards only new user input', { timeout: 7000 }, async () => {
+  // Codex closes the in-flight response and replays the same turn and its user IDs,
+  // without the native session marker that would ordinarily be streamed at the end.
+  const pathname = '/backend-api/codex/responses';
+  const headers = { 'content-type': 'application/json', 'thread-id': 'steer-fable' };
+  const metadata = { thread_id: headers['thread-id'], turn_id: 'active-codex-turn' };
+  const initial = [envContext(workdir), chatDelivery, { ...userMsg('STEER_INITIAL'), id: 'msg_initial' }];
+  const steer = { ...userMsg('STEER_REDIRECT'), id: 'msg_steer' };
+  steer.content.push({ type: 'input_image', image_url: 'data:image/png;base64,U1RFRVI=' });
+  const body = (input, client_metadata = metadata) => responsesBody('claude-fable-5-2', input, { client_metadata });
+  const releaseFile = path.join(tmp, 'release-steer-fixture');
+  fs.rmSync(claudeLog, { force: true });
+  process.env.FAKE_CLAUDE_SCENARIO = 'steer';
+  process.env.FAKE_CLAUDE_HOLD_FILE = releaseFile;
+
+  try {
+    await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: securePath(pathname), method: 'POST', headers }, (res) => {
+        let data = '';
+        res.on('data', (chunk) => {
+          data += chunk;
+          if (data.includes('Steer fixture is running.')) req.destroy();
+        });
+        res.on('close', () => {
+          if (data.includes('Steer fixture is running.')) resolve();
+          else reject(new Error('The native fixture did not reach its running state.'));
+        });
+      });
+      req.setTimeout(3000, () => req.destroy(new Error('The native fixture did not produce output.')));
+      req.on('error', reject);
+      req.end(body(initial));
+    });
+    await request(pathname, {
+      headers,
+      body: responsesBody('gpt-6-sol', [envContext(workdir), userMsg('Review this proposed command.')], { tools: codexTools, client_metadata: metadata }),
+    });
+    const redirected = await request(pathname, { headers, body: body([...initial, steer]) });
+    const otherTurn = await request(pathname, { headers, body: body([...initial, steer], { ...metadata, turn_id: 'different-codex-turn' }) });
+
+    const delayed = { ...userMsg('STEER_REDIRECT_DELAYED'), id: 'msg_delayed' };
+    const stale = await request(pathname, { headers, body: body([...initial, steer, delayed]) });
+
+    assert.equal(parseSse(stale.data).at(-1).type, 'response.completed');
+    assert.equal(parseSse(redirected.data).at(-1).type, 'response.completed');
+    assert.equal(parseSse(otherTurn.data).at(-1).type, 'response.completed');
+    const [original, replacement, unrelated, staleRequest] = readClaudeLog();
+    assert.match(original.stdin, /Codex agent message from thread/);
+    const resumeIndex = replacement.args.indexOf('--resume');
+    assert.ok(resumeIndex >= 0, 'the replacement must resume Claude even though Codex has no marker');
+    assert.equal(replacement.args[resumeIndex + 1], original.sid);
+    assert.deepEqual(JSON.parse(replacement.stdin).message.content, [
+      { type: 'text', text: 'STEER_REDIRECT' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'U1RFRVI=' } },
+    ]);
+    assert.ok(!unrelated.args.includes('--resume'), 'an unrelated Codex turn cannot reuse the interrupted session');
+    assert.ok(!staleRequest.args.includes('--resume'), 'a delayed steer cannot resume after a later Codex turn has claimed the chat');
+  } finally {
+    fs.writeFileSync(releaseFile, 'finish');
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CLAUDE_HOLD_FILE;
+  }
+});
+
+async function waitForNativeText(socket, text, send) {
+  return new Promise((resolve, reject) => {
+    const finish = (error) => {
+      clearTimeout(timeout);
+      socket.off('message', onMessage);
+      if (error) reject(error);
+      else resolve();
+    };
+    const timeout = setTimeout(() => finish(new Error('The native fixture did not produce output.')), 3000);
+    const onMessage = (raw) => {
+      if (raw.toString().includes(text)) finish();
+    };
+    socket.on('message', onMessage);
+    send();
+  });
+}
+
+test('rapid Fable steers share the only WebSocket slot and launch just the last replacement', { timeout: 7000 }, async (t) => {
+  const isolated = createBridge(
+    { ...bridge.config, limits: { maxConcurrentRequests: 1 } },
+    new State(path.join(tmp, 'full-steer-state.json')),
+  );
+  await new Promise((resolve) => isolated.server.listen(0, '127.0.0.1', resolve));
+  const responsePath = securePath('/backend-api/codex/responses');
+  const socket = new WebSocket(`ws://127.0.0.1:${isolated.server.address().port}${responsePath}`);
+  const threadId = 'steer-fable-websocket';
+  const metadata = { thread_id: threadId, turn_id: 'active-websocket-turn' };
+  const initial = [envContext(workdir), { ...userMsg('STEER_INITIAL'), id: 'msg_initial' }];
+  const steer = { ...userMsg('STEER_REDIRECT'), id: 'msg_steer' };
+  const latest = { ...userMsg('STEER_REDIRECT_LATEST'), id: 'msg_latest' };
+  const releaseFile = path.join(tmp, 'release-websocket-steer-fixture');
+  fs.rmSync(claudeLog, { force: true });
+  process.env.FAKE_CLAUDE_SCENARIO = 'steer';
+  process.env.FAKE_CLAUDE_HOLD_FILE = releaseFile;
+  t.after(() => {
+    socket.terminate();
+    isolated.server.close();
+    fs.writeFileSync(releaseFile, 'finish');
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CLAUDE_HOLD_FILE;
+  });
+  const body = (input, client_metadata = metadata) => JSON.parse(responsesBody('claude-fable-5-2', input, { client_metadata }));
+  const send = (input) => socket.send(JSON.stringify({ type: 'response.create', ...body(input) }));
+
+  await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  await waitForNativeText(socket, 'Steer fixture is running.', () => send(initial));
+  const unrelated = await webSocketTurn(socket, body(initial, { ...metadata, thread_id: 'another-chat' }));
+  assert.equal(unrelated.status, 503);
+  send([...initial, steer]);
+  const result = await webSocketTurn(socket, body([...initial, steer, latest]));
+
+  assert.equal(result.type, 'response.completed');
+  assert.equal(socket.readyState, WebSocket.OPEN);
+  const [original, replacement, ...extra] = readClaudeLog();
+  assert.deepEqual(extra, []);
+  assert.equal(replacement.args[replacement.args.indexOf('--resume') + 1], original.sid);
+  assert.deepEqual(JSON.parse(replacement.stdin).message.content, [{ type: 'text', text: 'STEER_REDIRECT\n\nSTEER_REDIRECT_LATEST' }]);
+});
+
+for (const mode of ['tool result only', 'acknowledged steer', 'unacknowledged steer', 'tool result acknowledged before assistant']) {
+  const early = mode === 'unacknowledged steer';
+  const toolEvent = mode === 'tool result acknowledged before assistant';
+  test(`Fable steer replaces a live tool continuation with ${mode}`, { timeout: 7000 }, async (t) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${securePath('/backend-api/codex/responses')}`);
+    const releaseFile = path.join(tmp, `release-steer-tool-${mode}`);
+    fs.rmSync(claudeLog, { force: true });
+    process.env.FAKE_CLAUDE_SCENARIO = early ? 'steer-tools-early' : toolEvent ? 'steer-tools-ack' : 'steer-tools';
+    process.env.FAKE_CLAUDE_HOLD_FILE = releaseFile;
+    t.after(() => {
+      socket.terminate();
+      fs.writeFileSync(releaseFile, 'finish');
+      delete process.env.FAKE_CLAUDE_SCENARIO;
+      delete process.env.FAKE_CLAUDE_HOLD_FILE;
+    });
+    const client_metadata = { thread_id: `steer-after-tool-${mode}`, turn_id: 'active-websocket-turn' };
+    const body = (input) => JSON.parse(responsesBody('claude-fable-5-2', input, { client_metadata, tools: codexTools }));
+    const send = (input) => socket.send(JSON.stringify({ type: 'response.create', ...body(input) }));
+    const initial = [envContext(workdir), { ...userMsg('STEER_INITIAL'), id: 'msg_initial' }];
+
+    await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+    const handoff = await webSocketTurn(socket, body(initial));
+    const call = handoff.response.output.find((item) => item.type === 'function_call');
+    const toolResult = { type: 'function_call_output', call_id: call.call_id, output: 'earlier tool result' };
+    const replay = [...initial, ...handoff.response.output, toolResult];
+    if (mode !== 'tool result only') {
+      const arrival = { ...userMsg('STEER_WHILE_WAITING'), id: 'msg_while_waiting' };
+      arrival.content.push({ type: 'input_image', image_url: 'data:image/png;base64,V0FJVElORw==' });
+      replay.push(arrival);
+    }
+    if (early) send(replay);
+    else await waitForNativeText(socket, toolEvent ? 'Compacted context' : 'Codex said: earlier tool result', () => send(replay));
+    const steer = { ...userMsg('STEER_REDIRECT'), id: 'msg_steer' };
+    const redirected = await webSocketTurn(socket, body([...replay, steer]));
+
+    assert.equal(redirected.type, 'response.completed');
+    const [original, replacement, ...extra] = readClaudeLog();
+    assert.deepEqual(extra, []);
+    assert.equal(replacement.args[replacement.args.indexOf('--resume') + 1], original.sid);
+    const content = JSON.parse(replacement.stdin).message.content;
+    if (early) {
+      assert.match(content[0].text, /earlier tool result/);
+      assert.match(content[0].text, /STEER_WHILE_WAITING\s+STEER_REDIRECT/);
+      assert.deepEqual(content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'V0FJVElORw==' } });
+    } else {
+      assert.deepEqual(content, [{ type: 'text', text: 'STEER_REDIRECT' }]);
+    }
+  });
+}
+
+test('Fable uses the completed marker for steer and retires its checkpoint after a GPT switch', { timeout: 7000 }, async () => {
+  fs.rmSync(claudeLog, { force: true });
+  const pathname = '/backend-api/codex/responses';
+  const threadId = 'steer-fable-completed';
+  const headers = { 'content-type': 'application/json', 'thread-id': threadId };
+  const client_metadata = { thread_id: threadId, turn_id: 'initial-codex-turn' };
+  const initial = [envContext(workdir), { ...userMsg('First request.'), id: 'msg_initial' }];
+  const steer = { ...userMsg('Only the steer.'), id: 'msg_steer' };
+  const delayed = { ...userMsg('Delayed steer after GPT.'), id: 'msg_delayed' };
+  const body = (model, input, extra = {}) => responsesBody(model, input, { client_metadata, ...extra });
+
+  const completed = await request(pathname, { headers, body: body('claude-fable-5-2', initial) });
+  const history = [...initial, ...doneItems(completed.data)];
+  const redirected = await request(pathname, { headers, body: body('claude-fable-5-2', [...history, steer]) });
+  assert.equal(parseSse(redirected.data).at(-1).type, 'response.completed');
+  await request(pathname, {
+    headers,
+    body: body('gpt-6-sol', [...history, steer, ...doneItems(redirected.data), userMsg('A newer GPT turn.')], {
+      client_metadata: { ...client_metadata, turn_id: 'newer-gpt-turn' },
+      tools: codexTools,
+    }),
+  });
+  const stale = await request(pathname, { headers, body: body('claude-fable-5-2', [...history, steer, delayed]) });
+
+  assert.equal(parseSse(stale.data).at(-1).type, 'response.completed');
+  const [original, replacement, oldRequest] = readClaudeLog();
+  assert.equal(replacement.args[replacement.args.indexOf('--resume') + 1], original.sid);
+  assert.deepEqual(JSON.parse(replacement.stdin).message.content, [{ type: 'text', text: 'Only the steer.' }]);
+  assert.ok(!oldRequest.args.includes('--resume'), 'an older steer must not reactivate the session after a GPT turn');
+});
+
+test('cancelling a resumed turn retires its earlier marker for a later rollback', { timeout: 7000 }, async (t) => {
+  fs.rmSync(claudeLog, { force: true });
+  const pathname = '/backend-api/codex/responses';
+  const threadId = 'steer-rollback';
+  const headers = { 'content-type': 'application/json', 'thread-id': threadId };
+  const initial = [envContext(workdir), { ...userMsg('Seed this Claude session.'), id: 'msg_seed' }];
+  const seed = await request(pathname, { headers, body: responsesBody('claude-fable-5-2', initial) });
+  const oldHistory = [...initial, ...doneItems(seed.data)];
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${securePath(pathname)}`);
+  const releaseFile = path.join(tmp, 'release-steer-rollback');
+  process.env.FAKE_CLAUDE_SCENARIO = 'steer';
+  process.env.FAKE_CLAUDE_HOLD_FILE = releaseFile;
+  t.after(() => {
+    socket.terminate();
+    fs.writeFileSync(releaseFile, 'finish');
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CLAUDE_HOLD_FILE;
+  });
+  const interrupted = [...oldHistory, { ...userMsg('STEER_INITIAL'), id: 'msg_interrupted' }];
+  const body = JSON.parse(responsesBody('claude-fable-5-2', interrupted, { client_metadata: { thread_id: threadId, turn_id: 'interrupted-turn' } }));
+
+  await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  await waitForNativeText(socket, 'Steer fixture is running.', () => socket.send(JSON.stringify({ type: 'response.create', ...body })));
+  const [original, running] = readClaudeLog();
+  const replayBody = responsesBody('claude-fable-5-2', [...oldHistory, { ...userMsg('Work from before the interrupted request.'), id: 'msg_rollback' }]);
+  let onReplayStarted;
+  const replayStarted = new Promise((resolve) => { onReplayStarted = resolve; });
+  const replay = new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: securePath(pathname), method: 'POST', headers }, (res) => {
+      let data = '';
+      res.once('data', onReplayStarted);
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve({ data }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(replayBody);
+  });
+  await replayStarted; // The replay has already parsed the still-current marker and is waiting for the session lock.
+  await new Promise((resolve) => { socket.once('close', resolve); socket.terminate(); });
+  const rolledBack = await replay;
+
+  assert.equal(parseSse(rolledBack.data).at(-1).type, 'response.completed');
+  assert.equal(running.sid, original.sid);
+  const [, , restored] = readClaudeLog();
+  assert.ok(!restored.args.includes('--resume'), 'a queued rollback cannot resume a session containing discarded work');
+  assert.doesNotMatch(restored.stdin, /STEER_INITIAL/);
+});
+
 test('a stopped queued request never starts a Claude process after the running turn finishes', { timeout: 5000 }, async () => {
   const headers = { 'content-type': 'application/json', 'thread-id': 'queued-stop' };
   const releaseFile = path.join(tmp, 'release-native-turn');

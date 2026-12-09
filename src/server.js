@@ -12,6 +12,7 @@ import { loadConfig, loadModelRoutes, BASE_PATH, BRIDGE_HOME } from './config.js
 import { State } from './state.js';
 import { parseCodexRequest, buildClaudeUserMessage, sanitizeInputForOpenAI, makeMarker } from './codexInput.js';
 import { ResponsesStream, usageObject, rid } from './responsesStream.js';
+import { ClaudeSteer } from './claudeSteer.js';
 import { claudeCapabilities } from './claudeRunner.js';
 import { runNativeTurn, compactNativeSession, hasActiveNativeTurns, providerForModel, providerState } from './providers.js';
 import { mergeCatalog, fallbackGptModel } from './catalog.js';
@@ -26,6 +27,7 @@ import { checkoutRevision } from './revision.js';
 import { providerStatus } from './providerStatus.js';
 
 export { decodeBody } from './requestLimits.js';
+
 
 const HOP_BY_HOP = new Set([
   'host',
@@ -60,10 +62,7 @@ class WebSocketResponse extends EventEmitter {
     this.writableEnded = false;
     this.writableFinished = false;
     this.destroyed = false;
-    this.onSocketClose = () => {
-      this.destroyed = true;
-      this.emit('close');
-    };
+    this.onSocketClose = () => this.destroy();
     socket.on('close', this.onSocketClose);
   }
 
@@ -79,6 +78,13 @@ class WebSocketResponse extends EventEmitter {
       this.send(this.socket, json, false);
     }
     return true;
+  }
+
+  destroy() {
+    if (this.destroyed || this.writableEnded) return;
+    this.destroyed = true;
+    this.socket.off('close', this.onSocketClose);
+    this.emit('close'); // Stop this response without closing the shared WebSocket.
   }
 
   end() {
@@ -169,6 +175,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   }
   const isClaude = (model) => claudeSlugs.has(model);
   const lastClaudeResponses = new WeakMap(); // Responses with store=false live only on their socket, never in the on-disk session index.
+  const claudeSteer = new ClaudeSteer();
   const activeWebSocketTurns = new Set(); // A slot stays reserved while a waiting native turn is stopped and replaced.
   const pendingWebSocketReplacements = new Set();
 
@@ -183,6 +190,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   // thread ID leave the waiting tool alone. GPT traffic never waits for Claude to exit.
   function cancelAfterGptSwitch(threadId, body, route) {
     if (!threadId || !body || body.generate === false || !carriesAgentTools(body)) return; // Stricter than isAgentTurn: a summary of the history with <environment_context> but no tools is housekeeping.
+    claudeSteer.retireForGpt(threadId, body.input); // An auxiliary GPT call can reuse the thread ID without this chat's history.
     const pending = waitingCodexTurns(threadId); // Usually empty: skip scanning the GPT request's history.
     if (!pending.length) return;
     const turns = waitingCodexTurnsReferencedBy(body.input, threadId);
@@ -190,6 +198,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       logLifecycle(log, 'model-switch-kept-waiting', { thread: threadId, model: body.model, route, waitingTurns: pending.map((turn) => turn.id).join(',') }); // Visible if a rollback or edit leaves a Claude turn waiting.
       return;
     }
+    claudeSteer.clear(threadId); // The input explicitly referenced this chat's waiting Claude process.
     logLifecycle(log, 'model-switch', { thread: threadId, model: body.model, route, cancelling: turns.map((turn) => turn.id).join(',') });
     cancelCodexTurns(turns, 'gpt-switch').catch((error) => log.error(`stopping waiting Claude turns after a GPT switch failed: ${error.message}`));
   }
@@ -294,7 +303,16 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     return entry?.credit?.budget || resources;
   }
 
-  async function handleClaudeResponses(req, res, { body, modelCfg, lease }) {
+  function codexTurnId(headers, body) {
+    return headers['turn-id'] || headers['x-codex-turn-id'] || body.client_metadata?.turn_id;
+  }
+
+  function inspectSteer(headers, body, threadId, provider, isCompaction) {
+    if (provider !== 'claude' || isCompaction) return null;
+    return claudeSteer.inspect(threadId, codexTurnId(headers, body), body.model, body.input);
+  }
+
+  async function handleClaudeResponses(req, res, { body, modelCfg, lease, slot }) {
     if (body.previous_response_id) { // HTTP has no connection cache; require replay rather than silently losing earlier context.
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: previousResponseError(body.previous_response_id) }));
@@ -302,7 +320,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     }
     const provider = providerForModel(modelCfg);
     const nativeState = providerState(state, provider);
-    const parse = (isLatest = (sid, turnId) => nativeState.isLatestTurn(sid, turnId)) => parseCodexRequest(body, isLatest, (sid) => nativeState.agentMessageIds(sid), { provider });
+    const isLatest = (sid, turnId) => nativeState.isLatestTurn(sid, turnId);
+    const parse = (ownsMarker = isLatest, resumeAfter = null) => parseCodexRequest(body, ownsMarker, (sid) => nativeState.agentMessageIds(sid), { provider, resumeAfter });
     let parsed = parse();
     // Log request structure, never prompt text or credentials, when tracing missing side-chat context.
     log.debug(`${provider} request shape ${JSON.stringify({ keys: Object.keys(body), inputCount: Array.isArray(body.input) ? body.input.length : 0, sandboxMode: parsed.sandboxMode, hasCwd: Boolean(parsed.cwd), hasResume: Boolean(parsed.resume) })}`);
@@ -313,7 +332,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     const differentSessionOwner = Boolean(owner && threadId && owner !== threadId); // Compaction also uses inherited markers that are no longer the parent's latest turn.
     if (provider === 'grok' && differentSessionOwner && !parsed.hasCompactionTrigger) parsed = parse(() => false); // Grok ACP has no fork operation: replay this fork into a new native session without mutating its parent.
     parsed.threadId = threadId;
-    parsed.codexTurnId = String(req.headers['turn-id'] || req.headers['x-codex-turn-id'] || crypto.randomUUID());
+    const turnId = codexTurnId(req.headers, body);
+    parsed.codexTurnId = typeof turnId === 'string' ? turnId : crypto.randomUUID();
     parsed.fork = provider === 'claude' && Boolean(parsed.resume && differentSessionOwner);
     const stream = new ResponsesStream(res, { model: body.model });
 
@@ -324,15 +344,33 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       results.turn.resume(stream, results);
       return;
     }
-    await cancelWaitingCodexTurns(threadId, parsed.hasCompactionTrigger ? 'compaction' : 'new-request');
-    if (res.destroyed) return;
-
-    const credit = !parsed.hasCompactionTrigger && Array.isArray(body.tools) && body.tools.length
-      ? reserveContinuation(resources, Math.ceil(lease.bytes() * 1.25) + 64 * 1024)
-      : null;
-    const entry = credit && { threadId, credit };
-    if (entry) continuationCredits.add(entry);
+    const steerInfo = inspectSteer(req.headers, body, threadId, provider, parsed.hasCompactionTrigger);
+    const steerAttempt = steerInfo ? claudeSteer.claim(steerInfo, res, slot) : null;
+    if (!steerAttempt) claudeSteer.clear(threadId);
+    let credit;
+    let entry;
     try {
+      await cancelWaitingCodexTurns(threadId, parsed.hasCompactionTrigger ? 'compaction' : 'new-request');
+      await steerAttempt?.previous;
+      if (res.destroyed || (steerAttempt && !steerAttempt.start())) {
+        if (!res.destroyed) res.destroy();
+        return;
+      }
+      const resumeAfter = steerAttempt?.resumeAfter(body.input);
+      if (resumeAfter) {
+        // If Codex kept the prior response, its newer marker covers more of the saved session.
+        const latest = parse();
+        parsed = latest.resume?.sid === resumeAfter.sid && latest.resume.index > resumeAfter.index
+          ? latest
+          : parse(isLatest, resumeAfter);
+        Object.assign(parsed, { threadId, codexTurnId: turnId, fork: false });
+      }
+
+      credit = !parsed.hasCompactionTrigger && Array.isArray(body.tools) && body.tools.length
+        ? reserveContinuation(resources, Math.ceil(lease.bytes() * 1.25) + 64 * 1024)
+        : null;
+      entry = credit && { threadId, credit };
+      if (entry) continuationCredits.add(entry);
       stream.begin();
       if (parsed.hasCompactionTrigger) {
         // Codex wants to compact a Claude thread: compact the Claude session instead.
@@ -375,8 +413,11 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         log,
         req,
         codexTools: body.tools,
+        steerAttempt,
+        replayWithoutResume: () => Object.assign(parse(() => false), { threadId, codexTurnId: parsed.codexTurnId, fork: false }),
       });
     } finally {
+      steerAttempt?.finish();
       if (entry) continuationCredits.delete(entry);
       credit?.close();
     }
@@ -512,8 +553,9 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       }
       const threadId = requestThreadId(frameHeaders, body);
       let admission = null;
+      const generation = {};
       const onCompleted = (response) => {
-        if (admission) admission.turn = waitingCodexTurnsReferencedBy(response.output, threadId)[0] ?? null;
+        if (admission?.generation === generation) admission.turn = waitingCodexTurnsReferencedBy(response.output, threadId)[0] ?? null;
         const contextBytes = byteLength(data) + Buffer.byteLength(JSON.stringify(response.output));
         dropContext(client);
         if (client.readyState !== WebSocket.OPEN || contextBytes > payloadCeiling) return;
@@ -552,20 +594,28 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       function startTurn() {
         let finished;
         if (admission) {
+          admission.generation = generation;
           admission.turn = null;
           admission.settled = false;
           admission.finished = new Promise((resolve) => { finished = resolve; });
         }
         const response = new WebSocketResponse(client, onCompleted, (socket, data, binary) => sendWebSocket(socket, data, binary, { budget: lease.budget }));
         retained = true;
-        withResponseLease(response, lease, () => handleClaudeResponses(turnReq, response, { body, modelCfg, lease })).catch(turnFailed).finally(() => {
-          if (admission) admission.settled = true;
+        withResponseLease(response, lease, () => handleClaudeResponses(turnReq, response, { body, modelCfg, lease, slot: admission })).catch(turnFailed).finally(() => {
           finished?.();
-          if (admission && !admission.replacing) activeWebSocketTurns.delete(admission);
+          if (admission?.generation !== generation) return;
+          admission.settled = true;
+          if (!admission.replacing) activeWebSocketTurns.delete(admission);
         });
       }
       if (isContinuation) return startTurn();
       if (pendingWebSocketReplacements.has(threadId)) return rejectCapacity();
+      const steer = inspectSteer(turnReq.headers, body, threadId, providerForModel(modelCfg), hasCompactionTrigger)?.replaces;
+      const steerSlot = steer?.pending?.slot ?? steer?.active?.slot;
+      if (steerSlot && activeWebSocketTurns.has(steerSlot)) {
+        admission = steerSlot;
+        return startTurn(); // Keep the original slot reserved across same-turn replacements.
+      }
       if (activeWebSocketTurns.size >= limits.maxConcurrentRequests) {
         const waiting = new Set(waitingCodexTurns(threadId));
         admission = [...activeWebSocketTurns].find((slot) => slot.threadId === threadId && !slot.replacing && waiting.has(slot.turn));

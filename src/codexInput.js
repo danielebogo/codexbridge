@@ -185,10 +185,10 @@ function renderContextItem(item) {
   }
 }
 
-function isPromptMessage(item) {
+export function isPromptMessage(item) {
   if (item?.type !== 'message' || item.role !== 'user' || isBridgeItem(item)) return false;
-  return (item.content || []).some(
-    (c) => c.type === 'input_image' || (c.type === 'input_text' && classifyUserText(c.text) === 'prompt'),
+  return Array.isArray(item.content) && item.content.some(
+    (c) => c?.type === 'input_image' || (c?.type === 'input_text' && typeof c.text === 'string' && classifyUserText(c.text) === 'prompt'),
   );
 }
 
@@ -196,9 +196,9 @@ function isPromptMessage(item) {
  * @param {object} body Responses API request body from Codex
  * @param {(sid: string, turnId: string) => boolean} isLatestTurn
  * @param {(sid: string) => string[]} agentMessageIdsForSession IDs already sent to this native session
- * @param {{provider?: 'claude' | 'grok'}} options Native provider whose session may resume
+ * @param {{provider?: 'claude' | 'grok', resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider and an optional verified steer checkpoint
  */
-export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude' } = {}) {
+export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude', resumeAfter = null } = {}) {
   const rawInput = Array.isArray(body.input) ? body.input : [];
   const input = rawInput.map(normalizeAgentMessageForClaude);
   let cwd = null;
@@ -251,8 +251,9 @@ export function parseCodexRequest(body, isLatestTurn = () => false, agentMessage
   // The last native marker owns continuation. A provider switch starts fresh with the
   // full transcript, even if this provider has an older resumable marker in the input.
   if (marker && (marker.provider || 'claude') !== provider) marker = null;
-  const resume = marker && isLatestTurn(marker.sid, marker.turnId) ? marker : null;
+  const resume = resumeAfter ?? (marker && isLatestTurn(marker.sid, marker.turnId) ? marker : null);
   const seenAgentMessageIds = new Set(resume ? agentMessageIdsForSession(resume.sid) : []);
+  for (const id of resumeAfter?.agentMessageIds ?? []) seenAgentMessageIds.add(id);
   const agentMessages = new Set();
   const currentAgentMessages = new Map();
   input.forEach((item, index) => {
@@ -261,7 +262,7 @@ export function parseCodexRequest(body, isLatestTurn = () => false, agentMessage
     if (rawInput[index].type === 'function_call_output' || (resume && index <= resume.index)) currentAgentMessages.set(item.id, item);
   });
   const newItems = (resume ? input.slice(resume.index + 1) : input)
-    .filter((item) => !isBridgeActivity(item) &&
+    .filter((item) => !isBridgeActivity(item) && !resumeAfter?.callIds?.has(item?.call_id) &&
       (!agentMessages.has(item) || (!currentAgentMessages.has(item.id) && !seenAgentMessageIds.has(item.id))));
   newItems.push(...[...currentAgentMessages.values()].filter((item) => !seenAgentMessageIds.has(item.id))); // Codex can record a delivery before a marker emitted by later native work; unread deliveries remain current, without the historical output/text caps.
   const agentMessageIds = [...new Set([...seenAgentMessageIds, ...[...agentMessages].map((item) => item.id)])];
