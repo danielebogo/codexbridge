@@ -215,8 +215,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     const workspaceNote = workspaceTool
       ? [
           `Use \`mcp__${CODEX_TOOLS_SERVER}__${workspaceTool}\` for ordinary file reads, workspace searches, and shell commands.`,
-          'Use recognizable read and search commands such as sed -n, rg -n, and rg --files so Codex can show what you did.',
-          'Use provider tools for operations the workspace tool cannot perform, such as reading an image. Respect any denial from Codex without rerunning the operation through a provider tool.',
+          'For example, use sed -n to read a line range, rg -n to search contents, and rg --files to find files. Use separate calls for independent operations so Codex can label them.',
+          'Use provider tools when needed for specialized reads or a provider-specific working directory, shell environment, or background job. Honor the active permissions on either path. Do not retry an operation with another tool to get around a denial.',
           'If a Codex shell command returns a session ID, use Codex write_stdin when offered, or the write_stdin tool inside Codex exec, to continue it.',
           catalog.get(workspaceTool).prepareArgs
             ? 'For executor options beyond cmd and workdir, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
@@ -533,6 +533,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
   });
 }
 
+const CLAUDE_WORKSPACE_ACTIVITY = new Set(['Bash', 'Glob', 'Grep', 'LS', 'Read']);
+
 // Longest a Claude turn waits for Codex to run one tool before the MCP call times out.
 const CODEX_TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
@@ -586,7 +588,7 @@ export function handleEvent(ev, ctx, stream) {
         if (b.type === 'thinking') {
           ctx.thinkingOpen = true;
         } else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
-          if (stream.hasOpenMessage()) stream.closeOpen('commentary');
+          if (stream.hasOpenMessage({ includeWorkspace: false })) stream.closeOpen('commentary');
         }
         return;
       }
@@ -598,7 +600,7 @@ export function handleEvent(ev, ctx, stream) {
       }
       if (e.type === 'content_block_stop' && ctx.thinkingOpen) {
         ctx.thinkingOpen = false;
-        stream.closeOpen('commentary');
+        stream.closeThinking();
       }
       return;
     }
@@ -622,7 +624,9 @@ export function handleEvent(ev, ctx, stream) {
           if (!shown) continue;
           if (shown.kind === 'web') entry.web = stream.webSearchStart(shown.action);
           else if (shown.kind === 'plan') ctx.plan = shown.plan;
-          else {
+          else if (ctx.provider === 'claude' && CLAUDE_WORKSPACE_ACTIVITY.has(block.name)) {
+            stream.workspaceActivity(shown.text, shown.details);
+          } else {
             stream.activity(shown.text);
             if (shown.details) stream.reasoning(shown.details);
           }

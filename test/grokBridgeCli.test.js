@@ -87,7 +87,7 @@ test('Grok ACP turn authenticates cached login, scopes MCP and streams each text
   assert.equal(prompt.at(-1).text, 'Hello');
   const shown = [];
   const ctx = { tools: new Map(), streamedMessageIds: new Set(), cwd };
-  const stream = { textDelta: (text) => shown.push(text), reasoningDelta() {}, closeOpen() {}, hasOpenMessage: () => false };
+  const stream = { textDelta: (text) => shown.push(text), reasoningDelta() {}, closeThinking() {}, closeOpen() {}, hasOpenMessage: () => false };
   for (const event of result.events) handleEvent(event, ctx, stream);
   assert.equal(shown.join(''), 'Hello world.');
   assert.equal(ctx.tools.get('mcp-1').name, 'mcp__codex__exec');

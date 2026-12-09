@@ -112,6 +112,21 @@ process.stdin.on('end', () => {
       },
     });
     out({ type: 'user', session_id: sid, parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }, { type: 'tool_result', tool_use_id: 'tu2', content: 'results' }] } });
+    const read = { type: 'tool_use', id: 'tu4', name: 'Read', input: { file_path: `${process.cwd()}/src/b.ts` } };
+    const search = { type: 'tool_use', id: 'tu5', name: 'Grep', input: { pattern: 'fixture pattern', path: `${process.cwd()}/src` } };
+    for (const tool of [read, search]) {
+      const id = `msg_${tool.id}`;
+      out({ type: 'stream_event', session_id: sid, event: { type: 'message_start', message: { id } } });
+      out({ type: 'stream_event', session_id: sid, event: { type: 'content_block_start', index: 0, content_block: tool } });
+      out({ type: 'assistant', session_id: sid, message: { id, content: [tool] } });
+      if (tool === read) {
+        out({ type: 'user', session_id: sid, message: { content: [{ type: 'tool_result', tool_use_id: read.id, is_error: true, content: 'File moved.' }] } });
+        out({ type: 'stream_event', session_id: sid, event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } } });
+        out({ type: 'stream_event', session_id: sid, event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Find the new location.' } } });
+        out({ type: 'stream_event', session_id: sid, event: { type: 'content_block_stop', index: 0 } });
+      }
+    }
+    out({ type: 'assistant', session_id: sid, message: { id: 'msg_update', content: [{ type: 'text', text: 'Checks passed.' }] } });
     out({ type: 'system', subtype: 'compact_boundary', session_id: sid });
     const msg2 = 'msg_2';
     out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start', message: { id: msg2 } } });

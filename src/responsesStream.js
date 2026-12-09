@@ -56,7 +56,7 @@ export class ResponsesStream {
   // ---- assistant text ------------------------------------------------------
   textDelta(delta, phase) {
     if (!delta) return;
-    if (this.open?.kind !== 'message') {
+    if (this.open?.kind !== 'message' || (this.open.workspaceDetails && phase !== 'commentary')) {
       this.closeOpen('commentary');
       const item = {
         id: rid(phase === 'commentary' ? ACTIVITY_ID_PREFIX : 'msg_ccb_'),
@@ -91,13 +91,40 @@ export class ResponsesStream {
     this.closeOpen('commentary');
   }
 
-  hasOpenMessage() {
-    return this.open?.kind === 'message';
+  workspaceActivity(text, details) {
+    if (this.open?.workspaceDetails) this.textDelta(`  \n${text}`, 'commentary');
+    else {
+      this.closeOpen('commentary');
+      this.textDelta(text, 'commentary');
+      this.open.workspaceDetails = [];
+    }
+    this.finishWorkspaceThinking(this.open);
+    if (details) this.open.workspaceDetails.push(details);
+  }
+
+  hasOpenMessage({ includeWorkspace = true } = {}) {
+    return this.open?.kind === 'message' && (includeWorkspace || !this.open.workspaceDetails);
   }
 
   // ---- reasoning (thinking + diagnostic details) ---------------------------------
+  finishWorkspaceThinking(group) {
+    if (!group.workspaceThinking) return;
+    group.workspaceDetails.push(group.workspaceThinking);
+    group.workspaceThinking = '';
+  }
+
+  closeThinking() {
+    if (this.open?.workspaceDetails) this.finishWorkspaceThinking(this.open);
+    else this.closeOpen('commentary');
+  }
+
   reasoningDelta(delta, { marker } = {}) {
     if (!delta) return;
+    if (this.open?.workspaceDetails && !marker) {
+      // Keep the activity streaming across internal reasoning between workspace calls.
+      this.open.workspaceThinking = (this.open.workspaceThinking ?? '') + delta;
+      return;
+    }
     if (this.open?.kind !== 'reasoning') {
       this.closeOpen('commentary');
       const item = { id: rid('rs_ccb_'), type: 'reasoning', summary: [], encrypted_content: marker ?? null };
@@ -121,6 +148,11 @@ export class ResponsesStream {
 
   // A complete one-shot reasoning item.
   reasoning(text, opts) {
+    if (this.open?.workspaceDetails && !opts?.marker) {
+      this.finishWorkspaceThinking(this.open);
+      if (text) this.open.workspaceDetails.push(text);
+      return;
+    }
     this.closeOpen('commentary');
     this.reasoningDelta(text, opts);
     this.closeOpen('commentary');
@@ -147,6 +179,8 @@ export class ResponsesStream {
   }
 
   webSearchDone(handle) {
+    // Codex clears its active item on completion, so finish live workspace text before closing the web card.
+    if (this.open?.workspaceDetails) this.closeOpen('commentary');
     const item = { ...handle.item, status: 'completed' };
     this.send('response.output_item.done', { output_index: handle.outputIndex, item });
     this.output.push(item);
@@ -195,7 +229,7 @@ export class ResponsesStream {
         content_index: 0,
         part: content[0],
       });
-      const item = { ...o.item, status: 'completed', content, phase };
+      const item = { ...o.item, status: 'completed', content, phase: o.workspaceDetails ? 'commentary' : phase };
       this.send('response.output_item.done', { output_index: this.outputIndex, item });
       this.output.push(item);
     } else {
@@ -216,6 +250,10 @@ export class ResponsesStream {
       this.output.push(item);
     }
     this.outputIndex++;
+    if (o.workspaceDetails) {
+      this.finishWorkspaceThinking(o);
+      if (o.workspaceDetails.length) this.reasoning(o.workspaceDetails.join('\n\n'));
+    }
   }
 
   // endTurn=false tells Codex to run this response's tool calls and send their results back.

@@ -273,20 +273,32 @@ test('Claude turn streams visible activity, reasoning, web search and a marker; 
     ['commentary', "I'll check the file."],
     ['commentary', '**Editing** `src/a.ts` (+2 −1)'],
     ['commentary', '**Running:** Run checks'],
+    ['commentary', '**Reading** `src/b.ts`  \n**Searching files** in `src`'],
+    ['commentary', 'Checks passed.'],
     ['commentary', '**Compacted context**'],
     ['final_answer', 'Done.'],
   ]);
-  for (const item of messages.slice(1, -1)) {
+  for (const item of [messages[1], messages[2], messages[3], messages[5]]) {
     const started = ev.find((e) => e.type === 'response.output_item.added' && e.item.id === item.id);
     assert.equal(started.item.phase, 'commentary');
     assert.match(item.id, /^msg_ccb_activity_/);
   }
+  assert.doesNotMatch(messages[4].id, /^msg_ccb_activity_/);
+  const workspace = messages[3];
+  const updates = ev.filter((e) => e.type === 'response.output_text.delta' && e.item_id === workspace.id);
+  assert.equal(updates.length, 2, 'native activity updates the same streamed item');
   const reasoning = done.filter((i) => i.type === 'reasoning');
   assert.ok(reasoning.some((i) => i.summary[0]?.text === 'Considering the repo.'));
-  assert.ok(reasoning.some((i) => i.summary[0]?.text.includes('printf debug-only-argument')));
+  assert.ok(reasoning.some((item) => item.summary[0]?.text.includes('printf debug-only-argument')));
+  const workspaceDetails = reasoning.find((item) => item.summary[0]?.text.includes('fixture pattern')).summary[0].text;
+  assert.match(workspaceDetails, /File moved\.[\s\S]*Find the new location\.[\s\S]*fixture pattern/);
   const web = done.find((i) => i.type === 'web_search_call');
   assert.deepEqual(web.action, { type: 'search', query: 'node zstd' });
   assert.equal(web.status, 'completed');
+  const doneOrder = (item) => ev.findIndex((event) => event.type === 'response.output_item.done' && event.item.id === item.id);
+  const workspaceAdded = ev.findIndex((event) => event.type === 'response.output_item.added' && event.item.id === workspace.id);
+  assert.ok(doneOrder(messages[2]) < doneOrder(web), 'web completion cannot clear an active workspace item');
+  assert.ok(doneOrder(web) < workspaceAdded, 'later workspace activity starts after web completion');
   const marker = reasoning.at(-1);
   assert.match(marker.encrypted_content, /^ccb:v1:/);
   assert.deepEqual(marker.summary, []);
