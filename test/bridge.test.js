@@ -1349,6 +1349,9 @@ test('a Claude workspace command goes through the native Codex executor and retu
 
   assert.match(second.data, /1:quoted text/);
   assert.equal(readClaudeLog().length, 1);
+  const offeredTools = codexToolsLog().at(-1).tools;
+  assert.equal(offeredTools.find((tool) => tool.name === 'exec_command')._meta?.['anthropic/alwaysLoad'], true);
+  assert.equal(offeredTools.find((tool) => tool.name === 'exec')._meta?.['anthropic/alwaysLoad'], undefined);
   const { args } = readClaudeLog()[0];
   const prompt = args[args.indexOf('--append-system-prompt') + 1];
   assert.match(prompt, /Use `mcp__codex__exec_command` for ordinary file reads, workspace searches, and shell commands/);

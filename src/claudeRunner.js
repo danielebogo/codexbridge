@@ -207,6 +207,11 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     const inPlanMode = permissionMode === 'plan';
     const catalog = codexToolCatalog(codexTools, { workspaceAlias: !inPlanMode });
     const workspaceTool = inPlanMode ? undefined : codexWorkspaceTool(catalog);
+    if (provider === 'claude' && workspaceTool) {
+      // Claude Code can defer MCP tools even when they are connected. Load the
+      // workspace command's schema up front so Claude can choose it on its first request.
+      catalog.get(workspaceTool).mcpTool._meta = { 'anthropic/alwaysLoad': true };
+    }
     const workspaceNote = workspaceTool
       ? [
           `Use \`mcp__${CODEX_TOOLS_SERVER}__${workspaceTool}\` for ordinary file reads, workspace searches, and shell commands.`,
