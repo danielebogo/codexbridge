@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { rid, usageObject } from './responsesStream.js';
-import { buildClaudeUserMessage, makeMarker } from './codexInput.js';
+import { buildClaudeUserMessage, makeMarker, QUESTION_WAIT_CALL_PREFIX } from './codexInput.js';
 import { describeToolUse, describeToolError } from './toolDisplay.js';
 import { diagnostics, logLifecycle } from './diagnostics.js';
 import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
@@ -46,7 +46,7 @@ function codexQuestionsNote(questionTool) {
     `You cannot show interactive permission prompts here. To ask the user for a decision, preference or clarification, call \`mcp__${CODEX_TOOLS_SERVER}__${questionTool.mcpTool.name}\` instead of asking in plain text: Codex shows it as a question card the user answers with a click. Prefer short multiple-choice options. If Codex refuses the tool, ask in plain text instead and end your turn.`, // Seen live: the CLI's request_user_input only works in Plan mode.
   ];
   if (questionTool.name.endsWith('_async')) {
-    lines.push('It returns `{"accepted":true}` straight away. The answer arrives later as a user message wrapped in `<send_user_message_question_reply>`, either attached to a later Codex tool result or as your next turn. Keep doing work that does not depend on the answer; if you cannot continue without it, say so and end your turn.');
+    lines.push('`{"accepted":true}` means Codex accepted the question. The answer arrives as a user message wrapped in `<send_user_message_question_reply>`, either attached to this or a later tool result or as your next turn. If the wait ends without an answer and you still need one, include the question and choices in your message.');
   }
   return lines.join(' ');
 }
@@ -223,6 +223,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
             : '',
         ].filter(Boolean).join('\n')
       : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
+    const hasNativeClock = provider === 'claude' && Array.isArray(codexTools) && codexTools.some((tool) =>
+      tool?.type === 'namespace' && tool.name === 'clock' && Array.isArray(tool.tools) &&
+      tool.tools.some((nested) => nested?.type === 'function' && nested.name === 'sleep'));
     const questionTool = catalog.get('request_user_input_async') ?? catalog.get('request_user_input'); // The desktop's async card works in every mode; the CLI's request_user_input is Plan-mode only.
     // Claude Code's own question tool has nowhere to appear in Codex, so Codex's question card replaces it.
     if (questionTool) args.push('--disallowedTools', 'AskUserQuestion');
@@ -411,13 +414,41 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
         stream = nextStream;
         watchClient(stream.res);
         const calls = [...waiting.values()];
+        clearTimeout(questionWaitTimer);
+        forgetCodexCalls(waiting.keys());
+        waiting.clear();
+        const [question] = calls;
+        if (parsed.threadId && hasNativeClock && calls.length === 1 && !queuedCodexCalls.length &&
+            !question.entry.namespace && question.entry.name === 'request_user_input_async' && !userText && !userAttachments.length) {
+          const acknowledgement = codexOutputToMcp(outputs.get(question.callId));
+          if (acknowledgement.length === 1 && /^\s*\{\s*"accepted"\s*:\s*true\s*\}\s*$/.test(acknowledgement[0].text ?? '')) {
+            // The async tool acknowledges the card before the user answers. Codex's clock keeps this turn
+            // active and wakes on input. Keep the original Claude MCP call pending until that result arrives.
+            queuedCodexCalls.push({
+              ...question,
+              callId: rid(QUESTION_WAIT_CALL_PREFIX),
+              entry: { name: 'sleep', namespace: 'clock', custom: false },
+              args: { duration_ms: QUESTION_WAIT_MS },
+              questionAcknowledgement: { callId: question.callId, content: acknowledgement },
+            });
+            // Stop can end the Codex turn without sending another request to the bridge.
+            questionWaitTimer = setTimeout(() => { void turn.cancel('question-wait-expired'); }, QUESTION_WAIT_MS + QUESTION_WAIT_GRACE_MS);
+            questionWaitTimer.unref();
+            handOffCodexCalls(handoffMarker ?? null);
+            return;
+          }
+        }
         if (steerAttempt) {
           steerAttempt.attach(stream.res);
+          const callIds = new Set(outputs.keys());
+          for (const call of calls) {
+            if (call.questionAcknowledgement) callIds.add(call.questionAcknowledgement.callId);
+          }
           toolDelivery = {
             userPromptId,
             handoffMarker,
             agentMessageIds,
-            callIds: new Set(outputs.keys()),
+            callIds,
             remainingToolUseIds: calls.every((call) => call.toolUseId)
               ? new Set(calls.map((call) => call.toolUseId))
               : null,
@@ -425,12 +456,15 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
         }
         const waitedMs = diagnostics.processResumed(nativeTurnId);
         logLifecycle(log, 'resume', { turn: nativeTurnId, thread: parsed.threadId, waitedMs, results: [...outputs.keys()].length, calls: calls.length });
-        forgetCodexCalls(waiting.keys());
-        waiting.clear();
         calls.forEach((call, index) => {
-          const content = outputs.has(call.callId)
-            ? codexOutputToMcp(outputs.get(call.callId))
-            : [{ type: 'text', text: 'Codex returned no result for this tool call.' }];
+          const content = call.questionAcknowledgement
+            ? [...call.questionAcknowledgement.content]
+            : outputs.has(call.callId)
+              ? codexOutputToMcp(outputs.get(call.callId))
+              : [{ type: 'text', text: 'Codex returned no result for this tool call.' }];
+          if (call.questionAcknowledgement && !userText && !userAttachments.length) {
+            content.push({ type: 'text', text: 'Codex stopped waiting without receiving an answer. If you still need one, include the question and choices in your message.' });
+          }
           if (index === calls.length - 1 && (userText || userAttachments.length)) {
             content.push({ type: 'text', text: `New messages arrived while the tool was running:\n\n${userText}` }); // Includes Codex agent messages; do not attribute another agent's instructions to the user.
             content.push(...userAttachments);
@@ -457,17 +491,18 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     }
 
     let handoffTimer = null;
+    let questionWaitTimer = null;
     function scheduleCodexHandoff() {
       if (!stream || handoffTimer || !queuedCodexCalls.length) return;
       // A short pause lets Claude's stdout (text before the call) and any parallel calls arrive first.
       handoffTimer = setTimeout(handOffCodexCalls, 100);
     }
-    function handOffCodexCalls() {
+    function handOffCodexCalls(previousMarker) {
       handoffTimer = null;
       if (!stream || !queuedCodexCalls.length) return;
       // Wait (up to a second) until the stdout event naming each call is handled, so its preceding text lands in this response.
       const unseen = queuedCodexCalls.some((call) => call.toolUseId && !ctx.tools.has(call.toolUseId));
-      if (unseen && Date.now() - queuedCodexCalls[0].queuedAt < 1000) {
+      if (previousMarker === undefined && unseen && Date.now() - queuedCodexCalls[0].queuedAt < 1000) {
         scheduleCodexHandoff();
         return;
       }
@@ -475,8 +510,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       finishWebSearches(ctx, stream);
       stream.closeOpen('commentary');
       // A marker lets a fresh Claude process resume this session if the bridge restarts before Codex replies.
-      const marker = recordSessionMarker();
-      if (marker) stream.marker(marker);
+      // The internal question wait advances transport without advancing Claude's durable checkpoint.
+      const marker = previousMarker === undefined ? recordSessionMarker() : previousMarker;
+      if (previousMarker === undefined && marker) stream.marker(marker);
       for (const call of calls) {
         stream.codexToolCall(call);
         waiting.set(call.callId, call);
@@ -500,6 +536,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     finished = true;
     clearInterval(keepAlive);
     clearTimeout(handoffTimer);
+    clearTimeout(questionWaitTimer);
     forgetCodexCalls(waiting.keys());
     codexToolServer?.close();
 
@@ -537,6 +574,8 @@ const CLAUDE_WORKSPACE_ACTIVITY = new Set(['Bash', 'Glob', 'Grep', 'LS', 'Read']
 
 // Longest a Claude turn waits for Codex to run one tool before the MCP call times out.
 const CODEX_TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+const QUESTION_WAIT_MS = 2 * 60 * 1000;
+const QUESTION_WAIT_GRACE_MS = 15 * 1000;
 
 function usageSoFar(ctx, outputTokens) {
   if (ctx.provider === 'grok') {

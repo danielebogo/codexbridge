@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { loadConfig, loadModelRoutes, BASE_PATH, BRIDGE_HOME } from './config.js';
 import { State } from './state.js';
-import { parseCodexRequest, buildClaudeUserMessage, sanitizeInputForOpenAI, makeMarker } from './codexInput.js';
+import { parseCodexRequest, buildClaudeUserMessage, sanitizeInputForOpenAI, makeMarker, isQuestionWaitItem } from './codexInput.js';
 import { ResponsesStream, usageObject, rid } from './responsesStream.js';
 import { ClaudeSteer } from './claudeSteer.js';
 import { claudeCapabilities } from './claudeRunner.js';
@@ -383,7 +383,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         if (sid) {
           stream.reasoning(`**Compacting ${provider === 'grok' ? 'Grok Build' : 'Claude Code'} context**`);
           const keep = setInterval(() => stream.keepAlive(), config.keepAliveSeconds * 1000);
-          const toolOutputs = (body.input || []).slice((parsed.marker?.index ?? -1) + 1).filter((item) => ['function_call_output', 'custom_tool_call_output'].includes(item?.type)); // These results may not have reached the stopped native turn; retain them even when retrying a failed compact.
+          const toolOutputs = (body.input || []).slice((parsed.marker?.index ?? -1) + 1).filter((item) => !isQuestionWaitItem(item) && ['function_call_output', 'custom_tool_call_output'].includes(item?.type)); // These results may not have reached the stopped native turn; retain them even when retrying a failed compact.
           const r = await compactNativeSession({ config, sid, cwd: parsed.cwd, log, threadId, modelCfg, serviceTier: body.service_tier, toolOutputs, fork: differentSessionOwner });
           clearInterval(keep);
           if (!r.ok) {

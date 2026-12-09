@@ -6,6 +6,7 @@ export const MARKER_PREFIX = 'ccb:v1:';
 const PROVIDER_MARKER_PREFIX = 'ccb:v2:';
 const NATIVE_PROVIDERS = new Set(['claude', 'grok']);
 export const ACTIVITY_ID_PREFIX = 'msg_ccb_activity_';
+export const QUESTION_WAIT_CALL_PREFIX = 'call_ccb_question_wait_';
 export const BRIDGE_ID_PREFIXES = ['msg_ccb_', 'rs_ccb_', 'ws_ccb_', 'cmp_ccb_', 'fc_ccb_', 'ctc_ccb_'];
 // Bridge items that carry real conversation content (unlike markers and web search cards).
 const BRIDGE_CONTENT_TYPES = new Set(['message', 'function_call', 'custom_tool_call']);
@@ -32,6 +33,11 @@ export function parseMarker(value) {
 // Even malformed bridge control data must stay local rather than becoming OpenAI ciphertext.
 function isBridgeMarker(value) {
   return typeof value === 'string' && (value.startsWith(MARKER_PREFIX) || value.startsWith(PROVIDER_MARKER_PREFIX));
+}
+
+// The question wait is a Codex-only control call. Claude asked the question, but never called the clock.
+export function isQuestionWaitItem(item) {
+  return typeof item?.call_id === 'string' && item.call_id.startsWith(QUESTION_WAIT_CALL_PREFIX);
 }
 
 export function isBridgeItem(item) {
@@ -262,7 +268,7 @@ export function parseCodexRequest(body, isLatestTurn = () => false, agentMessage
     if (rawInput[index].type === 'function_call_output' || (resume && index <= resume.index)) currentAgentMessages.set(item.id, item);
   });
   const newItems = (resume ? input.slice(resume.index + 1) : input)
-    .filter((item) => !isBridgeActivity(item) && !resumeAfter?.callIds?.has(item?.call_id) &&
+    .filter((item) => !isBridgeActivity(item) && !isQuestionWaitItem(item) && !resumeAfter?.callIds?.has(item?.call_id) &&
       (!agentMessages.has(item) || (!currentAgentMessages.has(item.id) && !seenAgentMessageIds.has(item.id))));
   newItems.push(...[...currentAgentMessages.values()].filter((item) => !seenAgentMessageIds.has(item.id))); // Codex can record a delivery before a marker emitted by later native work; unread deliveries remain current, without the historical output/text caps.
   const agentMessageIds = [...new Set([...seenAgentMessageIds, ...[...agentMessages].map((item) => item.id)])];
@@ -371,6 +377,10 @@ export function sanitizeInputForOpenAI(input) {
   let changed = false;
   const out = [];
   for (const item of input) {
+    if (isQuestionWaitItem(item)) {
+      changed = true;
+      continue;
+    }
     if (!isBridgeItem(item)) {
       out.push(item);
       continue;

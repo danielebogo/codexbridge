@@ -1598,13 +1598,16 @@ test('a new message without the tool results stops the waiting Claude turn befor
   }
 });
 
+const desktopQuestionTool = { type: 'function', name: 'request_user_input_async', description: 'Ask the user.', parameters: { type: 'object', properties: { questions: { type: 'array' } } } };
+const desktopClockTool = { type: 'namespace', name: 'clock', tools: [{ type: 'function', name: 'sleep', parameters: { type: 'object', properties: { duration_ms: { type: 'integer' } } } }] };
+
 test('Claude asks through the desktop question card, and the answer reaches it during a later tool result', async () => {
   process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
   process.env.FAKE_CODEX_TOOL = 'request_user_input_async';
   try {
     fs.rmSync(claudeLog, { force: true });
     const headers = { 'content-type': 'application/json', 'thread-id': 'question-thread' };
-    const desktopTools = [{ type: 'function', name: 'request_user_input_async', description: 'Ask the user.', parameters: { type: 'object', properties: { questions: { type: 'array' } } } }];
+    const desktopTools = [desktopQuestionTool, desktopClockTool];
     const input1 = [perms, envContext(workdir), userMsg('pick a colour with me')];
     const first = await request('/backend-api/codex/responses', { headers, body: responsesBody('claude-opus-5-5', input1, { tools: desktopTools }) });
     const firstItems = doneItems(first.data);
@@ -1628,6 +1631,125 @@ test('Claude asks through the desktop question card, and the answer reaches it d
     delete process.env.FAKE_CLAUDE_SCENARIO;
     delete process.env.FAKE_CODEX_TOOL;
   }
+});
+
+test('an accepted desktop question keeps the turn open until Codex returns the answer', async () => {
+  process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+  process.env.FAKE_CODEX_TOOL = 'request_user_input_async';
+  try {
+    const headers = { 'content-type': 'application/json', 'thread-id': 'question-wait-thread' };
+    const tools = [desktopQuestionTool, desktopClockTool];
+    const input = [perms, envContext(workdir), userMsg('Pick a fixture with me.')];
+    const respond = (history) => request('/backend-api/codex/responses', { headers, body: responsesBody('claude-opus-5-5', history, { tools }) });
+    const question = doneItems((await respond(input)).data);
+    const asked = question.find((item) => item.type === 'function_call');
+    const accepted = { type: 'function_call_output', call_id: asked.call_id, output: '{"accepted":true}' };
+    const afterQuestion = [...input, ...question, accepted];
+
+    const holding = parseSse((await respond(afterQuestion)).data);
+    const holdingResponse = holding.at(-1).response;
+    assert.equal(holdingResponse.end_turn, false, 'acknowledgement alone must leave the same Codex turn open');
+    const wait = holdingResponse.output.find((item) => item.type === 'function_call');
+    assert.deepEqual([wait.namespace, wait.name], ['clock', 'sleep']);
+    assert.ok(JSON.parse(wait.arguments).duration_ms > 0);
+    assert.equal(holdingResponse.output.some((item) => item.type === 'message'), false, 'Claude is still waiting for its question result');
+
+    const waited = { type: 'function_call_output', call_id: wait.call_id, output: 'Sleep interrupted by new input.' };
+    const answer = '<send_user_message_question_reply>\n[{"questionItemId":"fixture-question","question":"Which fixture?","answer":"Blue"}]\n</send_user_message_question_reply>';
+    const resumed = parseSse((await respond([...afterQuestion, userMsg(answer), ...holdingResponse.output, waited])).data).at(-1).response;
+    assert.equal(resumed.end_turn, true);
+    const final = resumed.output.find((item) => item.type === 'message').content[0].text;
+    assert.match(final, /Codex said: \{"accepted":true\}/);
+    assert.match(final, /"answer":"Blue"/);
+    assert.doesNotMatch(final, /Sleep interrupted/, 'the synthetic wait result is not a Claude tool result');
+  } finally {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+  }
+});
+
+test('the async question only waits on the native Codex clock', async () => {
+  process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+  process.env.FAKE_CODEX_TOOL = 'request_user_input_async';
+  try {
+    const headers = { 'content-type': 'application/json', 'thread-id': 'question-with-mcp-clock' };
+    const tools = [desktopQuestionTool, { ...desktopClockTool, name: 'mcp__clock' }];
+    const input = [perms, envContext(workdir), userMsg('Pick a fixture with me.')];
+    const respond = (history) => request('/backend-api/codex/responses', { headers, body: responsesBody('claude-opus-5-5', history, { tools }) });
+    const asked = doneItems((await respond(input)).data);
+    const call = asked.find((item) => item.type === 'function_call');
+    const accepted = { type: 'function_call_output', call_id: call.call_id, output: '{"accepted":true}' };
+
+    const result = parseSse((await respond([...input, ...asked, accepted])).data).at(-1).response;
+    assert.equal(result.end_turn, true);
+    assert.equal(result.output.some((item) => item.type === 'function_call'), false);
+  } finally {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+  }
+});
+
+test('compacting a question wait retains the real acknowledgement and omits the internal clock result', async () => {
+  process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+  process.env.FAKE_CODEX_TOOL = 'request_user_input_async';
+  try {
+    const headers = { 'content-type': 'application/json', 'thread-id': 'question-wait-compaction' };
+    const tools = [desktopQuestionTool, desktopClockTool];
+    const input = [perms, envContext(workdir), userMsg('Pick a fixture with me.')];
+    const respond = (history) => request('/backend-api/codex/responses', { headers, body: responsesBody('claude-opus-5-5', history, { tools }) });
+    const asked = doneItems((await respond(input)).data);
+    const question = asked.find((item) => item.type === 'function_call');
+    const accepted = { type: 'function_call_output', call_id: question.call_id, output: '{"accepted":true}' };
+    const afterQuestion = [...input, ...asked, accepted];
+    const waiting = doneItems((await respond(afterQuestion)).data);
+    const wait = waiting.find((item) => item.type === 'function_call');
+    const waited = { type: 'function_call_output', call_id: wait.call_id, output: 'Sleep completed.' };
+
+    const compacted = doneItems((await respond([...afterQuestion, ...waiting, waited, { type: 'compaction_trigger' }])).data);
+    assert.ok(compacted.some((item) => item.type === 'compaction'));
+    const { stdin } = readClaudeLog().at(-1);
+    assert.deepEqual(JSON.parse(stdin.slice(stdin.indexOf('\n') + 1)), [accepted]);
+  } finally {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+  }
+});
+
+test('steer after an acknowledged question wait does not replay the original tool result', { timeout: 7000 }, async (t) => {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${securePath('/backend-api/codex/responses')}`);
+  const releaseFile = path.join(tmp, 'release-question-wait-steer');
+  fs.rmSync(claudeLog, { force: true });
+  process.env.FAKE_CLAUDE_SCENARIO = 'steer-tools-ack';
+  process.env.FAKE_CODEX_TOOL = 'request_user_input_async';
+  process.env.FAKE_CLAUDE_HOLD_FILE = releaseFile;
+  t.after(() => {
+    socket.terminate();
+    fs.writeFileSync(releaseFile, 'finish');
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+    delete process.env.FAKE_CLAUDE_HOLD_FILE;
+  });
+  const client_metadata = { thread_id: 'steer-after-question-wait', turn_id: 'active-question-turn' };
+  const tools = [desktopQuestionTool, desktopClockTool];
+  const body = (input) => JSON.parse(responsesBody('claude-opus-5-5', input, { client_metadata, tools }));
+  const initial = [envContext(workdir), { ...userMsg('STEER_INITIAL'), id: 'msg_initial' }];
+  await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  const asked = (await webSocketTurn(socket, body(initial))).response.output;
+  const question = asked.find((item) => item.type === 'function_call');
+  const accepted = { type: 'function_call_output', call_id: question.call_id, output: '{"accepted":true}' };
+  const afterQuestion = [...initial, ...asked, accepted];
+  const waiting = (await webSocketTurn(socket, body(afterQuestion))).response.output;
+  const wait = waiting.find((item) => item.type === 'function_call');
+  const afterWait = [...afterQuestion, ...waiting, { type: 'function_call_output', call_id: wait.call_id, output: 'Sleep completed.' }];
+  await waitForNativeText(socket, 'Compacted context', () => socket.send(JSON.stringify({ type: 'response.create', ...body(afterWait) })));
+
+  const steer = { ...userMsg('STEER_REDIRECT'), id: 'msg_question_steer' };
+  const redirected = await webSocketTurn(socket, body([...afterWait, steer]));
+  assert.equal(redirected.type, 'response.completed');
+  const [original, replacement, ...extra] = readClaudeLog();
+  assert.deepEqual(extra, []);
+  assert.equal(replacement.args[replacement.args.indexOf('--resume') + 1], original.sid);
+  assert.deepEqual(JSON.parse(replacement.stdin).message.content, [{ type: 'text', text: 'STEER_REDIRECT' }]);
 });
 
 test('cross-chat deliveries reach the waiting process and stay acknowledged across session resumes and state reloads', async () => {
