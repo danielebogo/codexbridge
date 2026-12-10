@@ -1,0 +1,25 @@
+{
+  "fill": {
+    "solid": "srgb:0.015,0.015,0.015,1.0"
+  },
+  "groups": [
+    {
+      "name": "Wave",
+      "layers": [
+        {
+          "name": "Wave",
+          "image-name": "Wave.svg",
+          "glass": false
+        }
+      ],
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": ["macOS"]
+  }
+}

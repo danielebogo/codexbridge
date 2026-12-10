@@ -6,6 +6,11 @@ struct BridgeMenuView: View {
     @ObservedObject var updates: BridgeUpdates
     @State private var selection: Section = .bridge
 
+    /// Loads the packaged artwork directly so Icon Services cannot reframe the panel icon.
+    private static let appIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+        ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+
     private enum Section: String, CaseIterable {
         case bridge = "Bridge"
         case models = "Models"
@@ -72,10 +77,13 @@ struct BridgeMenuView: View {
 
     private var header: some View {
         HStack(spacing: 11) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath))
+            Image(nsImage: Self.appIcon)
                 .resizable()
                 .scaledToFit()
+                // The bundled macOS icon includes an inset around the tile.
+                .frame(width: 45, height: 45)
                 .frame(width: 36, height: 36)
+                .clipped()
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Codex Bridge").font(.headline)
