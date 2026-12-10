@@ -31,10 +31,10 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: BridgeMenuView(bridge: bridge, updates: updates))
 
         guard let button = statusItem.button else { return }
-        button.image = NSImage(
-            systemSymbolName: "arrow.left.arrow.right.circle",
-            accessibilityDescription: "Codex Bridge"
-        )
+        // The asset is a template image, so AppKit tints it for light, dark and highlighted menu bars.
+        let icon = NSImage(named: "MenuBarIcon")
+        icon?.accessibilityDescription = "Codex Bridge"
+        button.image = icon
         button.setAccessibilityLabel("Codex Bridge")
         button.toolTip = "Codex Bridge"
         button.target = self
