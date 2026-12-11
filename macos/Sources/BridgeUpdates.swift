@@ -9,6 +9,9 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         /// The app just opened. Only a newer release is worth showing.
         case launch
 
+        /// The menu bar panel opened, possibly after the app had been running for a while.
+        case panelOpened
+
         /// The user chose Check for Updates.
         case manual
     }
@@ -22,6 +25,9 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Where the app keeps the release that skip refers to, so a later release is still shown.
     private static let skippedReleaseKey = "skippedRelease"
 
+    /// Matches GitHub's cache lifetime so frequent openings do not repeat the same request.
+    private static let automaticCheckInterval: Duration = .seconds(60)
+
     /// Indicates that the app is checking for a release or running Sparkle.
     @Published private(set) var busy = false
 
@@ -30,6 +36,9 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// A newer release for the panel to present.
     @Published private(set) var offer: UpdateOffer?
+
+    /// The most recent request, including explicit checks and failed attempts.
+    private var lastCheck: ContinuousClock.Instant?
 
     /// The signed feed of the release being checked or offered.
     private var feed: URL?
@@ -66,8 +75,13 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     /// Looks for a newer stable release without showing a dialog or installing anything.
-    func check(_ trigger: Trigger) async {
+    /// - Parameter now: Monotonic time at which the check was requested.
+    func check(_ trigger: Trigger, at now: ContinuousClock.Instant = ContinuousClock().now) async {
         guard !busy else { return }
+        if trigger != .manual, let lastCheck, lastCheck.duration(to: now) < Self.automaticCheckInterval {
+            return
+        }
+        lastCheck = now
         busy = true
         status = nil
         defer { busy = false }

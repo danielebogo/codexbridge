@@ -91,7 +91,7 @@ macOS remembers the exception for the app. See [Apple's guide to opening apps sa
 
 ### In-app updates
 
-The app looks for a newer stable release each time it opens, and when you choose **Check for Updates…**. A GitHub account is not required. When a verified package is available, the panel shows its version and an **Update** button, which opens Sparkle to confirm and install it. A release without a package the app can install shows **View Release** instead. Finish active Codex turns before updating. The app restarts its bundled bridge after the update unless you had stopped it.
+The app looks for a newer stable release at launch and when you open its menu bar panel, at most once a minute automatically. Choose **Check for Updates…** to check immediately. A GitHub account is not required. When a verified package is available, the panel shows its version and an **Update** button, which opens Sparkle to confirm and install it. A release without a package the app can install shows **View Release** instead. Finish active Codex turns before updating. The app restarts its bundled bridge after the update unless you had stopped it.
 
 The Homebrew cask is marked as self-updating, so an in-app update does not conflict with Homebrew. Current Homebrew versions compare the version of the installed app and leave a newer one in place.
 

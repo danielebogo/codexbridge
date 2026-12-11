@@ -89,11 +89,12 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Opens the panel and loads current service state.
+    /// Opens the panel and refreshes service and release information independently.
     private func showPopover() {
         guard let button = statusItem.button else { return }
         panel.confirmingStop = false
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        Task { await updates.check(.panelOpened) }
         Task {
             await notifications.refreshPermission()
             await bridge.refresh()

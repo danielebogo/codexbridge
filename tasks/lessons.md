@@ -46,3 +46,4 @@
 - Replacing a native control also replaces its keyboard and accessibility behavior. List both before drawing a custom one.
 - Merging into fresh state does not refresh the results being merged. Before publishing slow work, check that what it was computed from still holds.
 - A custom control drawn on the accent color must choose its label from that color. Check every system accent in light and dark.
+- A menu bar app can stay open across releases. Refresh stale release information when the panel opens, while letting explicit checks bypass the automatic interval.
