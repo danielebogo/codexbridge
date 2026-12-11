@@ -3,8 +3,10 @@
 protocol BridgeNotifying: AnyObject {
     /// Announces that the bridge stopped answering.
     ///
-    /// - Returns: Whether macOS accepted the notification. It does not when the user has not allowed them.
-    func notifyOutage() async -> Bool
+    /// - Parameter isCurrent: Whether the outage still applies, asked once nothing else can delay the notification.
+    /// - Returns: Whether macOS accepted the notification. It does not when the user has not allowed them or
+    ///   the outage no longer applies.
+    func notifyOutage(while isCurrent: () -> Bool) async -> Bool
 
     /// Withdraws the outage notification once it no longer applies.
     func clearOutage()

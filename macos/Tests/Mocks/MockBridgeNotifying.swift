@@ -16,7 +16,7 @@ final class MockBridgeNotifying: BridgeNotifying {
     /// The models in each announcement.
     private(set) var announcedModels: [[String]] = []
 
-    func notifyOutage() async -> Bool {
+    func notifyOutage(while isCurrent: () -> Bool) async -> Bool {
         outages += 1
         duringDelivery()
         return stubbedDelivery

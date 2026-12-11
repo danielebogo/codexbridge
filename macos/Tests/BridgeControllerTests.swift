@@ -7,6 +7,7 @@ import Testing
 // - A background check reported as a user action
 @MainActor
 struct BridgeControllerTests {
+    /// Isolates the controller from the real home and service.
     private let fixture: BridgeControllerFixture
 
     init() throws {

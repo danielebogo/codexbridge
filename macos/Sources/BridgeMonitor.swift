@@ -117,10 +117,11 @@ final class BridgeMonitor: ObservableObject {
         history.removeUnseen(bridge.addedModels)
     }
 
-    /// Notifies the user, and withdraws the notification if the outage ended during delivery.
+    /// Notifies the user unless the outage ends first, and withdraws a notification already handed to macOS.
     private func reportOutage() async {
         let episode = outage.episode
-        guard await notifier.notifyOutage() else { return }
+        let accepted = await notifier.notifyOutage { !Task.isCancelled && outage.episode == episode }
+        guard accepted else { return }
         if !outage.markReported(episode) { notifier.clearOutage() }
     }
 

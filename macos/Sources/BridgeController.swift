@@ -46,6 +46,9 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// A short, actionable failure message for the menu.
     @Published private(set) var issue: String?
 
+    /// Receives health proven by a successful action or read for the panel, which the monitor has not checked itself.
+    ///
+    /// The monitor sets it and owns the closure's lifetime. It is never called for the monitor's own checks.
     var healthObserver: ((BridgeHealth) -> Void)?
 
     /// The background discovery, which must not overlap a change the user asks for.

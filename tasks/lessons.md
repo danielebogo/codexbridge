@@ -32,3 +32,4 @@
 - Publishing config.json is a service change: the saved port is what start and restart verify. Anything that rewrites it during installation belongs under lock_service.
 - Install signal guards before creating the process they own, and keep them installed. Removing a handler drops a signal that has arrived but has not been delivered.
 - State derived from polling must also accept what user actions prove between polls, and a result awaited across such a change must be checked against it before it is stored.
+- Recheck that a user-visible effect is still wanted after its last await and immediately before it happens. Undoing it afterwards cannot take back a banner or a sound.

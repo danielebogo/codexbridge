@@ -23,7 +23,12 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
     var open: ((BridgeSection) -> Void)?
 
     /// The app's notification center.
-    private let center = UNUserNotificationCenter.current()
+    private let center: UserNotificationCenter
+
+    /// Uses the app's own notification center, which needs an app bundle, unless tests replace it.
+    init(center: UserNotificationCenter = UNUserNotificationCenter.current()) {
+        self.center = center
+    }
 
     /// Receives clicks, including the one that launched the app. Call before launch finishes.
     func start() {
@@ -33,7 +38,7 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
 
     /// Reads a choice the user may have changed in System Settings.
     func refreshPermission() async {
-        permission = await center.notificationSettings().authorizationStatus
+        permission = await center.authorizationStatus()
     }
 
     /// Shows the macOS permission request after the user asks for notifications in the panel.
@@ -54,12 +59,15 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
         }
     }
 
-    func notifyOutage() async -> Bool {
+    func notifyOutage(while isCurrent: () -> Bool) async -> Bool {
         await deliver(
-            Identifier.outage,
-            title: "Codex Bridge isn’t responding",
-            body: "Open Codex Bridge to check its status and log.",
-            section: .bridge
+            request(
+                Identifier.outage,
+                title: "Codex Bridge isn’t responding",
+                body: "Open Codex Bridge to check its status and log.",
+                section: .bridge
+            ),
+            while: isCurrent
         )
     }
 
@@ -71,31 +79,45 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
     func notifyNewModels(_ models: [DiscoveredModel]) {
         Task {
             _ = await deliver(
-                Identifier.models,
-                title: models.count == 1 ? "New model available" : "New models available",
-                body: "\(models.map(\.name).formatted(.list(type: .and))). Choose Add Models to use \(models.count == 1 ? "it" : "them") in Codex.",
-                section: .models
+                request(
+                    Identifier.models,
+                    title: models.count == 1 ? "New model available" : "New models available",
+                    body: "\(models.map(\.name).formatted(.list(type: .and))). Choose Add Models to use \(models.count == 1 ? "it" : "them") in Codex.",
+                    section: .models
+                ),
+                while: { true }
             )
         }
     }
 
-    /// Posts immediately and returns whether macOS accepted the notification.
-    private func deliver(
+    /// Describes a notification that opens a section of the panel.
+    private func request(
         _ identifier: String,
         title: String,
         body: String,
         section: BridgeSection
-    ) async -> Bool {
-        await refreshPermission()
-        guard permission == .authorized || permission == .provisional else { return false }
+    ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         content.userInfo = [Self.sectionKey: section.rawValue]
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+    }
+
+    /// Posts immediately and returns whether macOS accepted the notification.
+    ///
+    /// - Parameter isCurrent: Checked after the last suspension, because a posted banner and its sound
+    ///   cannot be taken back.
+    private func deliver(
+        _ request: UNNotificationRequest,
+        while isCurrent: () -> Bool
+    ) async -> Bool {
+        await refreshPermission()
+        guard permission == .authorized || permission == .provisional else { return false }
+        guard isCurrent() else { return false }
         do {
-            try await center.add(request)
+            try await center.submit(request)
             return true
         } catch {
             NSLog("Could not deliver a Codex Bridge notification: %@", error.localizedDescription)
