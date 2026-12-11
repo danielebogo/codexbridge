@@ -23,21 +23,31 @@ function endProbes(signal) {
   process.kill(process.pid, signal);
 }
 
+// The handlers stay for the life of the process: removing them between probes could
+// drop a signal that has arrived but that Node has not delivered yet.
 function trackProbe(end) {
-  if (!activeProbes.size) for (const name of SIGNALS) process.on(name, endProbes);
+  if (!process.listeners(SIGNALS[0]).includes(endProbes)) for (const name of SIGNALS) process.on(name, endProbes);
   activeProbes.add(end);
-}
-
-function untrackProbe(end) {
-  activeProbes.delete(end);
-  if (!activeProbes.size) for (const name of SIGNALS) process.off(name, endProbes);
 }
 
 // Each probe owns its process group, output budget, deadline and empty working
 // directory. Provider diagnostics may contain account details, so never relay them.
 async function probe(executable, args, options, onMessage, initial) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-model-probe-'));
+  const unavailable = 'CLI could not be started; check its executable path.';
+  let cwd, child;
+  const killGroup = () => {
+    if (!child?.pid) return;
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+  };
+  const end = () => {
+    killGroup();
+    if (!cwd) return;
+    try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* A dying process may still be writing here. */ }
+  };
+  // Before the launch, so a signal can never find a running group without an owner.
+  trackProbe(end);
   try {
+    cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-model-probe-'));
     return await new Promise((resolve, reject) => {
       const env = { ...(options.env ?? process.env), GROK_DISABLE_AUTOUPDATER: '1', GROK_MEMORY: '0', DISABLE_AUTOUPDATER: '1' };
       delete env.XAI_API_KEY;
@@ -46,27 +56,27 @@ async function probe(executable, args, options, onMessage, initial) {
       for (const key of Object.keys(env)) {
         if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_') || ['CLAUDE_CONFIG_DIR', 'CLAUDECODE'].includes(key)) delete env[key];
       }
-      const child = spawn(executable, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      try { child = spawn(executable, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      catch { return reject(new Error(unavailable)); }
+      if (!child.pid) {
+        // Nothing was launched, and Node may not have created its streams either.
+        child.on('error', () => reject(new Error(unavailable)));
+        return;
+      }
       let buffer = '', bytes = 0, settled = false;
-      const end = () => {
-        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-        try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* A dying process may still be writing here. */ }
-      };
-      trackProbe(end);
       const finish = (error, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        untrackProbe(end);
         // Discovery has no work to save. Kill the entire isolated probe group so
         // a helper retaining stdout cannot outlive the installer's deadline.
-        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+        killGroup();
         child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
         error ? reject(error) : resolve(value);
       };
       const send = (message) => child.stdin.write(JSON.stringify(message) + '\n');
       const timer = setTimeout(() => finish(new Error('CLI discovery timed out; retry after checking the CLI login.')), options.timeoutMs ?? 30000);
-      child.on('error', () => finish(new Error('CLI could not be started; check its executable path.')));
+      child.on('error', () => finish(new Error(unavailable)));
       child.stdin.on('error', () => finish(new Error('CLI discovery input closed unexpectedly.')));
       child.stdout.setEncoding('utf8');
       const count = (chunk) => {
@@ -98,7 +108,8 @@ async function probe(executable, args, options, onMessage, initial) {
       if (initial) send(initial);
     });
   } finally {
-    fs.rmSync(cwd, { recursive: true, force: true });
+    activeProbes.delete(end);
+    if (cwd) fs.rmSync(cwd, { recursive: true, force: true });
   }
 }
 

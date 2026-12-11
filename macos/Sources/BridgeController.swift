@@ -46,6 +46,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// A short, actionable failure message for the menu.
     @Published private(set) var issue: String?
 
+    var healthObserver: ((BridgeHealth) -> Void)?
+
     /// The background discovery, which must not overlap a change the user asks for.
     private let discovery = CatalogDiscovery()
 
@@ -56,12 +58,29 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     private var changing = false
 
     private let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
-    private let userHome = FileManager.default.homeDirectoryForCurrentUser
+
+    /// The home directory that holds the LaunchAgent and the log.
+    private let userHome: URL
+
+    /// Runs a command with its arguments, working directory and optional timeout.
+    private let runCommand: (URL, [String], URL, TimeInterval?) async throws -> AppCommand.Result
+
     private var bridgeDirectory: URL { app.appendingPathComponent("Contents/Resources/bridge") }
     private var runtime: URL { app.appendingPathComponent("Contents/Helpers/node") }
 
     /// The same local log that launchd uses for the bridge service.
     private var log: URL { userHome.appendingPathComponent("Library/Logs/codex-claude-bridge.log") }
+
+    /// Manages the current user's bridge unless tests supply their own home and commands.
+    init(
+        userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+        runCommand: @escaping (URL, [String], URL, TimeInterval?) async throws -> AppCommand.Result = {
+            try await AppCommand.run($0, arguments: $1, from: $2, timeout: $3)
+        }
+    ) {
+        self.userHome = userHome
+        self.runCommand = runCommand
+    }
 
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.10"
@@ -86,22 +105,23 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         await perform(
             title: migrating ? "Migrating bridge" : "Installing bridge",
             executable: URL(fileURLWithPath: "/bin/bash"),
-            arguments: [script(migrating ? "migrate-app.sh" : "install.sh")]
+            arguments: [script(migrating ? "migrate-app.sh" : "install.sh")],
+            proving: .responding
         )
     }
 
     func restart() async {
-        await runBridgeCommand("restart", title: "Restarting bridge")
+        await runBridgeCommand("restart", title: "Restarting bridge", proving: .responding)
     }
 
     /// Starts the bridge and ends an intentional stop.
     func start() async {
-        await runBridgeCommand("start", title: "Starting bridge")
+        await runBridgeCommand("start", title: "Starting bridge", proving: .responding)
     }
 
     /// Stops the bridge until the user starts it again, including across login and app updates.
     func stop() async {
-        await runBridgeCommand("stop", title: "Stopping bridge")
+        await runBridgeCommand("stop", title: "Stopping bridge", proving: .notExpected)
     }
 
     /// Reloads the bundled service after an app update unless the user had stopped it.
@@ -168,17 +188,35 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         bridgeDirectory.appendingPathComponent("scripts/\(name)").path
     }
 
-    private func runBridgeCommand(_ command: String, title: String, arguments: [String] = []) async {
+    /// Runs a bundled bridge command.
+    ///
+    /// - Parameter health: What the command's own verification proves when it succeeds.
+    private func runBridgeCommand(
+        _ command: String,
+        title: String,
+        arguments: [String] = [],
+        proving health: BridgeHealth? = nil
+    ) async {
         // A bridge installed from a checkout can be started here, because its own command may predate Start.
         guard installation == .bundled || (installation == .previous && command == "start") else { return }
         await perform(
             title: title,
             executable: runtime,
-            arguments: [script("codexbridge.js"), command] + arguments
+            arguments: [script("codexbridge.js"), command] + arguments,
+            proving: health
         )
     }
 
-    private func perform(title: String, executable: URL, arguments: [String]) async {
+    /// Runs one change at a time, then refreshes the status.
+    ///
+    /// - Parameter health: What the command's own verification proves when it succeeds. The bridge may have
+    ///   changed again by the time the status is read.
+    private func perform(
+        title: String,
+        executable: URL,
+        arguments: [String],
+        proving health: BridgeHealth?
+    ) async {
         guard operation == nil else { return }
         operation = title
         issue = nil
@@ -195,6 +233,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
             if result.exitCode != 0 {
                 issue = failureMessage("Action failed", logged: logged)
+            } else if let health {
+                healthObserver?(health)
             }
         } catch {
             let logged = appendLog(title, details: error.localizedDescription)
@@ -208,6 +248,12 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         do {
             let current = try await loadSnapshot()
             snapshot = current
+            healthObserver?(
+                BridgeHealth(
+                    installation: installation,
+                    snapshot: current
+                )
+            )
             if let error = current.modelsError {
                 let logged = appendLog("Checking bridge", details: error)
                 issue = issue ?? failureMessage("Could not read the model configuration", logged: logged)
@@ -268,6 +314,6 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     }
 
     private func execute(_ executable: URL, arguments: [String], timeout: TimeInterval? = nil) async throws -> AppCommand.Result {
-        try await AppCommand.run(executable, arguments: arguments, from: bridgeDirectory, timeout: timeout)
+        try await runCommand(executable, arguments, bridgeDirectory, timeout)
     }
 }

@@ -7,6 +7,9 @@ final class MockBridgeNotifying: BridgeNotifying {
     /// Whether notifications are accepted.
     var stubbedDelivery = true
 
+    /// Runs while an outage notification is being delivered.
+    var duringDelivery: () -> Void = {}
+
     /// Outages withdrawn.
     private(set) var recoveries = 0
 
@@ -15,6 +18,7 @@ final class MockBridgeNotifying: BridgeNotifying {
 
     func notifyOutage() async -> Bool {
         outages += 1
+        duringDelivery()
         return stubbedDelivery
     }
 

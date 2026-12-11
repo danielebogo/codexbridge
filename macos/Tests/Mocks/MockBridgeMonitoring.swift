@@ -4,6 +4,9 @@ final class MockBridgeMonitoring: BridgeMonitoring {
     /// Models reported as already in the picker.
     var addedModels: Set<DiscoveredModel.ID> = []
 
+    /// Passes the monitor what a user action revealed.
+    var healthObserver: ((BridgeHealth) -> Void)?
+
     /// The result of every health check.
     var stubbedHealth: BridgeHealth = .responding
 

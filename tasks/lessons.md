@@ -29,3 +29,6 @@
 - Record an intentional service stop only in launchd's own disabled flag, read through print-disabled. It already survives login, crashes and app replacement, so a second marker could only disagree with it. Anything that restarts the service unattended must check the flag; only an explicit start or install clears it.
 - Scripts that change the LaunchAgent take lock_service before reading its state. State read outside the lock can be stale by the time launchctl runs, and the app and the CLI are independent writers.
 - A child in its own process group needs its parent's signal handlers to end it. Terminating only the parent also removes the timer that bounded the child.
+- Publishing config.json is a service change: the saved port is what start and restart verify. Anything that rewrites it during installation belongs under lock_service.
+- Install signal guards before creating the process they own, and keep them installed. Removing a handler drops a signal that has arrived but has not been delivered.
+- State derived from polling must also accept what user actions prove between polls, and a result awaited across such a change must be checked against it before it is stored.

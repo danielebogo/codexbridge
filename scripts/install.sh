@@ -60,11 +60,12 @@ touch "$CODEX_CONFIG"
 
 # Discover before stopping a service or changing Codex's route. An unavailable
 # optional provider must not block another provider that is ready to use.
-PROVIDER_PATHS="$("$NODE" "$DIR/scripts/discover-models.js" "$BRIDGE_HOME/config.json" "$PORT" "$HOME")"
+# Discovery publishes config.json and its port, which the other service commands
+# read under the lock. Provider CLIs must not inherit the lock and keep it held.
+lock_service || exit 1
+PROVIDER_PATHS="$("$NODE" "$DIR/scripts/discover-models.js" "$BRIDGE_HOME/config.json" "$PORT" "$HOME" 9<&-)"
 say "updated detected providers and model catalog in $BRIDGE_HOME/config.json"
 mkdir -p "$BRIDGE_HOME" "$(dirname "$PLIST")" "$(dirname "$LOG")"
-# Discovery can take a while and changes no service, so the lock starts here.
-lock_service || exit 1
 "$NODE" "$DIR/scripts/bridge-endpoint.js" prepare "$BRIDGE_HOME"
 
 # --- LaunchAgent -------------------------------------------------------------

@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import childProcess, { execFile, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { discoverProvider, prepareInstallation } from '../scripts/discover-models.js';
@@ -292,5 +294,55 @@ for (const signal of ['SIGTERM', 'SIGINT']) test(`test_catalogs_${signal}_endsPr
   assert.deepEqual(await closed, { code: null, name: signal });
   for (let attempt = 0; probes.some(isRunning) && attempt < 40; attempt++) await new Promise((resolve) => setTimeout(resolve, 25));
   assert.deepEqual(probes.filter(isRunning), []);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) test(`test_catalogs_${signal}DuringTheLaunch_leavesNoProvider`, async (t) => {
+  const f = fixture(t, ['claude', 'grok'], { claude: { hang: true }, grok: { hang: true } });
+  const temporary = path.join(f.directory, 'tmp');
+  const record = path.join(f.directory, 'spawned');
+  fs.mkdirSync(temporary);
+  const preload = new URL('./fixtures/signal-on-spawn.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--import', preload, fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], {
+    env: { ...f.options.env, HOME: f.directory, TMPDIR: temporary, SPAWN_RECORD: record, SPAWN_SIGNAL: signal }, stdio: 'ignore',
+  });
+
+  const result = await new Promise((resolve) => child.on('close', (code, name) => resolve({ code, name })));
+
+  const probes = fs.readFileSync(record, 'utf8').trim().split('\n').map(Number);
+  t.after(() => { for (const pid of probes) { try { process.kill(pid, 'SIGKILL'); } catch { /* Already gone. */ } } });
+  assert.deepEqual(result, { code: null, name: signal });
+  for (let attempt = 0; probes.some(isRunning) && attempt < 40; attempt++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(probes.filter(isRunning), []);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+});
+
+/** A child process whose launch failed before Node created its streams, as when descriptors run out. */
+function childWithoutStreams() {
+  const child = new EventEmitter();
+  process.nextTick(() => child.emit('error', new Error('spawn EMFILE')));
+  return child;
+}
+
+for (const [reason, launch] of [
+  ['the executable is missing', null],
+  ['spawn throws', () => { throw new Error('private-detail'); }],
+  ['no descriptors are left', childWithoutStreams],
+]) test(`test_discovery_${reason}_failsWithoutLeavingAProbeBehind`, async (t) => {
+  const f = fixture(t, []);
+  const temporary = path.join(f.directory, 'tmp');
+  fs.mkdirSync(temporary);
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = temporary;
+  t.after(() => { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; });
+  if (launch) {
+    const original = childProcess.spawn;
+    childProcess.spawn = launch;
+    syncBuiltinESMExports();
+    t.after(() => { childProcess.spawn = original; syncBuiltinESMExports(); });
+  }
+
+  await assert.rejects(discoverProvider('grok', path.join(f.bin, 'grok'), f.options), /^Error: Grok: CLI could not be started; check its executable path\./);
+
   assert.deepEqual(fs.readdirSync(temporary), []);
 });

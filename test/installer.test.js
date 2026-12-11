@@ -363,7 +363,9 @@ case "$1" in
   bootout)
     if [ "\${LAUNCHD_PAUSE:-}" = bootout ]; then touch paused; while [ -f paused ]; do /bin/sleep 0.05; done; fi
     [ "\${LAUNCHD_FAIL:-}" = bootout ] || rm loaded;;
-  bootstrap) if [ "\${LAUNCHD_FAIL:-}" = bootstrap ] || [ -f disabled ]; then exit 5; fi; touch loaded;;
+  bootstrap)
+    if [ "\${LAUNCHD_PAUSE:-}" = bootstrap ]; then touch paused; while [ -f paused ]; do /bin/sleep 0.05; done; fi
+    if [ "\${LAUNCHD_FAIL:-}" = bootstrap ] || [ -f disabled ]; then exit 5; fi; touch loaded;;
   *) exit 64;;
 esac
 `, { mode: 0o755 });
@@ -382,6 +384,7 @@ esac
     failHealth: () => { healthy = false; },
     keepAnswering: () => { survives = true; },
     status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
+    port: () => JSON.parse(fs.readFileSync(files[2], 'utf8')).port,
     configuration: () => files.map((file) => fs.readFileSync(file, 'utf8')),
     takeCalls: () => { const text = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''; fs.rmSync(calls, { force: true }); return text; },
   };
@@ -520,20 +523,43 @@ async function holdServiceLock(t, directory) {
 for (const name of ['start.sh', 'stop.sh', 'restart.sh', 'install.sh', 'uninstall.sh']) {
   test(`${name} waits for another service command to finish`, launchd, async (t) => {
     const service = await isolatedService(t);
+    const configuration = service.configuration();
     const release = await holdServiceLock(t, service.agents);
     service.takeCalls();
 
     const running = service.run(name);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const callsWhileLocked = service.takeCalls();
+    const configurationWhileLocked = service.configuration();
     release();
     const result = await running;
 
     assert.equal(callsWhileLocked, '');
+    assert.deepEqual(configurationWhileLocked, configuration);
     assert.equal(result.status, 0, result.stderr);
     assert.notEqual(service.takeCalls(), '');
   });
 }
+
+test('reinstalling on another port during a start publishes nothing until the start finishes', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const installed = service.port();
+  await service.run('stop.sh');
+  const configuration = service.configuration();
+
+  const starting = service.run('start.sh', { LAUNCHD_PAUSE: 'bootstrap' });
+  await waitFor(() => fs.existsSync(service.paused));
+  const reinstalling = service.run('install.sh', { CODEX_CLAUDE_BRIDGE_PORT: String(installed + 1) });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const configurationDuringStart = service.configuration();
+  fs.rmSync(service.paused);
+  const started = await starting;
+  await reinstalling;
+
+  assert.deepEqual(configurationDuringStart, configuration);
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(service.port(), installed + 1);
+});
 
 test('app migration waits for another service command to finish', launchd, async (t) => {
   const fixture = await isolatedAppMigration(t);

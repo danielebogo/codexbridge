@@ -60,6 +60,7 @@ final class BridgeMonitor: ObservableObject {
         history = saved ?? ModelHistory()
         outage = BridgeOutage(reported: defaults.bool(forKey: Self.outageKey))
         newModels = history.unseen
+        bridge.healthObserver = { [weak self] in self?.observe($0) }
     }
 
     /// Begins checking and follows sleep and wake until the app exits.
@@ -104,15 +105,31 @@ final class BridgeMonitor: ObservableObject {
 
     /// Reports an outage once and withdraws the report when it ends.
     private func checkHealth() async {
+        let episode = outage.episode
         let health = await bridge.checkHealth()
         if Task.isCancelled { return }
-        switch outage.record(health) {
-        case .began:
-            if await notifier.notifyOutage() { outage.markReported() }
+        // A user action that settled the outage meanwhile makes this result out of date.
+        switch outage.record(episode == outage.episode ? health : .inconclusive) {
+        case .began: await reportOutage()
         case .ended: notifier.clearOutage()
         case nil: break
         }
         history.removeUnseen(bridge.addedModels)
+    }
+
+    /// Notifies the user, and withdraws the notification if the outage ended during delivery.
+    private func reportOutage() async {
+        let episode = outage.episode
+        guard await notifier.notifyOutage() else { return }
+        if !outage.markReported(episode) { notifier.clearOutage() }
+    }
+
+    /// Ends an outage that a user action resolved between checks.
+    ///
+    /// Failures seen this way are ignored, because only consecutive periodic checks may begin an outage.
+    private func observe(_ health: BridgeHealth) {
+        guard health == .responding || health == .notExpected else { return }
+        if outage.record(health) == .ended { notifier.clearOutage() }
     }
 
     /// Compares provider catalogs with the baseline and announces additions together.

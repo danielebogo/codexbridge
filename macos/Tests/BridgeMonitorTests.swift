@@ -5,6 +5,7 @@ import Testing
 // - A single failed check, or failures separated by a check that proves nothing
 // - The same outage reported again after a failed restart
 // - An intentional stop mistaken for an outage
+// - An outage resolved by a user action between checks, or while its notification is delivered
 // - A provider that disappears and comes back, or a baseline lost on relaunch
 // - Sleep or app exit while a check is in progress
 @MainActor
@@ -111,6 +112,70 @@ struct BridgeMonitorTests {
         await check(relaunched, [.unresponsive, .unresponsive, .unresponsive])
 
         #expect(notifier.outages == 3)
+    }
+
+    @Test(arguments: [BridgeHealth.responding, .notExpected])
+    func test_observer_outageSettledBetweenChecks_reportsTheNextOutage(_ settled: BridgeHealth) async {
+        let monitor = makeMonitor()
+        await check(monitor, [.unresponsive, .unresponsive])
+
+        bridge.healthObserver?(settled)
+        #expect(notifier.recoveries == 1)
+        await check(monitor, [.unresponsive])
+        #expect(notifier.outages == 1)
+        await check(monitor, [.unresponsive, .unresponsive])
+
+        #expect(notifier.outages == 2)
+    }
+
+    @Test(arguments: [BridgeHealth.responding, .notExpected])
+    func test_observer_outageSettledBeforeARelaunch_reportsTheNextOutage(_ settled: BridgeHealth) async {
+        let monitor = makeMonitor()
+        await check(monitor, [.unresponsive, .unresponsive])
+        bridge.healthObserver?(settled)
+
+        await check(makeMonitor(), [.unresponsive, .unresponsive])
+
+        #expect(notifier.outages == 2)
+    }
+
+    @Test func test_observer_failuresSeenByAUserAction_doNotCountAsChecks() async {
+        let monitor = makeMonitor()
+        await check(monitor, [.unresponsive])
+
+        bridge.healthObserver?(.unresponsive)
+        #expect(notifier.outages == 0)
+        bridge.healthObserver?(.inconclusive)
+        await check(monitor, [.unresponsive])
+
+        #expect(notifier.outages == 1)
+    }
+
+    @Test func test_observer_settledDuringACheck_discardsItsFailure() async {
+        let monitor = makeMonitor()
+        bridge.duringHealthCheck = { bridge.healthObserver?(.responding) }
+        await check(monitor, [.unresponsive])
+        bridge.duringHealthCheck = {}
+
+        await check(monitor, [.unresponsive])
+        #expect(notifier.outages == 0)
+        await check(monitor, [.unresponsive])
+
+        #expect(notifier.outages == 1)
+    }
+
+    @Test(arguments: [BridgeHealth.responding, .notExpected])
+    func test_observer_settledDuringDelivery_withdrawsTheNotification(_ settled: BridgeHealth) async {
+        let monitor = makeMonitor()
+        notifier.duringDelivery = { bridge.healthObserver?(settled) }
+        await check(monitor, [.unresponsive, .unresponsive])
+        #expect(notifier.recoveries == 1)
+        notifier.duringDelivery = {}
+
+        await check(makeMonitor(), [.unresponsive, .unresponsive])
+
+        #expect(notifier.outages == 2)
+        #expect(notifier.recoveries == 1)
     }
 
     @Test func test_health_failuresAcrossSleep_doNotNotify() async {

@@ -64,6 +64,7 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
     }
 
     func clearOutage() {
+        center.removePendingNotificationRequests(withIdentifiers: [Identifier.outage])
         center.removeDeliveredNotifications(withIdentifiers: [Identifier.outage])
     }
 
