@@ -41,6 +41,9 @@ final class BridgeMonitor: ObservableObject {
         }
     }
 
+    /// Whether macOS has an outage notification it has not accepted or refused yet.
+    private var submittingOutage = false
+
     /// New models no notification covers yet. One being submitted owns its models and returns them if it fails.
     private var unannounced: [DiscoveredModel] = []
 
@@ -130,9 +133,17 @@ final class BridgeMonitor: ObservableObject {
     /// Notifies the user unless the outage ends or the user changes the service first.
     ///
     /// Withdraws a notification already handed to macOS only once the outage is known to have ended.
+    /// Only one is submitted at a time, even across sleep, so a late answer cannot concern a later outage.
     private func reportOutage() async {
         let episode = outage.episode
-        let accepted = await notifier.notifyOutage { !Task.isCancelled && outage.isConfirmed }
+        var submitted = false
+        let accepted = await notifier.notifyOutage {
+            if Task.isCancelled || submittingOutage || !outage.isConfirmed || outage.episode != episode { return false }
+            submitted = true
+            submittingOutage = true
+            return true
+        }
+        if submitted { submittingOutage = false }
         guard accepted else { return }
         if !outage.markReported(episode) { notifier.clearOutage() }
     }

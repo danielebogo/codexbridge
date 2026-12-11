@@ -5,6 +5,7 @@ import Testing
 // - An outage that ends, or a check that is cancelled, before its notification reaches macOS
 // - An outage that ends after its notification reached macOS
 // - Maintenance that starts while an outage notification is pending, or after it was sent
+// - Sleep while macOS is accepting an outage notification, followed by the same outage or another one
 // - New models dismissed or added while their notification is pending, or a monitor paused by sleep
 // - New models added by an action that has not read its result yet, or that failed
 // - Sleep while macOS is accepting new models, followed by a check that finds more
@@ -183,6 +184,88 @@ struct BridgeNotificationsTests {
         center.duringSubmission = { bridge.serviceChangeObserver?() }
 
         await checkTwice(monitor)
+        await checkTwice(monitor)
+
+        #expect(center.submitted == ["bridge-outage"])
+        #expect(center.withdrawn.isEmpty)
+    }
+
+    /// Pauses a check, as sleep does, after macOS received its outage notification and before macOS answers.
+    private func pauseDuringOutageSubmission(
+        of monitor: BridgeMonitor,
+        _ submission: MockSuspension
+    ) async -> Task<Void, Never> {
+        await monitor.check()
+        center.duringSubmission = { await submission.hold() }
+        let check = Task { await monitor.check() }
+        await submission.reached()
+        center.duringSubmission = {}
+        check.cancel()
+        monitor.pause()
+        return check
+    }
+
+    @Test func test_outage_sameOutageDuringAnEarlierSubmission_isNotSubmittedAgain() async {
+        let monitor = makeMonitor()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringOutageSubmission(of: monitor, submission)
+
+        await checkTwice(monitor)
+        #expect(center.submitted == ["bridge-outage"])
+        submission.release()
+        await earlier.value
+        await checkTwice(monitor)
+        await checkTwice(makeMonitor())
+
+        #expect(center.submitted == ["bridge-outage"])
+        #expect(center.withdrawn.isEmpty)
+    }
+
+    @Test(arguments: [BridgeHealth.responding, .notExpected])
+    func test_outage_laterOutageDuringAnEarlierSubmission_isNotWithdrawnByIt(_ settled: BridgeHealth) async {
+        let monitor = makeMonitor()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringOutageSubmission(of: monitor, submission)
+        bridge.healthObserver?(settled)
+
+        await checkTwice(monitor)
+        #expect(center.submitted == ["bridge-outage"])
+        submission.release()
+        await earlier.value
+        #expect(center.withdrawn == ["bridge-outage"])
+        await checkTwice(monitor)
+
+        #expect(center.submitted == ["bridge-outage", "bridge-outage"])
+        #expect(center.withdrawn == ["bridge-outage"])
+    }
+
+    @Test(arguments: [BridgeHealth.unresponsive, .responding])
+    func test_outage_earlierSubmissionRefused_isRetried(_ meanwhile: BridgeHealth) async {
+        let monitor = makeMonitor()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringOutageSubmission(of: monitor, submission)
+        bridge.healthObserver?(meanwhile)
+        await checkTwice(monitor)
+
+        center.submissionError = CancellationError()
+        submission.release()
+        await earlier.value
+        center.submissionError = nil
+        await checkTwice(monitor)
+
+        #expect(center.submitted == ["bridge-outage", "bridge-outage"])
+        #expect(center.withdrawn.isEmpty)
+    }
+
+    @Test func test_outage_serviceChangeDuringAnEarlierSubmission_isNotReportedAgain() async {
+        let monitor = makeMonitor()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringOutageSubmission(of: monitor, submission)
+
+        bridge.serviceChangeObserver?()
+        await checkTwice(monitor)
+        submission.release()
+        await earlier.value
         await checkTwice(monitor)
 
         #expect(center.submitted == ["bridge-outage"])
