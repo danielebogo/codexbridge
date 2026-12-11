@@ -33,3 +33,6 @@
 - Install signal guards before creating the process they own, and keep them installed. Removing a handler drops a signal that has arrived but has not been delivered.
 - State derived from polling must also accept what user actions prove between polls, and a result awaited across such a change must be checked against it before it is stored.
 - Recheck that a user-visible effect is still wanted after its last await and immediately before it happens. Undoing it afterwards cannot take back a banner or a sound.
+- An unattended read must prove it is still the newest before it publishes. Count panel reads as well as changes, because an older check can finish after either.
+- Deliver notifications in the task that decided to send them, and compute their content at the submission boundary. Detached delivery outlives cancellation and announces stale data.
+- Variable-length content in a popover needs a bounded, scrollable area, or it pushes the actions off screen.

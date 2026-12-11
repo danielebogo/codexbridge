@@ -7,6 +7,9 @@ protocol BridgeMonitoring: AnyObject {
     /// Receives the bridge's health when a user action reveals it between checks.
     var healthObserver: ((BridgeHealth) -> Void)? { get set }
 
+    /// Runs when a user action starts to change the service, before its outcome is known.
+    var serviceChangeObserver: (() -> Void)? { get set }
+
     /// Checks the bridge without changing it or reporting routine failures or calling `healthObserver`.
     func checkHealth() async -> BridgeHealth
 

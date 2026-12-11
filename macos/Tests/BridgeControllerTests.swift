@@ -5,6 +5,8 @@ import Testing
 // - A bridge that fails again before the status after a successful action is read
 // - A failed action mistaken for a recovery
 // - A background check reported as a user action
+// - A background check that finishes after a newer refresh
+// - An app update that promises to restart a bridge this app does not run
 @MainActor
 struct BridgeControllerTests {
     /// Isolates the controller from the real home and service.
@@ -75,6 +77,95 @@ struct BridgeControllerTests {
 
         #expect(health == .unresponsive)
         #expect(observed.isEmpty)
+    }
+
+    @Test func test_checkHealth_finishingAfterANewerRefresh_isDiscarded() async {
+        let controller = await makeController()
+        fixture.state = "running"
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { _ in await suspension.hold() }
+        let check = Task { await controller.checkHealth() }
+        await suspension.reached()
+
+        fixture.state = "stopped"
+        fixture.beforeAnswer = { _ in }
+        await controller.refresh()
+        suspension.release()
+
+        #expect(await check.value == .inconclusive)
+        #expect(controller.snapshot?.state == "stopped")
+    }
+
+    @Test func test_checkHealth_finishingDuringANewerRefresh_isDiscarded() async {
+        let controller = await makeController()
+        fixture.state = "running"
+        let olderCheck = MockSuspension()
+        fixture.beforeAnswer = { _ in await olderCheck.hold() }
+        let check = Task { await controller.checkHealth() }
+        await olderCheck.reached()
+        fixture.state = "unverified"
+        let newerRefresh = MockSuspension()
+        fixture.beforeAnswer = { _ in await newerRefresh.hold() }
+        let refresh = Task { await controller.refresh() }
+        await newerRefresh.reached()
+
+        olderCheck.release()
+        #expect(await check.value == .inconclusive)
+        #expect(controller.snapshot?.state == "stopped")
+        #expect(await controller.checkHealth() == .inconclusive)
+        newerRefresh.release()
+        await refresh.value
+
+        #expect(controller.snapshot?.state == "unverified")
+    }
+
+    @Test func test_monitor_checkOlderThanARefresh_doesNotEndTheOutage() async {
+        let notifier = MockBridgeNotifying()
+        let controller = await makeController()
+        let monitor = BridgeMonitor(
+            bridge: controller,
+            notifier: notifier,
+            defaults: MockUserDefaults()
+        )
+        for _ in 1...2 { await monitor.check() }
+        fixture.state = "running"
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { _ in await suspension.hold() }
+        let check = Task { await monitor.check() }
+        await suspension.reached()
+
+        fixture.state = "stopped"
+        fixture.beforeAnswer = { _ in }
+        await controller.refresh()
+        suspension.release()
+        await check.value
+
+        #expect(notifier.outages == 1)
+        #expect(notifier.recoveries == 0)
+    }
+
+    @Test(arguments: [(BridgeController.Installation.bundled, true), (.previous, false), (.missing, false)])
+    func test_update_restartsOnlyABridgeThisAppRuns(
+        installation: BridgeController.Installation,
+        restarts: Bool
+    ) async throws {
+        let fixture = try BridgeControllerFixture(installation: installation)
+        let controller = fixture.makeController()
+
+        await controller.restartAfterUpdate()
+
+        #expect(controller.restartsAfterUpdate == restarts)
+        #expect(fixture.commands == (restarts ? ["restart"] : []))
+    }
+
+    @Test func test_update_stoppedBridge_staysStopped() async {
+        fixture.enabled = false
+        let controller = fixture.makeController()
+
+        await controller.restartAfterUpdate()
+
+        #expect(!controller.restartsAfterUpdate)
+        #expect(fixture.commands.isEmpty)
     }
 
     @Test(arguments: ["start", "restart", "stop"])

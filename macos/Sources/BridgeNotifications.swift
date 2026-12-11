@@ -60,15 +60,15 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
     }
 
     func notifyOutage(while isCurrent: () -> Bool) async -> Bool {
-        await deliver(
-            request(
+        await deliver {
+            guard isCurrent() else { return nil }
+            return request(
                 Identifier.outage,
                 title: "Codex Bridge isn’t responding",
                 body: "Open Codex Bridge to check its status and log.",
                 section: .bridge
-            ),
-            while: isCurrent
-        )
+            )
+        }
     }
 
     func clearOutage() {
@@ -76,16 +76,15 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
         center.removeDeliveredNotifications(withIdentifiers: [Identifier.outage])
     }
 
-    func notifyNewModels(_ models: [DiscoveredModel]) {
-        Task {
-            _ = await deliver(
-                request(
-                    Identifier.models,
-                    title: models.count == 1 ? "New model available" : "New models available",
-                    body: "\(models.map(\.name).formatted(.list(type: .and))). Choose Add Models to use \(models.count == 1 ? "it" : "them") in Codex.",
-                    section: .models
-                ),
-                while: { true }
+    func notifyNewModels(_ models: () -> [DiscoveredModel]) async -> Bool {
+        await deliver {
+            let models = models()
+            if models.isEmpty { return nil }
+            return request(
+                Identifier.models,
+                title: models.count == 1 ? "New model available" : "New models available",
+                body: "\(models.map(\.name).formatted(.list(type: .and))). Choose Add Models to use \(models.count == 1 ? "it" : "them") in Codex.",
+                section: .models
             )
         }
     }
@@ -107,15 +106,12 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
 
     /// Posts immediately and returns whether macOS accepted the notification.
     ///
-    /// - Parameter isCurrent: Checked after the last suspension, because a posted banner and its sound
-    ///   cannot be taken back.
-    private func deliver(
-        _ request: UNNotificationRequest,
-        while isCurrent: () -> Bool
-    ) async -> Bool {
+    /// - Parameter makeRequest: Describes the notification, or returns nil when it no longer applies. Runs after
+    ///   the last suspension, because a posted banner and its sound cannot be taken back.
+    private func deliver(_ makeRequest: () -> UNNotificationRequest?) async -> Bool {
         await refreshPermission()
         guard permission == .authorized || permission == .provisional else { return false }
-        guard isCurrent() else { return false }
+        guard let request = makeRequest() else { return false }
         do {
             try await center.submit(request)
             return true

@@ -54,11 +54,13 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// The background discovery, which must not overlap a change the user asks for.
     private let discovery = CatalogDiscovery()
 
-    /// Counts service changes so a check that overlaps one can be discarded.
-    private var changes = 0
+    /// Reports that a user action is about to change the service, before its outcome is known.
+    ///
+    /// The monitor sets it and owns the closure's lifetime. Model changes do not call it.
+    var serviceChangeObserver: (() -> Void)?
 
-    /// True while an install, start, stop, restart or model change is running.
-    private var changing = false
+    /// Counts the panel's own operations, so an unattended check that overlaps one can be discarded.
+    private var operations = 0
 
     private let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
 
@@ -97,6 +99,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     func refresh() async {
         guard operation == nil else { return }
         operation = "Checking bridge"
+        operations += 1
         issue = nil
         defer { operation = nil }
         await readSnapshot()
@@ -130,9 +133,12 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Reloads the bundled service after an app update unless the user had stopped it.
     func restartAfterUpdate() async {
         await refresh()
-        guard !stoppedByUser else { return }
+        guard restartsAfterUpdate else { return }
         await restart()
     }
+
+    /// Whether an app update restarts the bridge, which only happens to one this app runs.
+    var restartsAfterUpdate: Bool { installation == .bundled && !stoppedByUser }
 
     /// Whether launchd records an intentional stop.
     var stoppedByUser: Bool { snapshot?.enabled == false }
@@ -142,15 +148,12 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     }
 
     func checkHealth() async -> BridgeHealth {
-        guard !changing else { return .inconclusive }
-        let change = changes
+        guard operation == nil else { return .inconclusive }
+        let started = operations
         let installed = readInstallation()
-        guard let current = try? await loadSnapshot(timeout: 15), change == changes, !Task.isCancelled else { return .inconclusive }
-        // A refresh started by the user publishes its own result.
-        if operation == nil {
-            installation = installed
-            snapshot = current
-        }
+        guard let current = try? await loadSnapshot(timeout: 15), started == operations, !Task.isCancelled else { return .inconclusive }
+        installation = installed
+        snapshot = current
         return BridgeHealth(
             installation: installed,
             snapshot: current
@@ -158,7 +161,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     }
 
     func readCatalogs() async -> [ModelCatalog]? {
-        guard !changing, readInstallation() == .bundled else { return nil }
+        guard operation == nil, readInstallation() == .bundled else { return nil }
         return await discovery.run { [self] in
             do {
                 // Each provider probe already has a 30-second limit of its own.
@@ -213,7 +216,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Runs one change at a time, then refreshes the status.
     ///
     /// - Parameter health: What the command's own verification proves when it succeeds. The bridge may have
-    ///   changed again by the time the status is read.
+    ///   changed again by the time the status is read. Nil for a command that does not change the service.
     private func perform(
         title: String,
         executable: URL,
@@ -222,14 +225,10 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     ) async {
         guard operation == nil else { return }
         operation = title
+        operations += 1
         issue = nil
-        changing = true
-        changes += 1
-        defer {
-            operation = nil
-            changing = false
-            changes += 1
-        }
+        defer { operation = nil }
+        if health != nil { serviceChangeObserver?() }
         await discovery.cancel()
         do {
             let result = try await execute(executable, arguments: arguments)

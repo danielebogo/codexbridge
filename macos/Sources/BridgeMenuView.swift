@@ -219,12 +219,14 @@ struct BridgeMenuView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(updates.busy)
             }
-            Text(bridge.stoppedByUser
-                ? "The bridge stays stopped after the update."
-                : "Finish active Codex turns first. The bridge restarts after the update.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if managing {
+                Text(bridge.restartsAfterUpdate
+                    ? "Finish active Codex turns first. The bridge restarts after the update."
+                    : "The bridge stays stopped after the update.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         case .releaseOnly(let version, let page):
             notice("Version \(version) must be downloaded from GitHub.") {
                 Link("View Release", destination: page)
@@ -253,8 +255,7 @@ struct BridgeMenuView: View {
         VStack(alignment: .leading, spacing: 10) {
             if !newModels.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("New: \(newModels.map(\.name).formatted(.list(type: .and)))")
-                        .fixedSize(horizontal: false, vertical: true)
+                    NewModelNames(names: newModels.map(\.name))
                     notice("Choose Add Models to use \(newModels.count == 1 ? "it" : "them") in Codex.") {
                         Button("Dismiss") { monitor.dismissNewModels() }
                             .buttonStyle(.borderless)

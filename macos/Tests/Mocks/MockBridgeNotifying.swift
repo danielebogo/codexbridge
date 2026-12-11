@@ -24,7 +24,8 @@ final class MockBridgeNotifying: BridgeNotifying {
 
     func clearOutage() { recoveries += 1 }
 
-    func notifyNewModels(_ models: [DiscoveredModel]) {
-        announcedModels.append(models.map(\.id.model))
+    func notifyNewModels(_ models: () -> [DiscoveredModel]) async -> Bool {
+        announcedModels.append(models().map(\.id.model))
+        return stubbedDelivery
     }
 }

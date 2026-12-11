@@ -63,7 +63,8 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
                 UserDefaults.standard.removeObject(forKey: Self.skippedReleaseKey)
             }
             let release = try await latestRelease()
-            let version = try release.version()
+            // Rejects an unusable tag before anything is compared with it or shown.
+            _ = try release.version()
             if let installed = versionOnDisk, installed != runningVersion {
                 offer = nil
                 status = "Version \(installed) is already installed. Quit and reopen Codex Bridge to use it."

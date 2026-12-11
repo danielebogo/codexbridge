@@ -7,7 +7,7 @@ final class MockUserNotificationCenter: UserNotificationCenter {
     weak var delegate: UNUserNotificationCenterDelegate?
 
     /// Runs while the permission is being read, before anything is submitted.
-    var duringPermissionCheck: () -> Void = {}
+    var duringPermissionCheck: () async -> Void = {}
 
     /// Runs after a notification is submitted, before macOS accepts it.
     var duringSubmission: () -> Void = {}
@@ -15,12 +15,15 @@ final class MockUserNotificationCenter: UserNotificationCenter {
     /// Identifiers handed to macOS.
     private(set) var submitted: [String] = []
 
+    /// The text of each notification handed to macOS.
+    private(set) var bodies: [String] = []
+
     /// Identifiers withdrawn after macOS could have shown them.
     private(set) var withdrawn: [String] = []
 
     func authorizationStatus() async -> UNAuthorizationStatus {
         await Task.yield()
-        duringPermissionCheck()
+        await duringPermissionCheck()
         return .authorized
     }
 
@@ -28,6 +31,7 @@ final class MockUserNotificationCenter: UserNotificationCenter {
 
     func submit(_ request: UNNotificationRequest) async throws {
         submitted.append(request.identifier)
+        bodies.append(request.content.body)
         await Task.yield()
         duringSubmission()
     }

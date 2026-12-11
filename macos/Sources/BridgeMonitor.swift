@@ -41,6 +41,9 @@ final class BridgeMonitor: ObservableObject {
         }
     }
 
+    /// New models still to be announced, kept when sleep interrupts their notification.
+    private var unannounced: [DiscoveredModel] = []
+
     /// When discovery last ran, whether or not a provider answered.
     private var lastDiscovery: Date?
 
@@ -61,6 +64,7 @@ final class BridgeMonitor: ObservableObject {
         outage = BridgeOutage(reported: defaults.bool(forKey: Self.outageKey))
         newModels = history.unseen
         bridge.healthObserver = { [weak self] in self?.observe($0) }
+        bridge.serviceChangeObserver = { [weak self] in self?.outage.pause() }
     }
 
     /// Begins checking and follows sleep and wake until the app exits.
@@ -94,8 +98,14 @@ final class BridgeMonitor: ObservableObject {
     func check(at date: Date = Date()) async {
         await checkHealth()
         if Task.isCancelled { return }
-        if let lastDiscovery, date.timeIntervalSince(lastDiscovery) < Self.discoveryInterval { return }
-        await discoverModels(at: date)
+        if isDiscoveryDue(at: date) { await discoverModels(at: date) }
+        await announceModels()
+    }
+
+    /// Whether the provider catalogs are old enough to read again.
+    private func isDiscoveryDue(at date: Date) -> Bool {
+        guard let lastDiscovery else { return true }
+        return date.timeIntervalSince(lastDiscovery) >= Self.discoveryInterval
     }
 
     /// Hides models the user does not want to add.
@@ -117,10 +127,12 @@ final class BridgeMonitor: ObservableObject {
         history.removeUnseen(bridge.addedModels)
     }
 
-    /// Notifies the user unless the outage ends first, and withdraws a notification already handed to macOS.
+    /// Notifies the user unless the outage ends or the user changes the service first.
+    ///
+    /// Withdraws a notification already handed to macOS only once the outage is known to have ended.
     private func reportOutage() async {
         let episode = outage.episode
-        let accepted = await notifier.notifyOutage { !Task.isCancelled && outage.episode == episode }
+        let accepted = await notifier.notifyOutage { !Task.isCancelled && outage.isConfirmed }
         guard accepted else { return }
         if !outage.markReported(episode) { notifier.clearOutage() }
     }
@@ -133,16 +145,26 @@ final class BridgeMonitor: ObservableObject {
         if outage.record(health) == .ended { notifier.clearOutage() }
     }
 
-    /// Compares provider catalogs with the baseline and announces additions together.
+    /// Compares provider catalogs with the baseline and queues additions to be announced together.
     private func discoverModels(at date: Date) async {
         let catalogs = await bridge.readCatalogs()
         guard let catalogs, !Task.isCancelled else { return }
         lastDiscovery = date
-        let fresh = history.record(
+        unannounced += history.record(
             catalogs,
             added: bridge.addedModels
         )
-        if !fresh.isEmpty { notifier.notifyNewModels(fresh) }
+    }
+
+    /// Announces queued models the user has neither added nor dismissed by the time macOS gets the notification.
+    private func announceModels() async {
+        if unannounced.isEmpty { return }
+        let accepted = await notifier.notifyNewModels {
+            if Task.isCancelled { return [] }
+            let added = bridge.addedModels
+            return unannounced.filter { history.unseen.contains($0) && !added.contains($0.id) }
+        }
+        if accepted || !Task.isCancelled { unannounced = [] }
     }
 
     /// Persists a changed baseline and refreshes the panel.

@@ -7,6 +7,9 @@ final class MockBridgeMonitoring: BridgeMonitoring {
     /// Passes the monitor what a user action revealed.
     var healthObserver: ((BridgeHealth) -> Void)?
 
+    /// Tells the monitor that a user action is changing the service.
+    var serviceChangeObserver: (() -> Void)?
+
     /// The result of every health check.
     var stubbedHealth: BridgeHealth = .responding
 

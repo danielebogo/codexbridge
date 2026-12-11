@@ -18,6 +18,9 @@ struct BridgeOutage {
     /// Whether the user has been notified of the current outage.
     private(set) var reported: Bool
 
+    /// Whether enough checks have failed in a row to be worth a notification.
+    var isConfirmed: Bool { failures >= 2 }
+
     /// Restores an outage reported before the app relaunched.
     init(reported: Bool = false) {
         self.reported = reported
@@ -30,7 +33,7 @@ struct BridgeOutage {
         switch health {
         case .unresponsive:
             failures += 1
-            guard failures >= 2, !reported else { return nil }
+            guard isConfirmed, !reported else { return nil }
             return .began
         case .inconclusive:
             // The outage may continue, but the two failures must be consecutive.
@@ -55,7 +58,9 @@ struct BridgeOutage {
         return true
     }
 
-    /// Forgets a partial streak across sleep, when checks stop and the network can be slow to return.
+    /// Forgets the streak across sleep or a service change, which make earlier failures say nothing about now.
+    ///
+    /// A reported outage stays reported until the bridge is seen answering or intentionally stopped.
     mutating func pause() {
         failures = 0
     }

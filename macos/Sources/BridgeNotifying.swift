@@ -12,5 +12,8 @@ protocol BridgeNotifying: AnyObject {
     func clearOutage()
 
     /// Announces models that appeared in a provider catalog.
-    func notifyNewModels(_ models: [DiscoveredModel])
+    ///
+    /// - Parameter models: The models still worth announcing, asked once nothing else can delay the notification.
+    /// - Returns: Whether macOS accepted the notification, which is not sent when there are no models left.
+    func notifyNewModels(_ models: () -> [DiscoveredModel]) async -> Bool
 }
