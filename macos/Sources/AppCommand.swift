@@ -21,8 +21,8 @@ enum AppCommand {
         from directory: URL,
         timeout: TimeInterval? = nil
     ) async throws -> Result {
-        try Task.checkCancellation()
         let process = Process()
+        let cancellable = CancellableProcess(process)
         return try await withTaskCancellationHandler {
             try await Task.detached(priority: .userInitiated) {
                 let home = FileManager.default.homeDirectoryForCurrentUser
@@ -39,8 +39,8 @@ enum AppCommand {
                 let pipe = Pipe()
                 process.standardOutput = pipe
                 process.standardError = pipe
-                try process.run()
-                let deadline = DispatchWorkItem { terminate(process) }
+                try cancellable.run()
+                let deadline = DispatchWorkItem { cancellable.cancel() }
                 if let timeout {
                     DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
                 }
@@ -53,12 +53,7 @@ enum AppCommand {
                 )
             }.value
         } onCancel: {
-            terminate(process)
+            cancellable.cancel()
         }
-    }
-
-    /// Ends a running command. `Process` raises an exception if it was never launched.
-    private static func terminate(_ process: Process) {
-        if process.isRunning { process.terminate() }
     }
 }

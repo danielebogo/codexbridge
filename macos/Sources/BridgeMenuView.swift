@@ -140,13 +140,18 @@ struct BridgeMenuView: View {
             case .missing:
                 Button("Install Bridge") { Task { await bridge.installOrMigrate() } }
                     .buttonStyle(.borderedProminent).disabled(!bridge.inApplications)
+            case .previous where bridge.stoppedByUser:
+                Button("Start Bridge") { Task { await bridge.start() } }
+                    .buttonStyle(.borderedProminent)
+                Text("Start the bridge to migrate it to this app.")
+                    .font(.caption).foregroundStyle(.secondary)
             case .previous:
                 Button("Migrate Existing Bridge") { Task { await bridge.installOrMigrate() } }
                     .buttonStyle(.borderedProminent).disabled(!bridge.inApplications)
             case .bundled:
                 serviceControls
             }
-            if (managing && !bridge.stoppedByUser && !panel.confirmingStop) || (bridge.installation == .previous && bridge.inApplications) {
+            if !bridge.stoppedByUser && ((managing && !panel.confirmingStop) || (bridge.installation == .previous && bridge.inApplications)) {
                 Text("Finish active Codex turns before restarting or migrating the bridge.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

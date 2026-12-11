@@ -1,5 +1,17 @@
 # Shared macOS service lifecycle for installation, start, stop and restart.
 
+# Serializes every command that changes the service until the calling script exits.
+# Call it before reading service state. The kernel releases the lock if the script dies.
+# bash cannot lock a descriptor itself, so perl locks the one this shell keeps open.
+lock_service() {
+  local directory="$HOME/Library/LaunchAgents"
+  mkdir -p "$directory"
+  exec 9< "$directory"
+  /usr/bin/perl -e '$SIG{ALRM} = sub { exit 1 }; alarm 120; flock(STDIN, 2) or exit 1' <&9 && return 0
+  printf 'Error: Another bridge command is still running. Try again when it finishes.\n' >&2
+  return 1
+}
+
 # launchd's own disabled flag records an intentional stop. It survives login and
 # app replacement, and keeps RunAtLoad and KeepAlive from bringing the service back.
 agent_disabled() {

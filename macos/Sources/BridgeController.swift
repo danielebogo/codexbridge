@@ -26,6 +26,9 @@ struct BridgeSnapshot: Decodable {
 
     /// Whether the installation had the credentials and port needed to check the bridge.
     let verifiable: Bool?
+
+    /// Why the model list is missing, when its configuration could not be read.
+    let modelsError: String?
     let models: [BridgeModel]
 }
 
@@ -42,6 +45,9 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     @Published private(set) var operation: String?
     /// A short, actionable failure message for the menu.
     @Published private(set) var issue: String?
+
+    /// The background discovery, which must not overlap a change the user asks for.
+    private let discovery = CatalogDiscovery()
 
     /// Counts service changes so a check that overlaps one can be discarded.
     private var changes = 0
@@ -130,12 +136,14 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     func readCatalogs() async -> [ModelCatalog]? {
         guard !changing, readInstallation() == .bundled else { return nil }
-        do {
-            // Each provider probe already has a 30-second limit of its own.
-            let result = try await execute(runtime, arguments: [script("app-state.js"), "catalogs"], timeout: 120)
-            return try JSONDecoder().decode(ModelCatalog.Report.self, from: Data(result.text.utf8)).catalogs
-        } catch {
-            return []
+        return await discovery.run { [self] in
+            do {
+                // Each provider probe already has a 30-second limit of its own.
+                let result = try await execute(runtime, arguments: [script("app-state.js"), "catalogs"], timeout: 120)
+                return try JSONDecoder().decode(ModelCatalog.Report.self, from: Data(result.text.utf8)).catalogs
+            } catch {
+                return []
+            }
         }
     }
 
@@ -161,7 +169,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     }
 
     private func runBridgeCommand(_ command: String, title: String, arguments: [String] = []) async {
-        guard installation == .bundled else { return }
+        // A bridge installed from a checkout can be started here, because its own command may predate Start.
+        guard installation == .bundled || (installation == .previous && command == "start") else { return }
         await perform(
             title: title,
             executable: runtime,
@@ -180,6 +189,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             changing = false
             changes += 1
         }
+        await discovery.cancel()
         do {
             let result = try await execute(executable, arguments: arguments)
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
@@ -196,7 +206,12 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     private func readSnapshot() async {
         installation = readInstallation()
         do {
-            snapshot = try await loadSnapshot()
+            let current = try await loadSnapshot()
+            snapshot = current
+            if let error = current.modelsError {
+                let logged = appendLog("Checking bridge", details: error)
+                issue = issue ?? failureMessage("Could not read the model configuration", logged: logged)
+            }
         } catch {
             snapshot = nil
             let logged = appendLog("Checking bridge", details: error.localizedDescription)

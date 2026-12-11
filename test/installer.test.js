@@ -34,8 +34,9 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   const healthRequests = [];
   const endpoint = http.createServer((req, res) => {
     healthRequests.push(req.url);
-    if (health === 'invalid-json') return res.end('not json');
-    if (health === 'impostor') return res.end(JSON.stringify({ ok: true }));
+    const mode = typeof health === 'function' ? health() : health;
+    if (mode === 'invalid-json') return res.end('not json');
+    if (mode === 'impostor') return res.end(JSON.stringify({ ok: true }));
     const auth = readLocalAuth(path.join(home, '.codex-claude-bridge'));
     const challenge = new URL(req.url, 'http://localhost').searchParams.get('challenge');
     res.end(JSON.stringify(healthProof(auth, challenge, endpoint.address().port)));
@@ -332,15 +333,19 @@ test('app migration leaves an intentionally stopped bridge alone', { skip: proce
   const result = await fixture.invoke({ MIGRATION_STATE: 'disabled' });
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /codexbridge start before migrating/);
+  assert.match(result.stderr, /Start Bridge in the menu bar app before migrating/);
   assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.oldRuntime);
   assert.deepEqual(fs.readFileSync(fixture.plist), job);
 });
 
 /** Installs against a launchctl that remembers loaded and disabled services, like launchd does. */
 async function isolatedService(t) {
-  const installer = await isolatedInstaller(t, 'valid', ['grok']);
-  const state = path.join(installer.home, 'launchd');
+  let state;
+  let survives = false; // A bridge that answers without launchd.
+  let healthy = true;
+  const health = () => ((fs.existsSync(path.join(state, 'loaded')) && healthy) || survives ? 'valid' : 'invalid-json');
+  const installer = await isolatedInstaller(t, health, ['grok']);
+  state = path.join(installer.home, 'launchd');
   fs.mkdirSync(state);
   const loaded = path.join(state, 'loaded');
   const disabled = path.join(state, 'disabled');
@@ -355,7 +360,9 @@ case "$1" in
     printf 'disabled services = {\\n\\t\\t"com.example.other" => disabled\\n\\t\\t"com.codex-claude-bridge" => %s\\n}\\n' "$state";;
   disable) touch disabled;;
   enable) rm -f disabled;;
-  bootout) [ "\${LAUNCHD_FAIL:-}" = bootout ] || rm loaded;;
+  bootout)
+    if [ "\${LAUNCHD_PAUSE:-}" = bootout ]; then touch paused; while [ -f paused ]; do /bin/sleep 0.05; done; fi
+    [ "\${LAUNCHD_FAIL:-}" = bootout ] || rm loaded;;
   bootstrap) if [ "\${LAUNCHD_FAIL:-}" = bootstrap ] || [ -f disabled ]; then exit 5; fi; touch loaded;;
   *) exit 64;;
 esac
@@ -369,6 +376,11 @@ esac
   const files = [installer.config, path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), path.join(bridge, 'config.json'), path.join(bridge, 'local-auth.json')];
   return {
     run,
+    scripts: path.join(path.dirname(installer.bin), 'scripts'),
+    agents: path.dirname(files[1]),
+    paused: path.join(state, 'paused'),
+    failHealth: () => { healthy = false; },
+    keepAnswering: () => { survives = true; },
     status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
     configuration: () => files.map((file) => fs.readFileSync(file, 'utf8')),
     takeCalls: () => { const text = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''; fs.rmSync(calls, { force: true }); return text; },
@@ -431,12 +443,111 @@ test('a stop that cannot unload the bridge does not record the stop', launchd, a
 
 test('stop reports a bridge that keeps running outside launchd', launchd, async (t) => {
   const service = await isolatedService(t);
+  service.keepAnswering();
+
+  const result = await service.run('stop.sh');
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /started outside it still responds on port \d+/);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+});
+
+test('stop succeeds when an unrelated process takes the port', launchd, async (t) => {
+  const service = await isolatedService(t);
 
   const result = await service.run('stop.sh', { TEST_LSOF: '0' });
 
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /LaunchAgent is stopped, but port \d+ is still in use/);
+  assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(service.status(), { loaded: false, disabled: true });
+});
+
+test('a start that never becomes healthy leaves an intentionally stopped bridge stopped', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+  service.failHealth();
+  service.takeCalls();
+
+  const result = await service.run('start.sh');
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /did not become healthy/);
+  assert.match(service.takeCalls(), /^bootstrap/m);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+});
+
+test('a running bridge that stops answering is neither unloaded nor disabled by start', launchd, async (t) => {
+  const service = await isolatedService(t);
+  service.failHealth();
+
+  assert.notEqual((await service.run('start.sh')).status, 0);
+
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('a start requested during a stop waits and then starts the bridge', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const stopping = service.run('stop.sh', { LAUNCHD_PAUSE: 'bootout' });
+  await waitFor(() => fs.existsSync(service.paused));
+  service.takeCalls();
+
+  const starting = service.run('start.sh');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const callsDuringStop = service.takeCalls();
+  fs.rmSync(service.paused);
+  const [stopped, started] = await Promise.all([stopping, starting]);
+
+  assert.equal(callsDuringStop, '');
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.equal(started.status, 0, started.stderr);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+async function waitFor(condition) {
+  for (let attempt = 0; !condition(); attempt++) {
+    assert.ok(attempt < 200, 'condition was not met in time');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** Holds the lock every service command takes, until the returned function is called. */
+async function holdServiceLock(t, directory) {
+  const holder = spawn('/usr/bin/perl', ['-e', '$| = 1; open(my $lock, "<", $ARGV[0]) or die; flock($lock, 2) or die; print "held"; <STDIN>', directory], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => holder.kill());
+  await new Promise((resolve) => holder.stdout.once('data', resolve));
+  return () => holder.stdin.end();
+}
+
+for (const name of ['start.sh', 'stop.sh', 'restart.sh', 'install.sh', 'uninstall.sh']) {
+  test(`${name} waits for another service command to finish`, launchd, async (t) => {
+    const service = await isolatedService(t);
+    const release = await holdServiceLock(t, service.agents);
+    service.takeCalls();
+
+    const running = service.run(name);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const callsWhileLocked = service.takeCalls();
+    release();
+    const result = await running;
+
+    assert.equal(callsWhileLocked, '');
+    assert.equal(result.status, 0, result.stderr);
+    assert.notEqual(service.takeCalls(), '');
+  });
+}
+
+test('app migration waits for another service command to finish', launchd, async (t) => {
+  const fixture = await isolatedAppMigration(t);
+  const release = await holdServiceLock(t, path.dirname(fixture.plist));
+
+  const running = fixture.invoke();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const runtimeWhileLocked = fs.readFileSync(fixture.service, 'utf8');
+  release();
+  const result = await running;
+
+  assert.equal(runtimeWhileLocked, fixture.oldRuntime);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.runtime);
 });
 
 for (const [reason, env] of [['launchd refuses the service', { LAUNCHD_FAIL: 'bootstrap' }], ['the port is in use', { TEST_LSOF: '0' }]]) {
@@ -492,4 +603,20 @@ test('stop and start need an installed LaunchAgent', async (t) => {
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /not installed/);
   }
+});
+
+test('the app can start a stopped bridge installed from another checkout', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+  const configuration = service.configuration();
+  const app = path.join(service.agents, '../../Codex Bridge.app/Contents/Resources/bridge');
+  fs.cpSync(path.join(service.scripts, '..', 'scripts'), path.join(app, 'scripts'), { recursive: true });
+  fs.cpSync(path.join(service.scripts, '..', 'src'), path.join(app, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'package.json'), '{"type":"module"}');
+
+  const result = await service.run(path.relative(service.scripts, path.join(app, 'scripts/start.sh')));
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+  assert.deepEqual(service.configuration(), configuration);
 });

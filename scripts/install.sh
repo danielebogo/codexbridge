@@ -63,6 +63,8 @@ touch "$CODEX_CONFIG"
 PROVIDER_PATHS="$("$NODE" "$DIR/scripts/discover-models.js" "$BRIDGE_HOME/config.json" "$PORT" "$HOME")"
 say "updated detected providers and model catalog in $BRIDGE_HOME/config.json"
 mkdir -p "$BRIDGE_HOME" "$(dirname "$PLIST")" "$(dirname "$LOG")"
+# Discovery can take a while and changes no service, so the lock starts here.
+lock_service || exit 1
 "$NODE" "$DIR/scripts/bridge-endpoint.js" prepare "$BRIDGE_HOME"
 
 # --- LaunchAgent -------------------------------------------------------------

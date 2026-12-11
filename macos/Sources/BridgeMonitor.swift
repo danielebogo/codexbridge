@@ -14,6 +14,9 @@ final class BridgeMonitor: ObservableObject {
     /// Where the model baseline survives relaunches.
     private static let historyKey = "modelHistory"
 
+    /// Where a reported outage survives relaunches, so reopening the app does not repeat it.
+    private static let outageKey = "reportedOutage"
+
     /// New models waiting for the user to add or dismiss them.
     @Published private(set) var newModels: [DiscoveredModel]
 
@@ -32,7 +35,11 @@ final class BridgeMonitor: ObservableObject {
     }
 
     /// Tracks consecutive failures and the outage already reported.
-    private var outage = BridgeOutage()
+    private var outage: BridgeOutage {
+        didSet {
+            if outage.reported != oldValue.reported { defaults.set(outage.reported, forKey: Self.outageKey) }
+        }
+    }
 
     /// When discovery last ran, whether or not a provider answered.
     private var lastDiscovery: Date?
@@ -51,6 +58,7 @@ final class BridgeMonitor: ObservableObject {
         self.defaults = defaults
         let saved = defaults.data(forKey: Self.historyKey).flatMap { try? JSONDecoder().decode(ModelHistory.self, from: $0) }
         history = saved ?? ModelHistory()
+        outage = BridgeOutage(reported: defaults.bool(forKey: Self.outageKey))
         newModels = history.unseen
     }
 
@@ -99,7 +107,8 @@ final class BridgeMonitor: ObservableObject {
         let health = await bridge.checkHealth()
         if Task.isCancelled { return }
         switch outage.record(health) {
-        case .began: notifier.notifyOutage()
+        case .began:
+            if await notifier.notifyOutage() { outage.markReported() }
         case .ended: notifier.clearOutage()
         case nil: break
         }

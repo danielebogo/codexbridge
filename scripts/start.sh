@@ -12,22 +12,38 @@ BRIDGE_HOME="$HOME/.codex-claude-bridge"
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
-read_startable_agent "$PLIST" "$LABEL" "$BRIDGE_HOME"
 DOMAIN="gui/$(id -u)"
 JOB="$DOMAIN/$LABEL"
-WAS_DISABLED=no
-if agent_disabled "$DOMAIN" "$LABEL"; then WAS_DISABLED=yes; fi
 LOADED=no
-if launchctl print "$JOB" >/dev/null 2>&1; then LOADED=yes; fi
+RESTORE_STOP=no
 
+# A start that fails leaves an intentionally stopped bridge stopped.
+finish() {
+  local result="$?"
+  trap - EXIT
+  if [ "$RESTORE_STOP" = yes ]; then
+    launchctl disable "$JOB" || printf 'Could not keep the bridge stopped. Run codexbridge stop.\n' >&2
+    if [ "$LOADED" = no ] && ! unload_agent "$JOB"; then
+      printf 'The bridge LaunchAgent did not unload. Run codexbridge stop.\n' >&2
+    fi
+  fi
+  exit "$result"
+}
+
+lock_service || exit 1
+read_startable_agent "$PLIST" "$LABEL" "$BRIDGE_HOME"
+if launchctl print "$JOB" >/dev/null 2>&1; then LOADED=yes; fi
 if [ "$LOADED" = no ] && port_in_use "$PORT"; then
   die "Port $PORT is still in use. Check the listener before starting the bridge."
 fi
+
+trap finish EXIT
+trap 'exit 1' INT TERM
+if agent_disabled "$DOMAIN" "$LABEL"; then RESTORE_STOP=yes; fi
 launchctl enable "$JOB" || die "Could not allow the bridge LaunchAgent to start."
-if [ "$LOADED" = no ] && ! load_agent "$DOMAIN" "$PLIST"; then
-  # Nothing started, so a bridge that was stopped on purpose stays stopped.
-  if [ "$WAS_DISABLED" = yes ]; then launchctl disable "$JOB" || true; fi
-  die "Could not load the saved bridge LaunchAgent."
+if [ "$LOADED" = no ]; then
+  load_agent "$DOMAIN" "$PLIST" || die "Could not load the saved bridge LaunchAgent."
 fi
-wait_for_bridge "$NODE" "$BRIDGE_HOME" "$PORT" || die "Bridge did not become healthy on port $PORT. Run codexbridge restart or see ~/Library/Logs/codex-claude-bridge.log."
+wait_for_bridge "$NODE" "$BRIDGE_HOME" "$PORT" || die "Bridge did not become healthy on port $PORT. See ~/Library/Logs/codex-claude-bridge.log."
+RESTORE_STOP=no
 printf 'Bridge running and healthy on port %s.\n' "$PORT"

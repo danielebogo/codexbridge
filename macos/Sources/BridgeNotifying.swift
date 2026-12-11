@@ -2,7 +2,9 @@
 @MainActor
 protocol BridgeNotifying: AnyObject {
     /// Announces that the bridge stopped answering.
-    func notifyOutage()
+    ///
+    /// - Returns: Whether macOS accepted the notification. It does not when the user has not allowed them.
+    func notifyOutage() async -> Bool
 
     /// Withdraws the outage notification once it no longer applies.
     func clearOutage()

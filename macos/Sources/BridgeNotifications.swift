@@ -54,8 +54,8 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
         }
     }
 
-    func notifyOutage() {
-        deliver(
+    func notifyOutage() async -> Bool {
+        await deliver(
             Identifier.outage,
             title: "Codex Bridge isn’t responding",
             body: "Open Codex Bridge to check its status and log.",
@@ -68,33 +68,37 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
     }
 
     func notifyNewModels(_ models: [DiscoveredModel]) {
-        deliver(
-            Identifier.models,
-            title: models.count == 1 ? "New model available" : "New models available",
-            body: "\(models.map(\.name).formatted(.list(type: .and))). Choose Add Models to use \(models.count == 1 ? "it" : "them") in Codex.",
-            section: .models
-        )
+        Task {
+            _ = await deliver(
+                Identifier.models,
+                title: models.count == 1 ? "New model available" : "New models available",
+                body: "\(models.map(\.name).formatted(.list(type: .and))). Choose Add Models to use \(models.count == 1 ? "it" : "them") in Codex.",
+                section: .models
+            )
+        }
     }
 
-    /// Posts immediately. macOS drops it when the user has not allowed notifications.
+    /// Posts immediately and returns whether macOS accepted the notification.
     private func deliver(
         _ identifier: String,
         title: String,
         body: String,
         section: BridgeSection
-    ) {
+    ) async -> Bool {
+        await refreshPermission()
+        guard permission == .authorized || permission == .provisional else { return false }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         content.userInfo = [Self.sectionKey: section.rawValue]
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-        Task {
-            do {
-                try await center.add(request)
-            } catch {
-                NSLog("Could not deliver a Codex Bridge notification: %@", error.localizedDescription)
-            }
+        do {
+            try await center.add(request)
+            return true
+        } catch {
+            NSLog("Could not deliver a Codex Bridge notification: %@", error.localizedDescription)
+            return false
         }
     }
 

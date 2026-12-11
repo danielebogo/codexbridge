@@ -23,4 +23,33 @@ struct AppCommandTests {
 
         #expect(Date().timeIntervalSince(started) < 10)
     }
+
+    @Test func test_run_processCancelledBeforeLaunch_neverStarts() throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/touch")
+        process.arguments = [marker.path]
+        let cancellable = CancellableProcess(process)
+
+        cancellable.cancel()
+
+        #expect(throws: CancellationError.self) { try cancellable.run() }
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test func test_run_taskCancelledWhileStarting_returnsPromptly() async {
+        let shell = shell
+        let started = Date()
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<40 {
+                group.addTask {
+                    _ = try? await AppCommand.run(shell, arguments: ["-c", "exec sleep 30"], from: URL(fileURLWithPath: "/"))
+                }
+            }
+            group.cancelAll()
+        }
+
+        #expect(Date().timeIntervalSince(started) < 10)
+    }
 }

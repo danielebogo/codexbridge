@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { discoverProvider, prepareInstallation } from '../scripts/discover-models.js';
@@ -269,4 +269,28 @@ test('test_catalogs_noReadyProvider_reportsAnEmptyList', async (t) => {
   const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
 
   assert.deepEqual(JSON.parse(result.stdout), { catalogs: [] });
+});
+
+function isRunning(pid) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) test(`test_catalogs_${signal}_endsProviderProbesThatIgnoreTheirClosedInput`, async (t) => {
+  const f = fixture(t, ['claude', 'grok'], { claude: { hang: true }, grok: { hang: true } });
+  const temporary = path.join(f.directory, 'tmp');
+  fs.mkdirSync(temporary);
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory, TMPDIR: temporary }, stdio: 'ignore' });
+  const closed = new Promise((resolve) => child.on('close', (code, name) => resolve({ code, name })));
+  const pids = () => (fs.existsSync(f.record) ? fs.readFileSync(f.record, 'utf8').trim().split('\n').map((line) => JSON.parse(line).pid) : []);
+  for (let attempt = 0; pids().length < 2 && attempt < 200; attempt++) await new Promise((resolve) => setTimeout(resolve, 25));
+  const probes = pids();
+  t.after(() => { for (const pid of probes) { try { process.kill(pid, 'SIGKILL'); } catch { /* Already gone. */ } } });
+  assert.equal(probes.length, 2);
+
+  child.kill(signal);
+
+  assert.deepEqual(await closed, { code: null, name: signal });
+  for (let attempt = 0; probes.some(isRunning) && attempt < 40; attempt++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(probes.filter(isRunning), []);
+  assert.deepEqual(fs.readdirSync(temporary), []);
 });

@@ -16,8 +16,11 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Persists the selected build across the app relaunch performed by Sparkle.
     private static let restartKey = "restartBridgeAfterUpdatingToBuild"
 
-    /// Where Sparkle keeps the version the user chose to skip.
-    private static let skippedKey = "SUSkippedVersion"
+    /// Where Sparkle keeps the build the user chose to skip.
+    private static let sparkleSkipKey = "SUSkippedVersion"
+
+    /// Where the app keeps the release that skip refers to, so a later release is still shown.
+    private static let skippedReleaseKey = "skippedRelease"
 
     /// Indicates that the app is checking for a release or running Sparkle.
     @Published private(set) var busy = false
@@ -31,8 +34,8 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// The signed feed of the release being checked or offered.
     private var feed: URL?
 
-    /// The version Sparkle found while probing the feed.
-    private var probedVersion: String?
+    /// The update Sparkle found while probing the feed.
+    private var probedUpdate: VerifiedUpdate?
 
     /// Resumes the check once Sparkle has finished probing the feed.
     private var probe: CheckedContinuation<Void, Never>?
@@ -55,7 +58,10 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         defer { busy = false }
         do {
             // Asking again overrides an earlier skip, which would otherwise hide the update from Sparkle.
-            if trigger == .manual { UserDefaults.standard.removeObject(forKey: Self.skippedKey) }
+            if trigger == .manual {
+                UserDefaults.standard.removeObject(forKey: Self.sparkleSkipKey)
+                UserDefaults.standard.removeObject(forKey: Self.skippedReleaseKey)
+            }
             let release = try await latestRelease()
             let version = try release.version()
             if let installed = versionOnDisk, installed != runningVersion {
@@ -64,12 +70,12 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             } else if try !release.isNewer(than: runningVersion) {
                 offer = nil
                 if trigger == .manual { status = "Codex Bridge is up to date." }
-            } else if await canInstall(release, version: version) {
-                offer = .installable(version: version)
-            } else if UserDefaults.standard.object(forKey: Self.skippedKey) != nil {
-                offer = nil
             } else {
-                offer = .releaseOnly(version: version, page: release.page)
+                offer = try UpdateOffer(
+                    release: release,
+                    update: await verifiedUpdate(in: release),
+                    skippedVersion: UserDefaults.standard.string(forKey: Self.skippedReleaseKey)
+                )
             }
         } catch {
             if trigger == .manual { status = (error as? UpdateFailure ?? .releaseUnavailable).localizedDescription }
@@ -91,7 +97,10 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// Records that Sparkle considers the feed's update valid for this Mac.
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        probedVersion = item.displayVersionString
+        probedUpdate = VerifiedUpdate(
+            version: item.displayVersionString,
+            archive: item.isInformationOnlyUpdate ? nil : item.fileURL
+        )
     }
 
     /// GitHub's asset API returns the archive, rather than its metadata, only for this media type.
@@ -107,7 +116,9 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// Removes the offer when the user skips it in Sparkle.
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
-        if choice == .skip { offer = nil }
+        guard choice == .skip else { return }
+        UserDefaults.standard.set(item.displayVersionString, forKey: Self.skippedReleaseKey)
+        offer = nil
     }
 
     /// Remembers which version was accepted so the new app can reload its bundled service.
@@ -160,13 +171,10 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     /// Lets Sparkle check the feed's signature and system requirements without showing any interface.
-    private func canInstall(
-        _ release: UpdateRelease,
-        version: String
-    ) async -> Bool {
+    private func verifiedUpdate(in release: UpdateRelease) async -> VerifiedUpdate? {
         // Sparkle cannot replace an app running from a disk image or a translocated copy.
         let volume = try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey])
-        guard let releaseFeed = release.feed, volume?.volumeIsReadOnly != true else { return false }
+        guard let releaseFeed = release.feed, volume?.volumeIsReadOnly != true else { return nil }
         feed = releaseFeed
         do {
             if !started {
@@ -175,14 +183,14 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             }
         } catch {
             NSLog("Could not start the Codex Bridge updater: %@", error.localizedDescription)
-            return false
+            return nil
         }
-        guard !controller.updater.sessionInProgress else { return false }
-        probedVersion = nil
+        guard !controller.updater.sessionInProgress else { return nil }
+        probedUpdate = nil
         await withCheckedContinuation { continuation in
             probe = continuation
             controller.updater.checkForUpdateInformation()
         }
-        return probedVersion == version
+        return probedUpdate
     }
 }

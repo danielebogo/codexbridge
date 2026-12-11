@@ -8,7 +8,7 @@ const fixture = JSON.parse(process.env.DISCOVERY_FIXTURE || '{}');
 const data = fixture[provider] || {};
 const hasClaudeOverrides = Object.keys(process.env).some((key) => key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_') || key === 'CLAUDE_CONFIG_DIR');
 const loggedIn = data.loggedIn !== false && (!data.shellOnly || hasClaudeOverrides);
-if (fixture.record) fs.appendFileSync(fixture.record, JSON.stringify({ provider, args: process.argv.slice(2), cwd: process.cwd(), apiKey: !!process.env.XAI_API_KEY, hasClaudeOverrides }) + '\n');
+if (fixture.record) fs.appendFileSync(fixture.record, JSON.stringify({ provider, pid: process.pid, args: process.argv.slice(2), cwd: process.cwd(), apiKey: !!process.env.XAI_API_KEY, hasClaudeOverrides }) + '\n');
 if (data.fail) { process.stderr.write('private-token-do-not-print'); process.exit(1); }
 if (data.hang) { setInterval(() => {}, 1000); }
 else if (process.argv[2] === 'auth') {

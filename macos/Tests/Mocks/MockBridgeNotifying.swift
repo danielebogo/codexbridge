@@ -1,8 +1,11 @@
 /// Records the notifications the monitor asked for.
 @MainActor
 final class MockBridgeNotifying: BridgeNotifying {
-    /// Outages announced.
+    /// Outages announced, including those macOS refused.
     private(set) var outages = 0
+
+    /// Whether notifications are accepted.
+    var stubbedDelivery = true
 
     /// Outages withdrawn.
     private(set) var recoveries = 0
@@ -10,7 +13,10 @@ final class MockBridgeNotifying: BridgeNotifying {
     /// The models in each announcement.
     private(set) var announcedModels: [[String]] = []
 
-    func notifyOutage() { outages += 1 }
+    func notifyOutage() async -> Bool {
+        outages += 1
+        return stubbedDelivery
+    }
 
     func clearOutage() { recoveries += 1 }
 

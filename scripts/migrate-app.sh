@@ -14,6 +14,7 @@ BRIDGE_HOME="$HOME/.codex-claude-bridge"
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 [ -x "$NODE" ] && [ -f "$DIR/src/server.js" ] || die "The app bundle is incomplete."
+lock_service || exit 1
 [ -f "$PLIST" ] && [ ! -L "$PLIST" ] && [ -O "$PLIST" ] || die "No user-owned bridge LaunchAgent found. Use Install Bridge instead."
 [ "$(plutil -extract Label raw -o - "$PLIST")" = "$LABEL" ] || die "The saved LaunchAgent has an unexpected label."
 PORT="$("$NODE" "$DIR/scripts/bridge-endpoint.js" installed-port "$BRIDGE_HOME")"
@@ -30,7 +31,7 @@ COMPLETE=no
 if launchctl print "$JOB" >/dev/null 2>&1; then WAS_LOADED=yes; fi
 if agent_disabled "$DOMAIN" "$LABEL"; then
   rm -rf "$SAVE"
-  die "The bridge is stopped. Run codexbridge start before migrating."
+  die "The bridge is stopped. Choose Start Bridge in the menu bar app before migrating."
 fi
 
 finish() {

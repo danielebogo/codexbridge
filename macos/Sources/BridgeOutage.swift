@@ -12,16 +12,22 @@ struct BridgeOutage {
     /// Failed checks in a row since the last check that proved anything else.
     private var failures = 0
 
-    /// Whether the current outage has already been reported.
-    private var reported = false
+    /// Whether the user has been notified of the current outage.
+    private(set) var reported: Bool
+
+    /// Restores an outage reported before the app relaunched.
+    init(reported: Bool = false) {
+        self.reported = reported
+    }
 
     /// Records one check and returns a change the user has not been told about.
+    ///
+    /// An outage keeps returning `began` until `markReported()` confirms that a notification went out.
     mutating func record(_ health: BridgeHealth) -> Event? {
         switch health {
         case .unresponsive:
             failures += 1
             guard failures >= 2, !reported else { return nil }
-            reported = true
             return .began
         case .inconclusive:
             // The outage may continue, but the two failures must be consecutive.
@@ -33,6 +39,11 @@ struct BridgeOutage {
             reported = false
             return .ended
         }
+    }
+
+    /// Records that the user was notified, which lasts until the outage ends.
+    mutating func markReported() {
+        reported = true
     }
 
     /// Forgets a partial streak across sleep, when checks stop and the network can be slow to return.

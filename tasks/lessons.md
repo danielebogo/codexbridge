@@ -27,3 +27,5 @@
 - Persist Homebrew's stable opt path for the selected Node formula in the CLI launcher and LaunchAgent. A versioned Cellar path can disappear on upgrade and prevent the bridge from starting at login.
 
 - Record an intentional service stop only in launchd's own disabled flag, read through print-disabled. It already survives login, crashes and app replacement, so a second marker could only disagree with it. Anything that restarts the service unattended must check the flag; only an explicit start or install clears it.
+- Scripts that change the LaunchAgent take lock_service before reading its state. State read outside the lock can be stale by the time launchctl runs, and the app and the CLI are independent writers.
+- A child in its own process group needs its parent's signal handlers to end it. Terminating only the parent also removes the timer that bounded the child.

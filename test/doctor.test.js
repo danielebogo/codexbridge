@@ -572,3 +572,20 @@ test('test_doctor_intentionallyStopped_suggestsStartInsteadOfReinstalling', asyn
   assert.match(output(result), /codexbridge start/);
   assert.doesNotMatch(output(result), /install\.sh/);
 });
+
+test('app state reports service health even when the model configuration is unreadable', async (t) => {
+  const f = fixture(t);
+  const { port } = await listen(t, f);
+  configure(f, port);
+  // app-state.js reads the standard locations under HOME.
+  fs.symlinkSync(f.env.CODEX_HOME, path.join(f.home, '.codex'));
+  fs.writeFileSync(f.configFile, 'not json');
+
+  const { stdout } = await run(process.execPath, [path.join(checkout, 'scripts/app-state.js')], { env: { ...f.env, CODEX_HOME: '' } });
+
+  const state = JSON.parse(stdout);
+  assert.equal(state.verifiable, true);
+  assert.ok(state.state);
+  assert.deepEqual(state.models, []);
+  assert.equal(state.modelsError, 'The bridge model configuration could not be read.');
+});

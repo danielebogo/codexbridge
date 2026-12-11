@@ -12,6 +12,27 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const LABELS = { claude: 'Claude Code', grok: 'Grok' };
 const LIMIT = 1024 * 1024;
 
+// Probes run in their own process groups, so a signal to this process does not reach
+// them. Without this, a provider CLI that ignores its closed stdin would outlive us.
+const activeProbes = new Set();
+const SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'];
+
+function endProbes(signal) {
+  for (const end of activeProbes) end();
+  for (const name of SIGNALS) process.off(name, endProbes);
+  process.kill(process.pid, signal);
+}
+
+function trackProbe(end) {
+  if (!activeProbes.size) for (const name of SIGNALS) process.on(name, endProbes);
+  activeProbes.add(end);
+}
+
+function untrackProbe(end) {
+  activeProbes.delete(end);
+  if (!activeProbes.size) for (const name of SIGNALS) process.off(name, endProbes);
+}
+
 // Each probe owns its process group, output budget, deadline and empty working
 // directory. Provider diagnostics may contain account details, so never relay them.
 async function probe(executable, args, options, onMessage, initial) {
@@ -27,10 +48,16 @@ async function probe(executable, args, options, onMessage, initial) {
       }
       const child = spawn(executable, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
       let buffer = '', bytes = 0, settled = false;
+      const end = () => {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+        try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* A dying process may still be writing here. */ }
+      };
+      trackProbe(end);
       const finish = (error, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        untrackProbe(end);
         // Discovery has no work to save. Kill the entire isolated probe group so
         // a helper retaining stdout cannot outlive the installer's deadline.
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }

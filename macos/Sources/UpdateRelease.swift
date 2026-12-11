@@ -10,6 +10,9 @@ struct UpdateRelease: Decodable {
         /// The upload state reported by GitHub.
         let state: String
 
+        /// The address of the asset in GitHub's API, which names its ID.
+        let url: URL
+
         /// The public download address.
         let browser_download_url: URL
     }
@@ -32,6 +35,16 @@ struct UpdateRelease: Decodable {
     /// The signed Sparkle feed, when the release has one in the expected place.
     var feed: URL? {
         assets.first { $0.name == "appcast.xml" && $0.state == "uploaded" && Self.isReleaseAddress($0.browser_download_url) }?.browser_download_url
+    }
+
+    /// Whether an address is one of this release's uploaded ZIPs, by asset ID or public download.
+    ///
+    /// A signed feed stays valid after its archive is removed or replaced, so it can't vouch for the download.
+    func hasArchive(at address: URL) -> Bool {
+        assets.contains {
+            $0.state == "uploaded" && $0.name.hasSuffix(".zip")
+                && (address == $0.url || (address == $0.browser_download_url && Self.isReleaseAddress(address)))
+        }
     }
 
     /// The page to open in the browser, limited to this repository's releases.

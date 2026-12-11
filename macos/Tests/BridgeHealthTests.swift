@@ -19,6 +19,7 @@ struct BridgeHealthTests {
                 uptimeSeconds: nil,
                 enabled: enabled,
                 verifiable: verifiable,
+                modelsError: nil,
                 models: []
             )
         )
@@ -44,6 +45,15 @@ struct BridgeHealthTests {
     @Test func test_health_verifiedListener_isResponding() {
         #expect(health("running") == .responding)
         #expect(health("running", enabled: nil) == .responding)
+    }
+
+    @Test func test_snapshot_unreadableModelConfiguration_stillReportsHealth() throws {
+        let json = #"{"state":"stopped","enabled":true,"verifiable":true,"models":[],"modelsError":"unreadable"}"#
+
+        let snapshot = try JSONDecoder().decode(BridgeSnapshot.self, from: Data(json.utf8))
+
+        #expect(BridgeHealth(installation: .bundled, snapshot: snapshot) == .unresponsive)
+        #expect(snapshot.modelsError == "unreadable")
     }
 
     @Test func test_snapshot_statusFromAnOlderScript_stillDecodes() throws {

@@ -79,6 +79,40 @@ struct BridgeMonitorTests {
         #expect(notifier.recoveries == 1)
     }
 
+    @Test func test_health_relaunchDuringAReportedOutage_doesNotNotifyAgain() async {
+        await check(makeMonitor(), [.unresponsive, .unresponsive])
+
+        let relaunched = makeMonitor()
+        await check(relaunched, [.unresponsive, .inconclusive, .unresponsive, .unresponsive])
+        #expect(notifier.outages == 1)
+        await check(relaunched, [.responding])
+        await check(makeMonitor(), [.unresponsive, .unresponsive])
+
+        #expect(notifier.recoveries == 1)
+        #expect(notifier.outages == 2)
+    }
+
+    @Test func test_health_relaunchAfterAStop_reportsTheNextOutage() async {
+        await check(makeMonitor(), [.unresponsive, .unresponsive, .notExpected])
+
+        await check(makeMonitor(), [.unresponsive, .unresponsive])
+
+        #expect(notifier.outages == 2)
+    }
+
+    @Test func test_health_refusedNotification_isRetriedUntilDelivered() async {
+        notifier.stubbedDelivery = false
+        await check(makeMonitor(), [.unresponsive, .unresponsive])
+        let relaunched = makeMonitor()
+
+        await check(relaunched, [.unresponsive, .unresponsive])
+        #expect(notifier.outages == 2)
+        notifier.stubbedDelivery = true
+        await check(relaunched, [.unresponsive, .unresponsive, .unresponsive])
+
+        #expect(notifier.outages == 3)
+    }
+
     @Test func test_health_failuresAcrossSleep_doNotNotify() async {
         let monitor = makeMonitor()
 

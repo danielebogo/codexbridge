@@ -10,6 +10,7 @@ BRIDGE_HOME="$HOME/.codex-claude-bridge"
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
+lock_service || exit 1
 read_startable_agent "$PLIST" "$LABEL" "$BRIDGE_HOME"
 
 DOMAIN="gui/$(id -u)"

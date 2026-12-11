@@ -43,17 +43,18 @@ try {
   } else {
     const service = await serviceStatus();
     let models = [];
-    const config = readConfig();
-    if (config) {
-      models = modelsFromConfig(config).map((model) => ({
+    let modelsError;
+    // A broken catalog must not hide the health of the service from the app's monitor.
+    try {
+      models = modelsFromConfig(readConfig() ?? { models: [] }).map((model) => ({
         id: model.slug,
         name: model.displayName,
         provider: model.provider ?? 'claude',
         model: model.model ?? model.claudeModel,
         visible: !(model.hidden || model.discoveryHidden),
       }));
-    }
-    console.log(JSON.stringify({ ...service, models }));
+    } catch (error) { modelsError = error.message; }
+    console.log(JSON.stringify({ ...service, models, modelsError }));
   }
 } catch (error) {
   console.error(error.message);
