@@ -36,3 +36,5 @@
 - An unattended read must prove it is still the newest before it publishes. Count panel reads as well as changes, because an older check can finish after either.
 - Deliver notifications in the task that decided to send them, and compute their content at the submission boundary. Detached delivery outlives cancellation and announces stale data.
 - Variable-length content in a popover needs a bounded, scrollable area, or it pushes the actions off screen.
+- Work handed to the system owns its items from that moment: take them off the queue before suspending and return them only on failure. Clearing the queue after the await drops items queued meanwhile and lets another task send them twice.
+- A finished command is not a published result. Until the state it changed has been read again, defer decisions that depend on it instead of using the last known value.

@@ -41,7 +41,7 @@ final class BridgeMonitor: ObservableObject {
         }
     }
 
-    /// New models still to be announced, kept when sleep interrupts their notification.
+    /// New models no notification covers yet. One being submitted owns its models and returns them if it fails.
     private var unannounced: [DiscoveredModel] = []
 
     /// When discovery last ran, whether or not a provider answered.
@@ -157,14 +157,21 @@ final class BridgeMonitor: ObservableObject {
     }
 
     /// Announces queued models the user has neither added nor dismissed by the time macOS gets the notification.
+    ///
+    /// They stay queued for a later check when this one is cancelled or cannot tell which models were added.
+    /// Submitting them takes them off the queue at once, so a check that starts before macOS answers can
+    /// neither announce them again nor lose the models it adds.
     private func announceModels() async {
         if unannounced.isEmpty { return }
+        var submitted: [DiscoveredModel] = []
         let accepted = await notifier.notifyNewModels {
-            if Task.isCancelled { return [] }
+            if Task.isCancelled || !bridge.isModelListCurrent { return [] }
             let added = bridge.addedModels
-            return unannounced.filter { history.unseen.contains($0) && !added.contains($0.id) }
+            submitted = unannounced.filter { history.unseen.contains($0) && !added.contains($0.id) }
+            unannounced = []
+            return submitted
         }
-        if accepted || !Task.isCancelled { unannounced = [] }
+        if !accepted { unannounced = submitted + unannounced }
     }
 
     /// Persists a changed baseline and refreshes the panel.

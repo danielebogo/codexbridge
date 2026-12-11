@@ -4,6 +4,10 @@ protocol BridgeMonitoring: AnyObject {
     /// Models currently shown in the Codex picker.
     var addedModels: Set<DiscoveredModel.ID> { get }
 
+    /// Whether `addedModels` can be relied on. It cannot during a panel operation, which may have changed the
+    /// picker already, or after the list could not be read.
+    var isModelListCurrent: Bool { get }
+
     /// Receives the bridge's health when a user action reveals it between checks.
     var healthObserver: ((BridgeHealth) -> Void)? { get set }
 

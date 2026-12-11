@@ -147,6 +147,11 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         Set((snapshot?.models ?? []).filter(\.visible).map { .init(provider: $0.provider, model: $0.model) })
     }
 
+    var isModelListCurrent: Bool {
+        guard operation == nil, let snapshot else { return false }
+        return snapshot.modelsError == nil
+    }
+
     func checkHealth() async -> BridgeHealth {
         guard operation == nil else { return .inconclusive }
         let started = operations

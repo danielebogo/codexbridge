@@ -6,6 +6,8 @@ import Testing
 // - An outage that ends after its notification reached macOS
 // - Maintenance that starts while an outage notification is pending, or after it was sent
 // - New models dismissed or added while their notification is pending, or a monitor paused by sleep
+// - New models added by an action that has not read its result yet, or that failed
+// - Sleep while macOS is accepting new models, followed by a check that finds more
 @MainActor
 struct BridgeNotificationsTests {
     /// Supplies failing checks and the results of user actions.
@@ -16,6 +18,11 @@ struct BridgeNotificationsTests {
 
     /// Keeps a reported outage across monitors, like a relaunch.
     private let defaults = MockUserDefaults()
+
+    /// The notification text for new models, in the language of the Mac running the tests.
+    private func announcement(_ names: String...) -> String {
+        "\(names.formatted(.list(type: .and))). Choose Add Models to use \(names.count == 1 ? "it" : "them") in Codex."
+    }
 
     /// Connects a monitor of an unresponsive bridge to the real notification code.
     private func makeMonitor() -> BridgeMonitor {
@@ -202,7 +209,7 @@ struct BridgeNotificationsTests {
 
         await checkTwice(monitor)
 
-        #expect(center.bodies == ["Fable and Sonnet. Choose Add Models to use them in Codex."])
+        #expect(center.bodies == [announcement("Fable", "Sonnet")])
     }
 
     @Test func test_newModels_dismissedBeforeSubmission_areNotSubmitted() async {
@@ -231,7 +238,7 @@ struct BridgeNotificationsTests {
 
         await checkTwice(monitor)
 
-        #expect(center.bodies == ["Sonnet. Choose Add Models to use it in Codex."])
+        #expect(center.bodies == [announcement("Sonnet")])
     }
 
     @Test func test_newModels_checkCancelledBeforeSubmission_areAnnouncedByALaterCheck() async {
@@ -254,5 +261,144 @@ struct BridgeNotificationsTests {
         await checkTwice(monitor)
 
         #expect(center.submitted == ["new-models"])
+    }
+
+    /// Starts adding a new model while its notification waits for permission, then lets the notification
+    /// continue before the action has read its result.
+    private func addModelsDuringAnnouncement(
+        _ fixture: BridgeControllerFixture,
+        outcome: () -> Void
+    ) async -> BridgeMonitor {
+        fixture.state = "running"
+        fixture.pickerModels = ["opus"]
+        fixture.catalog = ["opus"]
+        let controller = fixture.makeController()
+        await controller.refresh()
+        let monitor = makeMonitor(of: controller)
+        await monitor.check(at: .distantPast)
+        fixture.catalog = ["opus", "fable"]
+        let permission = MockSuspension()
+        center.duringPermissionCheck = { await permission.hold() }
+        let check = Task { await monitor.check() }
+        await permission.reached()
+        outcome()
+        let status = MockSuspension()
+        fixture.beforeAnswer = { if $0[0].hasSuffix("app-state.js") { await status.hold() } }
+        let action = Task { await controller.addModels() }
+        await status.reached()
+
+        permission.release()
+        await check.value
+        #expect(center.submitted.isEmpty)
+
+        center.duringPermissionCheck = {}
+        fixture.beforeAnswer = { _ in }
+        status.release()
+        await action.value
+        return monitor
+    }
+
+    @Test func test_newModels_addedByAnActionThatIsStillFinishing_areNotSubmitted() async throws {
+        let fixture = try BridgeControllerFixture()
+        let monitor = await addModelsDuringAnnouncement(fixture) { fixture.pickerModels = ["opus", "fable"] }
+
+        await checkTwice(monitor)
+
+        #expect(center.submitted.isEmpty)
+    }
+
+    @Test func test_newModels_notAddedByAFailedAction_areAnnouncedAfterIt() async throws {
+        let fixture = try BridgeControllerFixture()
+        let monitor = await addModelsDuringAnnouncement(fixture) { fixture.commandExitCode = 1 }
+
+        await checkTwice(monitor)
+
+        #expect(center.bodies == [announcement("fable")])
+    }
+
+    @Test func test_newModels_unreadableModelList_areAnnouncedOnceItIsRead() async throws {
+        let fixture = try BridgeControllerFixture()
+        let monitor = await addModelsDuringAnnouncement(fixture) { fixture.statusExitCode = 1 }
+
+        await checkTwice(monitor)
+        #expect(center.submitted.isEmpty)
+        fixture.statusExitCode = 0
+        await checkTwice(monitor)
+
+        #expect(center.bodies == [announcement("fable")])
+    }
+
+    /// Pauses a check, as sleep does, after macOS received its new models and before macOS answers.
+    private func pauseDuringSubmission(
+        of monitor: BridgeMonitor,
+        _ submission: MockSuspension
+    ) async -> Task<Void, Never> {
+        center.duringSubmission = { await submission.hold() }
+        let check = Task { await monitor.check() }
+        await submission.reached()
+        center.duringSubmission = {}
+        check.cancel()
+        monitor.pause()
+        bridge.stubbedCatalogs = [
+            ModelCatalog(
+                provider: "claude",
+                models: ["Opus", "Fable", "Sonnet", "Haiku"].map { .init(model: $0.lowercased(), name: $0) }
+            ),
+        ]
+        return check
+    }
+
+    @Test func test_newModels_checkDuringAnEarlierSubmission_announcesOnlyLaterModels() async {
+        let monitor = await makeMonitorWithNewModels()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringSubmission(of: monitor, submission)
+
+        await monitor.check(at: .distantFuture)
+        submission.release()
+        await earlier.value
+        await checkTwice(monitor)
+
+        #expect(center.bodies == [
+            announcement("Fable", "Sonnet"),
+            announcement("Haiku"),
+        ])
+    }
+
+    @Test func test_newModels_earlierSubmissionAccepted_keepsModelsQueuedSince() async {
+        let monitor = await makeMonitorWithNewModels()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringSubmission(of: monitor, submission)
+        bridge.isModelListCurrent = false
+
+        await monitor.check(at: .distantFuture)
+        submission.release()
+        await earlier.value
+        bridge.isModelListCurrent = true
+        await checkTwice(monitor)
+
+        #expect(center.bodies == [
+            announcement("Fable", "Sonnet"),
+            announcement("Haiku"),
+        ])
+    }
+
+    @Test func test_newModels_earlierSubmissionRefused_announcesItsModelsAgain() async {
+        let monitor = await makeMonitorWithNewModels()
+        let submission = MockSuspension()
+        let earlier = await pauseDuringSubmission(of: monitor, submission)
+        bridge.isModelListCurrent = false
+        await monitor.check(at: .distantFuture)
+
+        center.submissionError = CancellationError()
+        submission.release()
+        await earlier.value
+        center.submissionError = nil
+        bridge.isModelListCurrent = true
+        await checkTwice(monitor)
+
+        #expect(center.bodies == [
+            announcement("Fable", "Sonnet"),
+            announcement("Fable", "Sonnet", "Haiku"),
+        ])
     }
 }

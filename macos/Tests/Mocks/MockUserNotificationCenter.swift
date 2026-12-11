@@ -10,7 +10,10 @@ final class MockUserNotificationCenter: UserNotificationCenter {
     var duringPermissionCheck: () async -> Void = {}
 
     /// Runs after a notification is submitted, before macOS accepts it.
-    var duringSubmission: () -> Void = {}
+    var duringSubmission: () async -> Void = {}
+
+    /// Why macOS does not accept a submitted notification, or nil when it does.
+    var submissionError: Error?
 
     /// Identifiers handed to macOS.
     private(set) var submitted: [String] = []
@@ -33,7 +36,8 @@ final class MockUserNotificationCenter: UserNotificationCenter {
         submitted.append(request.identifier)
         bodies.append(request.content.body)
         await Task.yield()
-        duringSubmission()
+        await duringSubmission()
+        if let submissionError { throw submissionError }
     }
 
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {}

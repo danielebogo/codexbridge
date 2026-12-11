@@ -9,6 +9,15 @@ final class BridgeControllerFixture {
     /// Whether launchd may run the bridge, which is false after an intentional stop.
     var enabled = true
 
+    /// Claude models in the picker.
+    var pickerModels: [String] = []
+
+    /// Claude models the provider offers.
+    var catalog: [String] = []
+
+    /// The exit status of the status script.
+    var statusExitCode: Int32 = 0
+
     /// Runs after a command's answer is decided and before the controller receives it.
     var beforeAnswer: (_ arguments: [String]) async -> Void = { _ in }
 
@@ -51,14 +60,20 @@ final class BridgeControllerFixture {
 
     /// Answers provider discovery, the status script or a command.
     private func run(_ arguments: [String]) -> AppCommand.Result {
-        if arguments.last == "catalogs" { return .init(exitCode: 0, text: #"{"catalogs":[]}"#) }
+        if arguments.last == "catalogs" {
+            let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
+            return .init(exitCode: 0, text: #"{"catalogs":[{"provider":"claude","models":[\#(models)]}]}"#)
+        }
         guard arguments[0].hasSuffix("app-state.js") else {
             commands.append(arguments[1])
             return .init(exitCode: commandExitCode, text: "")
         }
+        let models = pickerModels
+            .map { #"{"id":"\#($0)","name":"\#($0)","provider":"claude","model":"\#($0)","visible":true}"# }
+            .joined(separator: ",")
         return .init(
-            exitCode: 0,
-            text: #"{"state":"\#(state)","enabled":\#(enabled),"verifiable":true,"models":[]}"#
+            exitCode: statusExitCode,
+            text: #"{"state":"\#(state)","enabled":\#(enabled),"verifiable":true,"models":[\#(models)]}"#
         )
     }
 }
