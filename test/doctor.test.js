@@ -97,7 +97,7 @@ function configure(f, port, { custom = false, incorrect = false, routePort = por
 
 async function diagnoseFixture(f, overrides) {
   const { diagnose } = await import('../scripts/doctor.js');
-  return diagnose({ checkout, home: f.home, env: f.env, platform: 'darwin', readService: () => f.service, ...overrides });
+  return diagnose({ checkout, home: f.home, env: f.env, platform: 'darwin', readService: () => f.service, readDisabled: () => false, ...overrides });
 }
 
 function output(result) {
@@ -496,9 +496,9 @@ test('test_doctor_cliAdvertisesDoctorAndReportsMissingInstallation', async (t) =
 });
 
 
-async function statusFixture(f, readService = () => f.service) {
+async function statusFixture(f, readService = () => f.service, readDisabled = () => false) {
   const { serviceStatus } = await import('../scripts/doctor.js');
-  return serviceStatus({ home: f.home, env: f.env, platform: 'darwin', readService });
+  return serviceStatus({ home: f.home, env: f.env, platform: 'darwin', readService, readDisabled });
 }
 
 test('status reports verified service metadata without changing settings', async (t) => {
@@ -536,4 +536,39 @@ test('status separates an unverified listener from an absent service', async (t)
   assert.match(output(stopped), /Bridge: stopped/);
   assert.equal(requests.length, 2);
   for (const request of requests) assertDoctorChallenge(request, f.localAuth.token);
+});
+
+test('status distinguishes an intentional stop from a stopped service and an unreadable launchd', async (t) => {
+  const f = fixture(t);
+  const { port } = await listen(t, f, { proof: 'wrong' });
+  configure(f, port);
+  const status = (disabled) => statusFixture(f, () => null, () => disabled);
+
+  const results = [await status(true), await status(false), await status(null)];
+
+  assert.deepEqual(results.map(({ state, enabled, verifiable }) => ({ state, enabled, verifiable })), [
+    { state: 'stopped', enabled: false, verifiable: true },
+    { state: 'stopped', enabled: true, verifiable: true },
+    { state: 'stopped', enabled: null, verifiable: true },
+  ]);
+  assert.deepEqual(results.map((result) => /codexbridge start/.test(output(result))), [true, false, false]);
+});
+
+test('status without credentials is not verifiable', async (t) => {
+  const f = fixture(t, { credentials: false });
+  configure(f, 18787);
+
+  const result = await statusFixture(f);
+
+  assert.equal(result.verifiable, false);
+});
+
+test('test_doctor_intentionallyStopped_suggestsStartInsteadOfReinstalling', async (t) => {
+  const f = fixture(t);
+  configure(f, 18787);
+
+  const result = await diagnoseFixture(f, { readService: () => null, readDisabled: () => true });
+
+  assert.match(output(result), /codexbridge start/);
+  assert.doesNotMatch(output(result), /install\.sh/);
 });

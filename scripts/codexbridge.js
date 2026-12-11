@@ -17,6 +17,8 @@ const HELP = `Usage:
   codexbridge add         Discover newly installed providers and refresh models
   codexbridge list        List bridge model IDs and picker visibility
   codexbridge remove <name>  Hide a model ID or provider (claude or grok) from the picker
+  codexbridge start       Start a stopped bridge and verify it is healthy
+  codexbridge stop        Stop the bridge until codexbridge start or install
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
   codexbridge status      Show whether the installed bridge is responding
   codexbridge doctor      Inspect the bridge installation and configured providers
@@ -100,7 +102,7 @@ async function main() {
     process.exitCode = result.exitCode;
     return;
   }
-  if (['install', 'restart', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
+  if (['install', 'start', 'stop', 'restart', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
   if (!['add', 'list', 'remove'].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');

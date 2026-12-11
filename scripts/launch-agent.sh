@@ -1,4 +1,36 @@
-# Shared macOS service lifecycle for installation and restart.
+# Shared macOS service lifecycle for installation, start, stop and restart.
+
+# launchd's own disabled flag records an intentional stop. It survives login and
+# app replacement, and keeps RunAtLoad and KeepAlive from bringing the service back.
+agent_disabled() {
+  local domain="$1" label="$2" services
+  # Captured first: grep -q closing a pipe early would fail under pipefail.
+  services="$(launchctl print-disabled "$domain" 2>/dev/null)" || return 1
+  [[ "$services" =~ \"$label\"\ =\>\ (disabled|true) ]]
+}
+
+# Reads the runtime saved in the LaunchAgent into NODE. Callers define die.
+read_agent_runtime() {
+  local plist="$1" label="$2"
+  command -v launchctl >/dev/null 2>&1 || die "This command requires a macOS LaunchAgent."
+  [ -f "$plist" ] || die "Bridge LaunchAgent is not installed. Run codexbridge install."
+  [ "$(plutil -extract Label raw -o - "$plist")" = "$label" ] || die "The saved LaunchAgent has an unexpected label."
+  NODE="$(plutil -extract ProgramArguments.0 raw -o - "$plist")" || die "Could not read Node from the saved LaunchAgent."
+}
+
+# Checks everything the saved LaunchAgent needs to run, and sets NODE and PORT.
+read_startable_agent() {
+  local plist="$1" label="$2" directory="$3" server
+  read_agent_runtime "$plist" "$label"
+  server="$(plutil -extract ProgramArguments.1 raw -o - "$plist")" || die "Could not read the bridge server from the saved LaunchAgent."
+  [[ "$NODE" = /* && -x "$NODE" ]] || die "The saved LaunchAgent's Node executable is unavailable. Run codexbridge install."
+  [[ "$server" = /* && -f "$server" && -r "$server" ]] || die "The saved bridge server is unavailable. Run codexbridge install from the intended checkout."
+  PORT="$("$NODE" "$DIR/scripts/bridge-endpoint.js" installed-port "$directory")" || die "Check the installed bridge configuration before starting the bridge."
+}
+
+port_in_use() {
+  lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+}
 
 unload_agent() {
   local job="$1" attempt

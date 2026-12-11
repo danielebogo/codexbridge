@@ -21,7 +21,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  for (const name of ['install.sh', 'restart.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'codexbridge.js', 'node-runtime.js']) {
+  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'codexbridge.js', 'node-runtime.js']) {
     const source = fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
     fs.writeFileSync(path.join(scripts, name), source.replace(/\$HOME\b/g, '$TEST_INSTALLER_HOME')); // Redirect script paths in the test copy without changing HOME or touching the user's service/config.
   }
@@ -255,6 +255,7 @@ async function isolatedAppMigration(t, { failBootstrap = false } = {}) {
   fs.writeFileSync(path.join(installer.bin, 'launchctl'), `#!/bin/sh
 set -eu
 case "$1" in
+  print-disabled) printf '\\t\\t"com.codex-claude-bridge" => %s\\n' "\${MIGRATION_STATE:-enabled}";;
   print) test -f "$MIGRATION_SERVICE";;
   bootout) rm -f "$MIGRATION_SERVICE";;
   bootstrap)
@@ -270,10 +271,11 @@ esac
     path.join(installer.home, '.codex-claude-bridge/config.json'),
     path.join(installer.home, '.codex-claude-bridge/local-auth.json'),
   ];
-  const invoke = () => installer.run(path.relative(path.join(previous, 'scripts'), path.join(payload, 'scripts/migrate-app.sh')), {
+  const invoke = (env = {}) => installer.run(path.relative(path.join(previous, 'scripts'), path.join(payload, 'scripts/migrate-app.sh')), {
     MIGRATION_SERVICE: service,
     MIGRATION_APP_NODE: runtime,
     MIGRATION_FAIL_BOOTSTRAP: failBootstrap ? 'yes' : 'no',
+    ...env,
   });
   return { ...installer, invoke, stateFiles, runtime, payload, oldRuntime, plist, service };
 }
@@ -321,4 +323,173 @@ test('app migration leaves the running bridge alone if Codex points at another r
   assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.oldRuntime);
   assert.deepEqual(fs.readFileSync(fixture.plist), job);
   assert.equal(fixture.healthRequests.length, requestsBefore);
+});
+
+test('app migration leaves an intentionally stopped bridge alone', { skip: process.platform !== 'darwin' }, async (t) => {
+  const fixture = await isolatedAppMigration(t);
+  const job = fs.readFileSync(fixture.plist);
+
+  const result = await fixture.invoke({ MIGRATION_STATE: 'disabled' });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /codexbridge start before migrating/);
+  assert.equal(fs.readFileSync(fixture.service, 'utf8'), fixture.oldRuntime);
+  assert.deepEqual(fs.readFileSync(fixture.plist), job);
+});
+
+/** Installs against a launchctl that remembers loaded and disabled services, like launchd does. */
+async function isolatedService(t) {
+  const installer = await isolatedInstaller(t, 'valid', ['grok']);
+  const state = path.join(installer.home, 'launchd');
+  fs.mkdirSync(state);
+  const loaded = path.join(state, 'loaded');
+  const disabled = path.join(state, 'disabled');
+  const calls = path.join(state, 'calls');
+  fs.writeFileSync(path.join(installer.bin, 'launchctl'), `#!/bin/sh
+set -eu
+cd "$LAUNCHD_STATE"
+printf '%s\\n' "$*" >> calls
+case "$1" in
+  print) test -f loaded;;
+  print-disabled) if [ -f disabled ]; then state=disabled; else state=enabled; fi
+    printf 'disabled services = {\\n\\t\\t"com.example.other" => disabled\\n\\t\\t"com.codex-claude-bridge" => %s\\n}\\n' "$state";;
+  disable) touch disabled;;
+  enable) rm -f disabled;;
+  bootout) [ "\${LAUNCHD_FAIL:-}" = bootout ] || rm loaded;;
+  bootstrap) if [ "\${LAUNCHD_FAIL:-}" = bootstrap ] || [ -f disabled ]; then exit 5; fi; touch loaded;;
+  *) exit 64;;
+esac
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(installer.bin, 'lsof'), '#!/bin/sh\nexit "${TEST_LSOF:-1}"\n', { mode: 0o755 });
+  const run = (name, env = {}) => installer.run(name, { LAUNCHD_STATE: state, ...env });
+  fs.writeFileSync(path.join(path.dirname(installer.bin), 'src/server.js'), '');
+  const installed = await run('install.sh');
+  assert.equal(installed.status, 0, installed.stderr);
+  const bridge = path.join(installer.home, '.codex-claude-bridge');
+  const files = [installer.config, path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), path.join(bridge, 'config.json'), path.join(bridge, 'local-auth.json')];
+  return {
+    run,
+    status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
+    configuration: () => files.map((file) => fs.readFileSync(file, 'utf8')),
+    takeCalls: () => { const text = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''; fs.rmSync(calls, { force: true }); return text; },
+  };
+}
+
+const launchd = { skip: process.platform !== 'darwin' };
+
+test('stop unloads and disables the bridge, and start brings back the same configuration', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const configuration = service.configuration();
+
+  const stopped = await service.run('stop.sh');
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  const started = await service.run('start.sh');
+
+  assert.equal(started.status, 0, started.stderr);
+  assert.match(started.stdout, /running and healthy/);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+  assert.deepEqual(service.configuration(), configuration);
+});
+
+test('repeated stop and start commands keep the state without interrupting a running bridge', launchd, async (t) => {
+  const service = await isolatedService(t);
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal((await service.run('stop.sh')).status, 0);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  assert.equal((await service.run('start.sh')).status, 0);
+  service.takeCalls();
+
+  const repeated = await service.run('start.sh');
+
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.doesNotMatch(service.takeCalls(), /^(bootout|bootstrap)/m);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('restart keeps an intentionally stopped bridge stopped', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+  service.takeCalls();
+
+  const result = await service.run('restart.sh');
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /codexbridge start/);
+  assert.doesNotMatch(service.takeCalls(), /^(bootstrap|enable)/m);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+});
+
+test('a stop that cannot unload the bridge does not record the stop', launchd, async (t) => {
+  const service = await isolatedService(t);
+
+  const result = await service.run('stop.sh', { LAUNCHD_FAIL: 'bootout' });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Could not unload/);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('stop reports a bridge that keeps running outside launchd', launchd, async (t) => {
+  const service = await isolatedService(t);
+
+  const result = await service.run('stop.sh', { TEST_LSOF: '0' });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /LaunchAgent is stopped, but port \d+ is still in use/);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+});
+
+for (const [reason, env] of [['launchd refuses the service', { LAUNCHD_FAIL: 'bootstrap' }], ['the port is in use', { TEST_LSOF: '0' }]]) {
+  test(`start stays stopped when ${reason}`, launchd, async (t) => {
+    const service = await isolatedService(t);
+    await service.run('stop.sh');
+
+    const result = await service.run('start.sh', env);
+
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  });
+}
+
+test('start loads an enabled bridge that is not running', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+  await service.run('start.sh');
+  assert.notEqual((await service.run('restart.sh', { LAUNCHD_FAIL: 'bootstrap' })).status, 0);
+  assert.deepEqual(service.status(), { loaded: false, disabled: false });
+
+  const result = await service.run('start.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('installing again ends an intentional stop', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+
+  const result = await service.run('install.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('uninstall leaves no stop behind for a later installation', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+
+  const result = await service.run('uninstall.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(service.status(), { loaded: false, disabled: false });
+});
+
+test('stop and start need an installed LaunchAgent', async (t) => {
+  const installer = await isolatedInstaller(t);
+
+  for (const name of ['stop.sh', 'start.sh']) {
+    const result = await installer.run(name);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /not installed/);
+  }
 });

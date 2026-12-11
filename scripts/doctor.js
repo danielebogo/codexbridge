@@ -31,6 +31,18 @@ function readLaunchService() {
   }
 }
 
+/** Reports an intentional stop, or null when launchd could not be read. */
+function readLaunchDisabled() {
+  try {
+    const output = execFileSync('/bin/launchctl', ['print-disabled', `gui/${process.getuid()}`], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000,
+    });
+    return [`"${label}" => disabled`, `"${label}" => true`].some((entry) => output.includes(entry));
+  } catch {
+    return null;
+  }
+}
+
 function sameFile(left, right) {
   try { return fs.realpathSync(left) === fs.realpathSync(right); }
   catch { return false; }
@@ -147,10 +159,11 @@ async function inspectListener(auth, ports, service) {
 
 /** Reports the installed listener and runtime without the doctor configuration checks. */
 export async function serviceStatus({
-  home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService,
+  home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService, readDisabled = readLaunchDisabled,
 } = {}) {
   const mac = platform === 'darwin';
   const service = mac ? readService() : null;
+  const disabled = mac ? readDisabled() : null;
   const directory = bridgeDirectory(home, env, mac);
   let configuredPort;
   let routePort;
@@ -167,6 +180,7 @@ export async function serviceStatus({
   if (listenerPort) state = 'running';
   else if (service) state = 'unverified';
   const lines = [`Bridge: ${state}`];
+  if (state === 'stopped' && disabled) lines.push('The bridge was stopped on purpose. Run codexbridge start to start it.');
   if (listenerPort) lines.push(`Port: ${listenerPort}`);
   else if (configuredPort) lines.push(`Configured port: ${configuredPort}`);
   if (health?.pid) lines.push(`PID: ${health.pid}`);
@@ -180,12 +194,15 @@ export async function serviceStatus({
     state, port: listenerPort ?? configuredPort, pid: health?.pid,
     revision: validRevision(health?.runtime?.revision) ? health.runtime.revision : undefined,
     uptimeSeconds: health?.uptimeSeconds, lines, exitCode: listenerPort ? 0 : 1,
+    // Consumers must not report an outage unless the service is meant to run and its identity could be checked.
+    enabled: disabled === null ? null : !disabled,
+    verifiable: Boolean(auth && ports.size),
   };
 }
 
 /** Inspects the installation without changing configuration or launching provider CLIs. */
 export async function diagnose({
-  checkout = checkoutRoot, home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService,
+  checkout = checkoutRoot, home = os.homedir(), env = process.env, platform = process.platform, readService = readLaunchService, readDisabled = readLaunchDisabled,
 } = {}) {
   checkout = fs.realpathSync(checkout);
   const lines = [`Codex Bridge doctor`, `Checkout: ${checkout}`];
@@ -204,7 +221,8 @@ export async function diagnose({
 
   const service = mac ? readService() : null;
   const script = path.join(checkout, 'src/server.js');
-  if (mac && !service) add('FAIL', 'Bridge LaunchAgent is not running. Run bash ./scripts/install.sh from this checkout.');
+  if (mac && !service && readDisabled()) add('FAIL', 'Bridge was stopped on purpose. Run codexbridge start to start it.');
+  else if (mac && !service) add('FAIL', 'Bridge LaunchAgent is not running. Run bash ./scripts/install.sh from this checkout.');
   else if (service && !sameFile(service.script, script)) {
     add('FAIL', 'Bridge LaunchAgent uses another checkout. Run bash ./scripts/install.sh from this checkout when chats are idle.');
     if (typeof service.script === 'string') add('INFO', `LaunchAgent script: ${service.script}`);

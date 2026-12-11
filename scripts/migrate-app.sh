@@ -28,6 +28,10 @@ STOPPED=no
 SWAPPED=no
 COMPLETE=no
 if launchctl print "$JOB" >/dev/null 2>&1; then WAS_LOADED=yes; fi
+if agent_disabled "$DOMAIN" "$LABEL"; then
+  rm -rf "$SAVE"
+  die "The bridge is stopped. Run codexbridge start before migrating."
+fi
 
 finish() {
   local result="$?"

@@ -92,6 +92,8 @@ unload_agent "$DOMAIN/$LABEL" || die "could not unload the previous $LABEL servi
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   die "port $PORT is already used by: $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN | awk 'NR==2{print $1" (pid "$2")"}'). Re-run with CODEX_CLAUDE_BRIDGE_PORT=<free port>."
 fi
+# Installing asks for a running bridge, so it also ends an earlier codexbridge stop.
+launchctl enable "$DOMAIN/$LABEL" || die "could not allow $LABEL to start"
 load_agent "$DOMAIN" "$PLIST" || die "launchctl bootstrap failed; see $LOG"
 say "service started (logs: $LOG)"
 wait_for_bridge "$NODE" "$BRIDGE_HOME" "$PORT" || die "bridge identity could not be verified; Codex route unchanged; see $LOG"

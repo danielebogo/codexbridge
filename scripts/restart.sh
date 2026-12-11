@@ -10,18 +10,14 @@ BRIDGE_HOME="$HOME/.codex-claude-bridge"
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
-command -v launchctl >/dev/null 2>&1 || die "restart requires a macOS LaunchAgent."
-[ -f "$PLIST" ] || die "Bridge LaunchAgent is not installed. Run codexbridge install."
-[ "$(plutil -extract Label raw -o - "$PLIST")" = "$LABEL" ] || die "The saved LaunchAgent has an unexpected label."
-NODE="$(plutil -extract ProgramArguments.0 raw -o - "$PLIST")" || die "Could not read Node from the saved LaunchAgent."
-SERVER="$(plutil -extract ProgramArguments.1 raw -o - "$PLIST")" || die "Could not read the bridge server from the saved LaunchAgent."
-[[ "$NODE" = /* && -x "$NODE" ]] || die "The saved LaunchAgent's Node executable is unavailable. Run codexbridge install."
-[[ "$SERVER" = /* && -f "$SERVER" && -r "$SERVER" ]] || die "The saved bridge server is unavailable. Run codexbridge install from the intended checkout."
-PORT="$("$NODE" "$DIR/scripts/bridge-endpoint.js" installed-port "$BRIDGE_HOME")" || die "Check the installed bridge configuration before restarting."
+read_startable_agent "$PLIST" "$LABEL" "$BRIDGE_HOME"
 
 DOMAIN="gui/$(id -u)"
+if agent_disabled "$DOMAIN" "$LABEL"; then
+  die "The bridge is stopped. Run codexbridge start to start it."
+fi
 unload_agent "$DOMAIN/$LABEL" || die "Could not unload the existing bridge LaunchAgent."
-if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+if port_in_use "$PORT"; then
   die "Port $PORT is still in use. Check the listener before starting the bridge."
 fi
 load_agent "$DOMAIN" "$PLIST" || die "Could not load the saved bridge LaunchAgent."

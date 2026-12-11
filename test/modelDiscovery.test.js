@@ -247,3 +247,26 @@ test('test_remove_unknownName_failsWithoutModifyingConfig', async (t) => {
   assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
   assert.equal(fs.existsSync(f.record), false);
 });
+
+test('test_catalogs_readyProvider_reportsModelsWithoutChangingConfiguration', async (t) => {
+  const f = fixture(t, ['claude', 'grok'], { grok: { fail: true } });
+  const bridge = path.join(f.directory, '.codex-claude-bridge');
+  fs.mkdirSync(bridge);
+  const config = path.join(bridge, 'config.json');
+  fs.writeFileSync(config, '{"models":[]}');
+
+  const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
+
+  assert.deepEqual(JSON.parse(result.stdout), { catalogs: [{ provider: 'claude', models: [{ model: 'claude-opus-5-5', name: 'Opus 5.5' }] }] });
+  assert.equal(result.stderr, '');
+  assert.equal(fs.readFileSync(config, 'utf8'), '{"models":[]}');
+  assert.deepEqual(fs.readdirSync(bridge), ['config.json']);
+});
+
+test('test_catalogs_noReadyProvider_reportsAnEmptyList', async (t) => {
+  const f = fixture(t, []);
+
+  const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
+
+  assert.deepEqual(JSON.parse(result.stdout), { catalogs: [] });
+});

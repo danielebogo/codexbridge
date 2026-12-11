@@ -2,12 +2,25 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { discoverProviders } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
 import { modelsFromConfig } from '../src/modelConfig.js';
 
 const home = os.homedir();
 const directory = path.join(home, '.codex-claude-bridge');
+
+/** Returns null before the first installation and hides file details from the app. */
+function readConfig() {
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(directory, 'config.json'), 'utf8'));
+    modelsFromConfig(config);
+    return config;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new Error('The bridge model configuration could not be read.');
+  }
+}
 
 try {
   if (process.argv[2] === 'check-migration') {
@@ -18,19 +31,27 @@ try {
       throw new Error('Could not verify the existing Codex route. Run codexbridge doctor before migrating.');
     }
     if (port !== Number(process.argv[3])) throw new Error('Codex points to a different bridge port. Run codexbridge doctor before migrating.');
+  } else if (process.argv[2] === 'catalogs') {
+    // Metadata only, and never written back: new models stay out of the picker until the user adds them.
+    const results = await discoverProviders(readConfig() ?? {}, { home });
+    console.log(JSON.stringify({
+      catalogs: results.filter((result) => result.models).map(({ provider, models }) => ({
+        provider,
+        models: models.map(({ model, displayName }) => ({ model, name: displayName })),
+      })),
+    }));
   } else {
     const service = await serviceStatus();
     let models = [];
-    try {
-      const config = JSON.parse(fs.readFileSync(path.join(directory, 'config.json'), 'utf8'));
+    const config = readConfig();
+    if (config) {
       models = modelsFromConfig(config).map((model) => ({
         id: model.slug,
         name: model.displayName,
         provider: model.provider ?? 'claude',
+        model: model.model ?? model.claudeModel,
         visible: !(model.hidden || model.discoveryHidden),
       }));
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw new Error('The bridge model configuration could not be read.');
     }
     console.log(JSON.stringify({ ...service, models }));
   }

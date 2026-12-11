@@ -9,6 +9,8 @@ TAG="# codex-claude-bridge"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 rm -f "$PLIST"
+# A later installation must not inherit an earlier codexbridge stop.
+launchctl enable "gui/$(id -u)/$LABEL" 2>/dev/null || true
 echo "==> service removed"
 
 if [ -f "$CODEX_CONFIG" ] && grep -q "$TAG" "$CODEX_CONFIG"; then

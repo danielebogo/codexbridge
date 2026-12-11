@@ -145,6 +145,16 @@ function findExecutable(provider, config, options) {
   return null;
 }
 
+/** Reads each ready provider's catalog. A provider that is not ready reports a warning instead of models. */
+export async function discoverProviders(config, options = {}) {
+  return Promise.all(['claude', 'grok'].map(async (provider) => {
+    const executable = findExecutable(provider, config, options);
+    if (!executable) return { provider, warning: `${LABELS[provider]} CLI not found; skipped.` };
+    try { return { provider, executable, models: await discoverProvider(provider, executable, options) }; }
+    catch (error) { return { provider, warning: error.message }; }
+  }));
+}
+
 /** Validates and prepares an installation without changing installed files. */
 export async function prepareInstallation(configFile, port, options = {}) {
   let config = {}, exists = false;
@@ -158,12 +168,7 @@ export async function prepareInstallation(configFile, port, options = {}) {
   const effectivePort = port ?? config.port ?? 18787;
   if (!Number.isSafeInteger(effectivePort) || effectivePort < 1 || effectivePort > 65535) throw new Error('Bridge config port must be an integer from 1 to 65535.');
   const previous = modelsFromConfig(config);
-  const results = await Promise.all(['claude', 'grok'].map(async (provider) => {
-    const executable = findExecutable(provider, config, options);
-    if (!executable) return { provider, warning: `${LABELS[provider]} CLI not found; skipped.` };
-    try { return { provider, executable, models: await discoverProvider(provider, executable, options) }; }
-    catch (error) { return { provider, warning: error.message }; }
-  }));
+  const results = await discoverProviders(config, options);
   const available = results.filter((result) => result.models);
   if (!available.length) throw new Error(`No provider is ready. Install and sign in to Claude Code or Grok, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   const providers = new Set(available.map((result) => result.provider));

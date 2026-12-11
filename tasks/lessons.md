@@ -25,3 +25,5 @@
 - CLI model removal is a picker visibility change. Preserve route IDs for existing chats and explicit user visibility settings; rediscovery restores only matching native models.
 
 - Persist Homebrew's stable opt path for the selected Node formula in the CLI launcher and LaunchAgent. A versioned Cellar path can disappear on upgrade and prevent the bridge from starting at login.
+
+- Record an intentional service stop only in launchd's own disabled flag, read through print-disabled. It already survives login, crashes and app replacement, so a second marker could only disagree with it. Anything that restarts the service unattended must check the flag; only an explicit start or install clears it.
