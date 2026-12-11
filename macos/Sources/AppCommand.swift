@@ -7,60 +7,58 @@ enum AppCommand {
         /// The exit status reported by the subprocess.
         let exitCode: Int32
 
-        /// The captured output bytes, unchanged for signed feeds.
-        let data: Data
-
-        /// Captured output as text for commands with a human-readable or JSON result.
-        var text: String {
-            String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
-
-    /// Controls subprocess environment and whether stderr is included in the result.
-    struct Options {
-        /// Display diagnostics for bridge actions, or retain only stdout for machine output.
-        enum Output {
-            case combined
-            case standardOutput
-        }
-
-        /// Environment overrides passed to the child process.
-        var environment: [String: String] = [:]
-
-        /// Which output streams to capture.
-        var output: Output = .combined
+        /// Standard output and diagnostics, trimmed for display or decoding.
+        let text: String
     }
 
     /// Collects command output off the main thread so the menu stays responsive.
+    ///
+    /// Cancelling the calling task terminates the subprocess, so unattended checks end with the app.
+    /// - Parameter timeout: Seconds before an unattended command is terminated. Service changes run without one.
     static func run(
         _ executable: URL,
         arguments: [String],
         from directory: URL,
-        options: Options = Options()
+        timeout: TimeInterval? = nil
     ) async throws -> Result {
-        return try await Task.detached(priority: .userInitiated) {
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            process.currentDirectoryURL = directory
-            var environment = ProcessInfo.processInfo.environment
-            let directories = [".grok/bin", ".local/bin", ".volta/bin"].map { home.appendingPathComponent($0).path }
-            environment["PATH"] = (directories + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).joined(separator: ":")
-            environment.removeValue(forKey: "NODE_OPTIONS")
-            environment.removeValue(forKey: "NODE_PATH")
-            environment.removeValue(forKey: "CODEX_CLAUDE_BRIDGE_HOME")
-            process.environment = environment.merging(options.environment) { _, value in value }
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = options.output == .combined ? pipe : FileHandle.nullDevice
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return Result(
-                exitCode: process.terminationStatus,
-                data: data
-            )
-        }.value
+        try Task.checkCancellation()
+        let process = Process()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                let home = FileManager.default.homeDirectoryForCurrentUser
+                process.executableURL = executable
+                process.arguments = arguments
+                process.currentDirectoryURL = directory
+                var environment = ProcessInfo.processInfo.environment
+                let directories = [".grok/bin", ".local/bin", ".volta/bin"].map { home.appendingPathComponent($0).path }
+                environment["PATH"] = (directories + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).joined(separator: ":")
+                environment.removeValue(forKey: "NODE_OPTIONS")
+                environment.removeValue(forKey: "NODE_PATH")
+                environment.removeValue(forKey: "CODEX_CLAUDE_BRIDGE_HOME")
+                process.environment = environment
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                try process.run()
+                let deadline = DispatchWorkItem { terminate(process) }
+                if let timeout {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+                }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                deadline.cancel()
+                return Result(
+                    exitCode: process.terminationStatus,
+                    text: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }.value
+        } onCancel: {
+            terminate(process)
+        }
+    }
+
+    /// Ends a running command. `Process` raises an exception if it was never launched.
+    private static func terminate(_ process: Process) {
+        if process.isRunning { process.terminate() }
     }
 }

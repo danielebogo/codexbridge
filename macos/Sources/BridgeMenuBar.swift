@@ -10,6 +10,18 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Retains the updater across openings of the popover.
     private let updates = BridgeUpdates()
 
+    /// Delivers notifications and opens the panel from them.
+    private let notifications = BridgeNotifications()
+
+    /// Keeps the panel's section and pending confirmation between openings.
+    private let panel = BridgePanel()
+
+    /// Checks the bridge and provider catalogs until the app quits.
+    private lazy var monitor = BridgeMonitor(
+        bridge: bridge,
+        notifier: notifications
+    )
+
     /// Retains the icon and its click target for the lifetime of the app.
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
@@ -28,7 +40,13 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Complete each toggle before the next click can arrive.
         popover.animates = false
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: BridgeMenuView(bridge: bridge, updates: updates))
+        popover.contentViewController = NSHostingController(rootView: BridgeMenuView(
+            bridge: bridge,
+            updates: updates,
+            monitor: monitor,
+            notifications: notifications,
+            panel: panel
+        ))
 
         guard let button = statusItem.button else { return }
         // The asset is a template image, so AppKit tints it for light, dark and highlighted menu bars.
@@ -39,11 +57,40 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.toolTip = "Codex Bridge"
         button.target = self
         button.action = #selector(togglePopover)
-        if updates.takeBridgeRestartRequest() {
-            Task {
-                await bridge.refresh()
-                await bridge.restart()
-            }
+        notifications.open = { [weak self] section in self?.openPanel(at: section) }
+        notifications.start()
+        monitor.start()
+        let restartNeeded = updates.takeBridgeRestartRequest()
+        Task {
+            if restartNeeded { await bridge.restartAfterUpdate() }
+            await updates.check(.launch)
+        }
+    }
+
+    /// Ends unattended checks with the app. The bridge service keeps running.
+    func applicationWillTerminate(_ notification: Notification) {
+        monitor.pause()
+    }
+
+    /// Shows a section for a clicked notification, even if the panel is already open.
+    private func openPanel(at section: BridgeSection) {
+        panel.section = section
+        NSApp.activate(ignoringOtherApps: true)
+        if popover.isShown {
+            Task { await bridge.refresh() }
+        } else {
+            showPopover()
+        }
+    }
+
+    /// Opens the panel and loads current service state.
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        panel.confirmingStop = false
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        Task {
+            await notifications.refreshPermission()
+            await bridge.refresh()
         }
     }
 
@@ -58,9 +105,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover.performClose(nil)
             return
         }
-        guard let button = statusItem.button else { return }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        Task { await bridge.refresh() }
+        showPopover()
     }
 
     /// Dismisses on outside clicks and lets the clicked control receive the event.

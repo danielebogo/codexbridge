@@ -1,0 +1,17 @@
+/// A model offered by a provider CLI, identified independently of its display name.
+struct DiscoveredModel: Codable, Equatable {
+    /// The provider's stable identity for a model.
+    struct ID: Codable, Hashable {
+        /// The CLI that offers the model, such as `claude` or `grok`.
+        let provider: String
+
+        /// The provider's own model identifier.
+        let model: String
+    }
+
+    /// The identity used to decide whether the model is new.
+    let id: ID
+
+    /// The name shown to the user.
+    let name: String
+}

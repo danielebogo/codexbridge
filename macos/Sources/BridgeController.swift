@@ -6,6 +6,9 @@ struct BridgeModel: Decodable, Identifiable {
     let id: String
     let name: String
     let provider: String
+
+    /// The provider's own identifier, which the slug can differ from.
+    let model: String
     let visible: Bool
 
     var providerName: String { provider == "grok" ? "Grok" : "Claude Code" }
@@ -17,11 +20,17 @@ struct BridgeSnapshot: Decodable {
     let pid: Int?
     let revision: String?
     let uptimeSeconds: Int?
+
+    /// False after an intentional stop, or nil when launchd could not be read.
+    let enabled: Bool?
+
+    /// Whether the installation had the credentials and port needed to check the bridge.
+    let verifiable: Bool?
     let models: [BridgeModel]
 }
 
 @MainActor
-final class BridgeController: ObservableObject {
+final class BridgeController: ObservableObject, BridgeMonitoring {
     enum Installation {
         case missing
         case previous
@@ -33,6 +42,12 @@ final class BridgeController: ObservableObject {
     @Published private(set) var operation: String?
     /// A short, actionable failure message for the menu.
     @Published private(set) var issue: String?
+
+    /// Counts service changes so a check that overlaps one can be discarded.
+    private var changes = 0
+
+    /// True while an install, start, stop, restart or model change is running.
+    private var changing = false
 
     private let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
     private let userHome = FileManager.default.homeDirectoryForCurrentUser
@@ -73,6 +88,57 @@ final class BridgeController: ObservableObject {
         await runBridgeCommand("restart", title: "Restarting bridge")
     }
 
+    /// Starts the bridge and ends an intentional stop.
+    func start() async {
+        await runBridgeCommand("start", title: "Starting bridge")
+    }
+
+    /// Stops the bridge until the user starts it again, including across login and app updates.
+    func stop() async {
+        await runBridgeCommand("stop", title: "Stopping bridge")
+    }
+
+    /// Reloads the bundled service after an app update unless the user had stopped it.
+    func restartAfterUpdate() async {
+        await refresh()
+        guard !stoppedByUser else { return }
+        await restart()
+    }
+
+    /// Whether launchd records an intentional stop.
+    var stoppedByUser: Bool { snapshot?.enabled == false }
+
+    var addedModels: Set<DiscoveredModel.ID> {
+        Set((snapshot?.models ?? []).filter(\.visible).map { .init(provider: $0.provider, model: $0.model) })
+    }
+
+    func checkHealth() async -> BridgeHealth {
+        guard !changing else { return .inconclusive }
+        let change = changes
+        let installed = readInstallation()
+        guard let current = try? await loadSnapshot(timeout: 15), change == changes, !Task.isCancelled else { return .inconclusive }
+        // A refresh started by the user publishes its own result.
+        if operation == nil {
+            installation = installed
+            snapshot = current
+        }
+        return BridgeHealth(
+            installation: installed,
+            snapshot: current
+        )
+    }
+
+    func readCatalogs() async -> [ModelCatalog]? {
+        guard !changing, readInstallation() == .bundled else { return nil }
+        do {
+            // Each provider probe already has a 30-second limit of its own.
+            let result = try await execute(runtime, arguments: [script("app-state.js"), "catalogs"], timeout: 120)
+            return try JSONDecoder().decode(ModelCatalog.Report.self, from: Data(result.text.utf8)).catalogs
+        } catch {
+            return []
+        }
+    }
+
     func addModels() async {
         await runBridgeCommand("add", title: "Discovering models")
     }
@@ -107,7 +173,13 @@ final class BridgeController: ObservableObject {
         guard operation == nil else { return }
         operation = title
         issue = nil
-        defer { operation = nil }
+        changing = true
+        changes += 1
+        defer {
+            operation = nil
+            changing = false
+            changes += 1
+        }
         do {
             let result = try await execute(executable, arguments: arguments)
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
@@ -122,30 +194,39 @@ final class BridgeController: ObservableObject {
     }
 
     private func readSnapshot() async {
-        let plist = userHome.appendingPathComponent("Library/LaunchAgents/com.codex-claude-bridge.plist")
-        if let data = try? Data(contentsOf: plist),
-           let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-           let args = job["ProgramArguments"] as? [String], args.count > 1 {
-            let server = URL(fileURLWithPath: args[1]).resolvingSymlinksInPath()
-            let bundled = bridgeDirectory.appendingPathComponent("src/server.js").resolvingSymlinksInPath()
-            installation = server.path == bundled.path ? .bundled : .previous
-        } else {
-            installation = .missing
-        }
+        installation = readInstallation()
         do {
-            let result = try await execute(runtime, arguments: [script("app-state.js")])
-            guard result.exitCode == 0 else {
-                snapshot = nil
-                let logged = appendLog("Checking bridge", details: result.text)
-                issue = issue ?? failureMessage("Could not read bridge status", logged: logged)
-                return
-            }
-            snapshot = try JSONDecoder().decode(BridgeSnapshot.self, from: Data(result.text.utf8))
+            snapshot = try await loadSnapshot()
         } catch {
             snapshot = nil
             let logged = appendLog("Checking bridge", details: error.localizedDescription)
             issue = issue ?? failureMessage("Could not read bridge status", logged: logged)
         }
+    }
+
+    /// Compares the saved LaunchAgent with the copy of the bridge in this app.
+    private func readInstallation() -> Installation {
+        let plist = userHome.appendingPathComponent("Library/LaunchAgents/com.codex-claude-bridge.plist")
+        guard
+            let data = try? Data(contentsOf: plist),
+            let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let args = job["ProgramArguments"] as? [String], args.count > 1
+        else {
+            return .missing
+        }
+        let server = URL(fileURLWithPath: args[1]).resolvingSymlinksInPath()
+        let bundled = bridgeDirectory.appendingPathComponent("src/server.js").resolvingSymlinksInPath()
+        return server.path == bundled.path ? .bundled : .previous
+    }
+
+    /// Runs the bundled status script, which makes the bounded and authenticated health check.
+    ///
+    /// - Parameter timeout: Seconds before an unattended check gives up.
+    /// - Throws: `BridgeStatusError` with the script's message when the status could not be read.
+    private func loadSnapshot(timeout: TimeInterval? = nil) async throws -> BridgeSnapshot {
+        let result = try await execute(runtime, arguments: [script("app-state.js")], timeout: timeout)
+        guard result.exitCode == 0 else { throw BridgeStatusError(message: result.text) }
+        return try JSONDecoder().decode(BridgeSnapshot.self, from: Data(result.text.utf8))
     }
 
     /// Directs the user to diagnostics when the file is available.
@@ -171,7 +252,7 @@ final class BridgeController: ObservableObject {
         }
     }
 
-    private func execute(_ executable: URL, arguments: [String]) async throws -> AppCommand.Result {
-        try await AppCommand.run(executable, arguments: arguments, from: bridgeDirectory)
+    private func execute(_ executable: URL, arguments: [String], timeout: TimeInterval? = nil) async throws -> AppCommand.Result {
+        try await AppCommand.run(executable, arguments: arguments, from: bridgeDirectory, timeout: timeout)
     }
 }

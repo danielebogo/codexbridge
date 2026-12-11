@@ -29,8 +29,26 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: '0.1.19'
         CURRENT_PROJECT_VERSION: '20'
+  CodexBridgeTests:
+    type: bundle.unit-test
+    platform: macOS
+    # Compiles the app sources without hosting the app, so tests never launch it or reach the real bridge.
+    sources:
+      - Tests
+      - path: Sources
+        excludes: ['CodexBridgeApp.swift', 'Assets.xcassets', 'AppIcon.icon']
+    dependencies:
+      - package: Sparkle
+        embed: false
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.danielebogo.codexbridge.tests
 schemes:
   CodexBridge:
     build:
       targets:
         CodexBridge: all
+        CodexBridgeTests: [test]
+    test:
+      targets: [CodexBridgeTests]

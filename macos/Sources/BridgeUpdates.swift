@@ -1,29 +1,41 @@
 import Foundation
 import Sparkle
 
-/// Authenticates against the private release repository and hands signed updates to Sparkle.
+/// Finds newer public releases and hands signed updates to Sparkle.
 @MainActor
 final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
-    /// The canonical repository whose GitHub Releases supply Codex Bridge updates.
-    private static let repository = "danielebogo/codexbridge"
+    /// Whether the user asked for a check or the app is checking on its own.
+    enum Trigger {
+        /// The app just opened. Only a newer release is worth showing.
+        case launch
+
+        /// The user chose Check for Updates.
+        case manual
+    }
 
     /// Persists the selected build across the app relaunch performed by Sparkle.
     private static let restartKey = "restartBridgeAfterUpdatingToBuild"
 
-    /// Indicates that the app is fetching release metadata or running Sparkle.
-    @Published private(set) var checking = false
+    /// Where Sparkle keeps the version the user chose to skip.
+    private static let skippedKey = "SUSkippedVersion"
 
-    /// Describes the result of a manual check in the menu.
+    /// Indicates that the app is checking for a release or running Sparkle.
+    @Published private(set) var busy = false
+
+    /// Describes the result of a manual check or installation in the menu.
     @Published private(set) var status: String?
 
-    /// Holds the authenticated feed's GitHub API URL for the active check.
+    /// A newer release for the panel to present.
+    @Published private(set) var offer: UpdateOffer?
+
+    /// The signed feed of the release being checked or offered.
     private var feed: URL?
 
-    /// Serves the authenticated GitHub feed to Sparkle without reshaping its signed bytes.
-    private var feedServer: UpdateFeedServer?
+    /// The version Sparkle found while probing the feed.
+    private var probedVersion: String?
 
-    /// Retained only through a manual check and applied to authorized archive requests.
-    private var archiveAuthorization: String?
+    /// Resumes the check once Sparkle has finished probing the feed.
+    private var probe: CheckedContinuation<Void, Never>?
 
     /// Retains the updater for the app session so its install driver can finish.
     private lazy var controller = SPUStandardUpdaterController(
@@ -35,70 +47,67 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Records whether Sparkle has passed its one-time initialization.
     private var started = false
 
-    /// Checks the latest stable release and opens Sparkle only for newer signed updates.
-    func check(installedVersion: String) async {
-        guard !checking else { return }
-        checking = true
+    /// Looks for a newer stable release without showing a dialog or installing anything.
+    func check(_ trigger: Trigger) async {
+        guard !busy else { return }
+        busy = true
         status = nil
+        defer { busy = false }
         do {
-            let metadata = try await github(["api", "--hostname", "github.com", "repos/\(Self.repository)/releases/latest"])
-            let release = try JSONDecoder().decode(UpdateRelease.self, from: metadata.data)
+            // Asking again overrides an earlier skip, which would otherwise hide the update from Sparkle.
+            if trigger == .manual { UserDefaults.standard.removeObject(forKey: Self.skippedKey) }
+            let release = try await latestRelease()
             let version = try release.version()
-            if version.compare(installedVersion, options: .numeric) != .orderedDescending {
-                finish("Codex Bridge is up to date.")
-                return
+            if let installed = versionOnDisk, installed != runningVersion {
+                offer = nil
+                status = "Version \(installed) is already installed. Quit and reopen Codex Bridge to use it."
+            } else if try !release.isNewer(than: runningVersion) {
+                offer = nil
+                if trigger == .manual { status = "Codex Bridge is up to date." }
+            } else if await canInstall(release, version: version) {
+                offer = .installable(version: version)
+            } else if UserDefaults.standard.object(forKey: Self.skippedKey) != nil {
+                offer = nil
+            } else {
+                offer = .releaseOnly(version: version, page: release.page)
             }
-            guard let feedID = release.appcastID else {
-                finish("Version \(version) is on GitHub. Its in-app package is unavailable.")
-                return
-            }
-            // Sparkle overrides the appcast's Accept header with an RSS media type.
-            // The private GitHub asset endpoint only returns binary content with this explicit Accept.
-            let appcast = try await github([
-                "api", "--hostname", "github.com", "-H", "Accept: application/octet-stream",
-                "repos/\(Self.repository)/releases/assets/\(feedID)",
-            ])
-            let token = try await github(["auth", "token", "--hostname", "github.com"]).text
-            guard token.range(of: #"^[A-Za-z0-9_]+$"#, options: .regularExpression) != nil else {
-                throw UpdateFailure.githubAccess
-            }
-            let server = try UpdateFeedServer(data: appcast.data)
-            feedServer = server
-            feed = try await server.start()
-            archiveAuthorization = "Bearer \(token)"
-            if !started {
-                try controller.updater.start()
-                started = true
-            }
-            status = "Version \(version) is available. Finish active Codex turns before installing."
-            controller.updater.checkForUpdates()
-        } catch let error as UpdateFailure {
-            finish(error.localizedDescription)
         } catch {
-            finish("Could not check for updates.")
+            if trigger == .manual { status = (error as? UpdateFailure ?? .releaseUnavailable).localizedDescription }
         }
     }
 
-    /// Returns the local endpoint serving the exact signed GitHub feed.
+    /// Opens Sparkle to verify, confirm and install the offered update.
+    func install() {
+        guard !busy, case .installable = offer, controller.updater.canCheckForUpdates else { return }
+        busy = true
+        status = nil
+        controller.updater.checkForUpdates()
+    }
+
+    /// Returns the signed feed published with the offered release.
     func feedURLString(for updater: SPUUpdater) -> String? {
         feed?.absoluteString
     }
 
-    /// Keeps authenticated requests within the expected GitHub API asset endpoint.
+    /// Records that Sparkle considers the feed's update valid for this Mac.
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        probedVersion = item.displayVersionString
+    }
+
+    /// GitHub's asset API returns the archive, rather than its metadata, only for this media type.
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
-        guard let url = request.url,
-              url.scheme == "https", url.host == "api.github.com", url.port == nil,
-              url.path.hasPrefix("/repos/\(Self.repository)/releases/assets/")
-        else {
-            return
-        }
-        request.setValue(archiveAuthorization, forHTTPHeaderField: "Authorization")
+        guard request.url?.host == "api.github.com" else { return }
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
     }
 
-    /// Uses the notes embedded in the signed feed without fetching another authenticated URL.
+    /// Uses the notes embedded in the signed feed without fetching another URL.
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool {
         false
+    }
+
+    /// Removes the offer when the user skips it in Sparkle.
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip { offer = nil }
     }
 
     /// Remembers which version was accepted so the new app can reload its bundled service.
@@ -106,9 +115,16 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         UserDefaults.standard.set(item.versionString, forKey: Self.restartKey)
     }
 
-    /// Releases the short-lived authorization header at the end of the update session.
+    /// Ends a probe or an installation. Dismissing Sparkle keeps the offer in the panel.
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-        finish(error == nil ? nil : "The update check did not finish. Try again from the menu.")
+        if updateCheck == .updateInformation {
+            probe?.resume()
+            probe = nil
+            return
+        }
+        busy = false
+        if let error = error as NSError?, error.domain == SUSparkleErrorDomain, error.code == SUError.installationCanceledError.rawValue { return }
+        if error != nil { status = "The update did not finish. Try again from the menu." }
     }
 
     /// Consumes the restart marker only once the installed app matches the selected update.
@@ -123,33 +139,50 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         return true
     }
 
-    /// Uses the existing GitHub CLI session without saving or logging its credentials.
-    private func github(_ arguments: [String]) async throws -> AppCommand.Result {
-        let result = try await AppCommand.run(
-            URL(fileURLWithPath: "/usr/bin/env"),
-            arguments: ["gh"] + arguments,
-            from: Bundle.main.bundleURL,
-            options: .init(
-                environment: [
-                    "GH_PROMPT_DISABLED": "1",
-                    "GH_NO_UPDATE_NOTIFIER": "1",
-                    "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1",
-                ],
-                output: .standardOutput
-            )
-        )
-        if result.exitCode == 127 { throw UpdateFailure.missingGitHubCLI }
-        if result.exitCode != 0 { throw UpdateFailure.githubAccess }
-        return result
+    /// The version of the running process.
+    private var runningVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    /// Ends the active check and removes any retained GitHub authorization.
-    private func finish(_ message: String?) {
-        feedServer?.stop()
-        feedServer = nil
-        archiveAuthorization = nil
-        feed = nil
-        status = message
-        checking = false
+    /// The version in the app bundle now, which Homebrew or a manual install may have replaced.
+    private var versionOnDisk: String? {
+        let info = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+        return NSDictionary(contentsOf: info)?["CFBundleShortVersionString"] as? String
+    }
+
+    /// Reads the latest public release without GitHub credentials.
+    private func latestRelease() async throws -> UpdateRelease {
+        var request = URLRequest(url: UpdateRelease.latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateFailure.releaseUnavailable }
+        return try JSONDecoder().decode(UpdateRelease.self, from: data)
+    }
+
+    /// Lets Sparkle check the feed's signature and system requirements without showing any interface.
+    private func canInstall(
+        _ release: UpdateRelease,
+        version: String
+    ) async -> Bool {
+        // Sparkle cannot replace an app running from a disk image or a translocated copy.
+        let volume = try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey])
+        guard let releaseFeed = release.feed, volume?.volumeIsReadOnly != true else { return false }
+        feed = releaseFeed
+        do {
+            if !started {
+                try controller.updater.start()
+                started = true
+            }
+        } catch {
+            NSLog("Could not start the Codex Bridge updater: %@", error.localizedDescription)
+            return false
+        }
+        guard !controller.updater.sessionInProgress else { return false }
+        probedVersion = nil
+        await withCheckedContinuation { continuation in
+            probe = continuation
+            controller.updater.checkForUpdateInformation()
+        }
+        return probedVersion == version
     }
 }

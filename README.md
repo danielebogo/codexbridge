@@ -40,6 +40,17 @@ Download the Apple Silicon DMG from [GitHub Releases](https://github.com/daniele
 
 Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Use the minus button on a model to hide it from the picker. Existing chats can keep using its route. The bridge runs at login independently of the menu bar app.
 
+**Stop Bridge** stops the service and keeps it stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Your Codex route and settings stay in place, so models in Codex, including GPT, are unavailable while the bridge is stopped. Stopping or restarting can interrupt active turns.
+
+### Notifications
+
+Choose **Turn On Notifications** in the panel to let Codex Bridge notify you while the menu bar app is open:
+
+- **New models.** The app reads the Claude Code and Grok catalogs a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens **Models**, where you decide whether to choose **Add Models**. These checks read metadata only and change no settings.
+- **Bridge not responding.** The app checks the bridge every minute and notifies you once after two failed checks in a row. A bridge you stopped yourself is not reported.
+
+The panel shows the same information when notifications are off. Quitting the menu bar app ends these checks and leaves the bridge running.
+
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
 
 ### Homebrew
@@ -80,7 +91,9 @@ macOS remembers the exception for the app. See [Apple's guide to opening apps sa
 
 ### In-app updates
 
-Choose **Check for Updates…** from the menu bar panel. The current app uses a signed-in GitHub CLI (`gh auth login`) to download in-app updates. The app checks the latest stable release and presents the verified update in Sparkle. Finish active Codex turns before installing. The app restarts its bundled bridge after the update relaunch.
+The app looks for a newer stable release each time it opens, and when you choose **Check for Updates…**. A GitHub account is not required. When a verified package is available, the panel shows its version and an **Update** button, which opens Sparkle to confirm and install it. A release without a package the app can install shows **View Release** instead. Finish active Codex turns before updating. The app restarts its bundled bridge after the update unless you had stopped it.
+
+The Homebrew cask is marked as self-updating, so an in-app update does not conflict with Homebrew. Current Homebrew versions compare the version of the installed app and leave a newer one in place.
 
 For a release that supports in-app updates, upload the ZIP produced by `bash macos/package.sh` to the GitHub release draft first. Read the ZIP's asset ID from the GitHub release API, then run `CODEXBRIDGE_SPARKLE_TOOLS_DIR=/path/to/sparkle/bin bash macos/sign-appcast.sh /path/to/Codex.Bridge-VERSION-arm64.zip ASSET_ID`. The script signs the ZIP and appcast with the `com.danielebogo.codexbridge` key in the macOS Keychain and saves `appcast.xml` next to the ZIP. Attach the appcast and DMG and publish the release.
 
@@ -119,6 +132,8 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge add` | Discover new supported provider CLIs and refresh their model catalogs. Keeps the service and active turns running. |
 | `codexbridge list` | Show configured bridge model IDs, providers, and picker visibility. |
 | `codexbridge remove <name>` | Hide one model ID or all models for `claude` or `grok` from the picker. Existing chats can still use those routes. |
+| `codexbridge stop` | Stop the macOS bridge and keep it stopped, including after login, until `codexbridge start` or `codexbridge install`. Interrupts in-flight turns. |
+| `codexbridge start` | Start a stopped bridge and wait for it to respond. Leaves a running bridge alone. |
 | `codexbridge restart` | Reload the installed macOS LaunchAgent and wait for the bridge to respond. Interrupts in-flight turns. |
 | `codexbridge status` | Show whether the bridge responds, with port, PID, uptime, and running revision when available. Read-only. |
 | `codexbridge doctor` | Check the launcher, running bridge, Codex route and configured provider executables. Read-only. |
@@ -430,6 +445,8 @@ Every model request and WebSocket upgrade requires the private local capability.
 ## Development
 
 ```bash
+flowdeck project generate --path macos   # once, before the macOS app tests
+flowdeck test -w macos/CodexBridge.xcodeproj -s CodexBridge -D 'My Mac'
 npm test     # fake claude + fake OpenAI upstream; no network, no accounts
 npm start    # run in the foreground
 ```

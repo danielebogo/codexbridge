@@ -1,0 +1,131 @@
+import AppKit
+
+/// Watches the bridge and provider catalogs while the menu bar app is running.
+///
+/// A single loop runs every check, so checks never overlap. It pauses during sleep.
+@MainActor
+final class BridgeMonitor: ObservableObject {
+    /// Seconds between health checks, also the settling time after launch and wake.
+    private static let healthInterval: TimeInterval = 60
+
+    /// Seconds between provider discoveries, which launch the provider CLIs.
+    private static let discoveryInterval: TimeInterval = 6 * 60 * 60
+
+    /// Where the model baseline survives relaunches.
+    private static let historyKey = "modelHistory"
+
+    /// New models waiting for the user to add or dismiss them.
+    @Published private(set) var newModels: [DiscoveredModel]
+
+    /// Runs the read-only checks.
+    private let bridge: BridgeMonitoring
+
+    /// Delivers findings when the user allows notifications.
+    private let notifier: BridgeNotifying
+
+    /// Stores the model baseline.
+    private let defaults: UserDefaults
+
+    /// The provider models the user already knows about.
+    private var history: ModelHistory {
+        didSet { saveHistory(replacing: oldValue) }
+    }
+
+    /// Tracks consecutive failures and the outage already reported.
+    private var outage = BridgeOutage()
+
+    /// When discovery last ran, whether or not a provider answered.
+    private var lastDiscovery: Date?
+
+    /// The running loop, or nil while asleep or stopped.
+    private var loop: Task<Void, Never>?
+
+    /// Restores the model baseline without starting any check.
+    init(
+        bridge: BridgeMonitoring,
+        notifier: BridgeNotifying,
+        defaults: UserDefaults = .standard
+    ) {
+        self.bridge = bridge
+        self.notifier = notifier
+        self.defaults = defaults
+        let saved = defaults.data(forKey: Self.historyKey).flatMap { try? JSONDecoder().decode(ModelHistory.self, from: $0) }
+        history = saved ?? ModelHistory()
+        newModels = history.unseen
+    }
+
+    /// Begins checking and follows sleep and wake until the app exits.
+    func start() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(pause), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(resume), name: NSWorkspace.didWakeNotification, object: nil)
+        resume()
+    }
+
+    /// Cancels the loop and any check in progress. Its result is discarded.
+    @objc func pause() {
+        loop?.cancel()
+        loop = nil
+        outage.pause()
+    }
+
+    /// Restarts the loop, leaving the machine time to settle before the first check.
+    @objc private func resume() {
+        pause()
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.healthInterval), clock: .suspending)
+                if Task.isCancelled { return }
+                await self?.check()
+            }
+        }
+    }
+
+    /// Runs the due checks once, in order.
+    func check(at date: Date = Date()) async {
+        await checkHealth()
+        if Task.isCancelled { return }
+        if let lastDiscovery, date.timeIntervalSince(lastDiscovery) < Self.discoveryInterval { return }
+        await discoverModels(at: date)
+    }
+
+    /// Hides models the user does not want to add.
+    func dismissNewModels() {
+        history.dismissUnseen()
+    }
+
+    /// Reports an outage once and withdraws the report when it ends.
+    private func checkHealth() async {
+        let health = await bridge.checkHealth()
+        if Task.isCancelled { return }
+        switch outage.record(health) {
+        case .began: notifier.notifyOutage()
+        case .ended: notifier.clearOutage()
+        case nil: break
+        }
+        history.removeUnseen(bridge.addedModels)
+    }
+
+    /// Compares provider catalogs with the baseline and announces additions together.
+    private func discoverModels(at date: Date) async {
+        let catalogs = await bridge.readCatalogs()
+        guard let catalogs, !Task.isCancelled else { return }
+        lastDiscovery = date
+        let fresh = history.record(
+            catalogs,
+            added: bridge.addedModels
+        )
+        if !fresh.isEmpty { notifier.notifyNewModels(fresh) }
+    }
+
+    /// Persists a changed baseline and refreshes the panel.
+    private func saveHistory(replacing previous: ModelHistory) {
+        guard history != previous else { return }
+        newModels = history.unseen
+        do {
+            defaults.set(try JSONEncoder().encode(history), forKey: Self.historyKey)
+        } catch {
+            NSLog("Could not save the Codex Bridge model history: %@", error.localizedDescription)
+        }
+    }
+}

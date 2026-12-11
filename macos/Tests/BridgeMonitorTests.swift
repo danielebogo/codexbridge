@@ -1,0 +1,185 @@
+import Foundation
+import Testing
+
+// Failure modes:
+// - A single failed check, or failures separated by a check that proves nothing
+// - The same outage reported again after a failed restart
+// - An intentional stop mistaken for an outage
+// - A provider that disappears and comes back, or a baseline lost on relaunch
+// - Sleep or app exit while a check is in progress
+@MainActor
+struct BridgeMonitorTests {
+    private let bridge = MockBridgeMonitoring()
+    private let notifier = MockBridgeNotifying()
+    private let defaults = MockUserDefaults()
+
+    private func makeMonitor() -> BridgeMonitor {
+        BridgeMonitor(
+            bridge: bridge,
+            notifier: notifier,
+            defaults: defaults
+        )
+    }
+
+    private func check(
+        _ monitor: BridgeMonitor,
+        _ results: [BridgeHealth]
+    ) async {
+        for result in results {
+            bridge.stubbedHealth = result
+            await monitor.check()
+        }
+    }
+
+    private func catalog(
+        _ provider: String,
+        _ models: String...
+    ) -> ModelCatalog {
+        ModelCatalog(
+            provider: provider,
+            models: models.map { .init(model: $0, name: $0.uppercased()) }
+        )
+    }
+
+    private func discover(
+        _ monitor: BridgeMonitor,
+        _ catalogs: [ModelCatalog]?
+    ) async {
+        bridge.stubbedCatalogs = catalogs
+        // Each call is far enough apart for discovery to be due.
+        await monitor.check(at: Date(timeIntervalSince1970: Double(bridge.catalogCallCount) * 1_000_000))
+    }
+
+    @Test func test_health_twoConsecutiveFailures_notifiesOnceUntilRecovery() async {
+        let monitor = makeMonitor()
+
+        await check(monitor, [.unresponsive])
+        #expect(notifier.outages == 0)
+        await check(monitor, [.unresponsive, .unresponsive, .inconclusive, .unresponsive, .unresponsive])
+        #expect(notifier.outages == 1)
+        await check(monitor, [.responding, .unresponsive, .unresponsive])
+
+        #expect(notifier.outages == 2)
+        #expect(notifier.recoveries == 1)
+    }
+
+    @Test func test_health_failuresThatAreNotConsecutive_doNotNotify() async {
+        await check(makeMonitor(), [.unresponsive, .inconclusive, .unresponsive, .responding, .unresponsive, .notExpected, .unresponsive])
+
+        #expect(notifier.outages == 0)
+    }
+
+    @Test func test_health_intentionalStop_endsTheOutageWithoutNotifying() async {
+        await check(makeMonitor(), [.notExpected, .notExpected, .notExpected])
+        #expect(notifier.outages == 0)
+
+        await check(makeMonitor(), [.unresponsive, .unresponsive, .notExpected])
+
+        #expect(notifier.outages == 1)
+        #expect(notifier.recoveries == 1)
+    }
+
+    @Test func test_health_failuresAcrossSleep_doNotNotify() async {
+        let monitor = makeMonitor()
+
+        await check(monitor, [.unresponsive])
+        monitor.pause()
+        await check(monitor, [.unresponsive])
+
+        #expect(notifier.outages == 0)
+    }
+
+    @Test func test_check_cancelledInProgress_discardsItsResult() async {
+        let monitor = makeMonitor()
+        await check(monitor, [.unresponsive])
+        let discoveries = bridge.catalogCallCount
+
+        let task = Task {
+            bridge.duringHealthCheck = { withUnsafeCurrentTask { $0?.cancel() } }
+            await monitor.check(at: .distantFuture)
+        }
+        await task.value
+
+        #expect(notifier.outages == 0)
+        #expect(bridge.catalogCallCount == discoveries)
+    }
+
+    @Test func test_discovery_firstCatalogPerProvider_isASilentBaseline() async {
+        let monitor = makeMonitor()
+
+        await discover(monitor, [catalog("claude", "opus")])
+        await discover(monitor, [catalog("claude", "opus"), catalog("grok", "grok-4")])
+
+        #expect(notifier.announcedModels.isEmpty)
+        #expect(monitor.newModels.isEmpty)
+    }
+
+    @Test func test_discovery_newModels_areAnnouncedTogetherOnce() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus"), catalog("grok", "grok-4")])
+
+        await discover(monitor, [catalog("claude", "opus", "fable", "fable"), catalog("grok", "grok-4", "grok-5")])
+        await discover(monitor, [catalog("claude", "opus", "fable"), catalog("grok", "grok-4", "grok-5")])
+
+        #expect(notifier.announcedModels == [["fable", "grok-5"]])
+        #expect(monitor.newModels.map(\.id.model) == ["fable", "grok-5"])
+    }
+
+    @Test func test_discovery_unavailableProvider_keepsItsBaseline() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus", "sonnet")])
+
+        for catalogs in [nil, [], [catalog("claude")], [catalog("claude", "opus")]] { await discover(monitor, catalogs) }
+        await discover(monitor, [catalog("claude", "opus", "sonnet")])
+
+        #expect(notifier.announcedModels.isEmpty)
+    }
+
+    @Test func test_discovery_baseline_survivesRelaunch() async {
+        await discover(makeMonitor(), [catalog("claude", "opus")])
+        await discover(makeMonitor(), [catalog("claude", "opus", "fable")])
+
+        let relaunched = makeMonitor()
+        await discover(relaunched, [catalog("claude", "opus", "fable")])
+
+        #expect(notifier.announcedModels == [["fable"]])
+        #expect(relaunched.newModels.map(\.name) == ["FABLE"])
+    }
+
+    @Test func test_discovery_modelAlreadyAdded_isNotNews() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus")])
+        bridge.addedModels = [.init(provider: "claude", model: "fable")]
+
+        await discover(monitor, [catalog("claude", "opus", "fable", "sonnet")])
+        #expect(notifier.announcedModels == [["sonnet"]])
+        bridge.addedModels.insert(.init(provider: "claude", model: "sonnet"))
+        await monitor.check(at: .distantPast)
+
+        #expect(monitor.newModels.isEmpty)
+    }
+
+    @Test func test_discovery_dismissedOrWithdrawnModel_leavesThePanel() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus")])
+        await discover(monitor, [catalog("claude", "opus", "fable")])
+
+        await discover(monitor, [catalog("claude", "opus", "sonnet")])
+        #expect(monitor.newModels.map(\.id.model) == ["sonnet"])
+        monitor.dismissNewModels()
+        await discover(monitor, [catalog("claude", "opus", "sonnet")])
+
+        #expect(monitor.newModels.isEmpty)
+    }
+
+    @Test func test_discovery_repeatedChecks_waitForTheInterval() async {
+        let monitor = makeMonitor()
+        let start = Date(timeIntervalSince1970: 0)
+
+        for hours in [0, 1, 5] { await monitor.check(at: start.addingTimeInterval(Double(hours) * 3600)) }
+        #expect(bridge.catalogCallCount == 1)
+        await monitor.check(at: start.addingTimeInterval(6 * 3600))
+
+        #expect(bridge.catalogCallCount == 2)
+    }
+}
