@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
-import { prepareInstallation, writeModelConfig } from './discover-models.js';
+import { withConfigLock } from './config-lock.js';
+import { publishInstallation, writeModelConfig } from './discover-models.js';
 import { modelsFromConfig } from '../src/modelConfig.js';
 import { nodeRuntime } from './node-runtime.js';
 
@@ -17,6 +18,8 @@ const HELP = `Usage:
   codexbridge add         Discover newly installed providers and refresh models
   codexbridge list        List bridge model IDs and picker visibility
   codexbridge remove <name>  Hide a model ID or provider (claude or grok) from the picker
+  codexbridge hide <id>   Hide one model ID from the picker
+  codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge start       Start a stopped bridge and verify it is healthy
   codexbridge stop        Stop the bridge until codexbridge start or install
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
@@ -57,6 +60,9 @@ function runScript(command) {
   });
 }
 
+const MODEL_COMMANDS = ['remove', 'hide', 'show'];
+
+/** Lists or changes picker visibility. Commands that change it run under the configuration lock. */
 function manageCatalog(command, configFile, name) {
   let config;
   try { config = JSON.parse(fs.readFileSync(configFile, 'utf8')); }
@@ -76,24 +82,36 @@ function manageCatalog(command, configFile, name) {
     return;
   }
 
-  const matches = ['claude', 'grok'].includes(name)
-    ? models.filter((model) => provider(model) === name)
-    : models.filter((model) => model.slug === name);
-  if (!matches.length) throw new Error(`No configured model or provider named ${JSON.stringify(name)}. Run codexbridge list for model IDs.`);
+  // A model ID can also be a provider's name, so only remove treats the name as a provider.
+  const byProvider = command === 'remove' && ['claude', 'grok'].includes(name);
+  const matches = models.filter((model) => (byProvider ? provider(model) : model.slug) === name);
+  if (!matches.length) throw new Error(`No configured model ${command === 'remove' ? 'or provider ' : ''}named ${JSON.stringify(name)}. Run codexbridge list for model IDs.`);
+
+  if (command === 'show') {
+    const [model] = matches;
+    if (!hidden(model)) { console.log('The model is already shown in the picker.'); return; }
+    // Naming one model is an explicit choice, so it also ends an explicit hidden flag.
+    delete model.hidden;
+    delete model.discoveryHidden;
+    writeModelConfig(configFile, { ...config, models });
+    console.log(`Showed ${model.displayName} in the picker. Changes apply when Codex refreshes its model list.`);
+    return;
+  }
+
   const visible = matches.filter((model) => !hidden(model));
   if (!visible.length) { console.log('Matching models are already hidden from the picker.'); return; }
 
   for (const model of visible) model.discoveryHidden = true;
   writeModelConfig(configFile, { ...config, models });
   console.log(`Hid ${visible.length} model${visible.length === 1 ? '' : 's'} from the picker. Existing chats can still use them.`);
-  console.log('Changes apply when Codex refreshes its model list. Run codexbridge add to restore models the provider lists.');
+  console.log('Changes apply when Codex refreshes its model list. Run codexbridge show to restore one model, or codexbridge add to restore all models the provider lists.');
 }
 
 async function main() {
   const [command = '--help', ...args] = process.argv.slice(2);
   // setup is also used by install.sh before any service or Codex-route mutation.
   if (command === 'setup' && args.length <= 1) { installCommand(args[0]); return; }
-  if (command === 'remove' ? args.length !== 1 || !args[0].trim() : args.length) throw new Error(HELP);
+  if (MODEL_COMMANDS.includes(command) ? args.length !== 1 || !args[0].trim() : args.length) throw new Error(HELP);
   if (['--help', '-h', 'help'].includes(command)) { console.log(HELP); return; }
   if (command === 'doctor' || command === 'status') {
     const { diagnose, serviceStatus } = await import('./doctor.js');
@@ -103,13 +121,13 @@ async function main() {
     return;
   }
   if (['install', 'start', 'stop', 'restart', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
-  if (!['add', 'list', 'remove'].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
+  if (!['add', 'list', ...MODEL_COMMANDS].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');
   if (!fs.existsSync(configFile)) throw new Error('Bridge configuration not found. Run codexbridge install first.');
-  if (command !== 'add') { manageCatalog(command, configFile, args[0]); return; }
-  const result = await prepareInstallation(configFile);
-  writeModelConfig(configFile, result.config);
+  if (command === 'list') { manageCatalog(command, configFile); return; }
+  if (command !== 'add') { await withConfigLock(configFile, () => manageCatalog(command, configFile, args[0])); return; }
+  const result = await publishInstallation(configFile);
   for (const warning of result.warnings) console.error(warning);
   for (const { provider, count } of result.providers) console.log(`${provider}: discovered ${count} models.`);
   console.log('Model catalog updated. Changes apply when Codex refreshes its model list.');

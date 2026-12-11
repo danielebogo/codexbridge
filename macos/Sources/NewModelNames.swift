@@ -12,5 +12,7 @@ struct NewModelNames: View {
         }
         // A partly visible line shows that the list scrolls.
         .frame(maxHeight: 72)
+        // A scroll view otherwise gives up all its height to its neighbors.
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

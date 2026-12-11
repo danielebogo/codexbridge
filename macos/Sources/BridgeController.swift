@@ -46,6 +46,15 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// A short, actionable failure message for the menu.
     @Published private(set) var issue: String?
 
+    /// Picker choices the user made that the status has not confirmed yet.
+    @Published private var requestedVisibility: [BridgeModel.ID: Bool] = [:]
+
+    /// Requested picker choices whose command has not started.
+    private var pendingVisibility: [BridgeModel.ID: Bool] = [:]
+
+    /// Applies picker choices one at a time until none is left.
+    private(set) var visibilityTask: Task<Void, Never>?
+
     /// Receives health proven by a successful action or read for the panel, which the monitor has not checked itself.
     ///
     /// The monitor sets it and owns the closure's lifetime. It is never called for the monitor's own checks.
@@ -87,6 +96,15 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         self.runCommand = runCommand
     }
 
+    /// The operation that only reads the status.
+    private static let refreshTitle = "Checking bridge"
+
+    /// The change in progress, or nil while idle or only reading the status.
+    var change: String? { operation == Self.refreshTitle ? nil : operation }
+
+    /// Configured models grouped by provider, in the order the bridge lists them.
+    var providers: [BridgeProvider] { BridgeProvider.grouping(snapshot?.models ?? []) }
+
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.10"
     }
@@ -98,9 +116,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     func refresh() async {
         guard operation == nil else { return }
-        operation = "Checking bridge"
-        operations += 1
-        issue = nil
+        begin(Self.refreshTitle)
         defer { operation = nil }
         await readSnapshot()
     }
@@ -182,9 +198,48 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         await runBridgeCommand("add", title: "Discovering models")
     }
 
-    func remove(_ model: BridgeModel) async {
-        guard model.visible else { return }
-        await runBridgeCommand("remove", title: "Removing \(model.name)", arguments: [model.id])
+    /// Whether models can be shown or hidden now. A choice made while another is applied waits for it.
+    var canChangeVisibility: Bool { installation == .bundled && (operation == nil || isChangingVisibility) }
+
+    /// Whether picker choices are still being applied.
+    private var isChangingVisibility: Bool { !requestedVisibility.isEmpty }
+
+    /// Whether the picker shows a model, counting a choice that is still being applied.
+    func isVisible(_ model: BridgeModel) -> Bool {
+        requestedVisibility[model.id] ?? model.visible
+    }
+
+    /// Shows or hides a model in the picker.
+    ///
+    /// Takes effect on screen at once. A choice that fails reverts when the status is read again.
+    func setVisibility(
+        _ visible: Bool,
+        of model: BridgeModel
+    ) {
+        guard canChangeVisibility, isVisible(model) != visible else { return }
+        let applying = isChangingVisibility
+        requestedVisibility[model.id] = visible
+        pendingVisibility[model.id] = visible
+        if applying { return }
+        begin("Updating models")
+        visibilityTask = Task { await applyVisibility() }
+    }
+
+    /// Runs the requested changes, including those made meanwhile, then refreshes the status.
+    private func applyVisibility() async {
+        await discovery.cancel()
+        repeat {
+            while let (id, visible) = pendingVisibility.popFirst() {
+                await runLogged(
+                    visible ? "Showing \(id)" : "Hiding \(id)",
+                    executable: runtime,
+                    arguments: [script("codexbridge.js"), visible ? "show" : "hide", id]
+                )
+            }
+            await readSnapshot()
+        } while !pendingVisibility.isEmpty
+        requestedVisibility = [:]
+        operation = nil
     }
 
     func openLog() {
@@ -229,25 +284,45 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         proving health: BridgeHealth?
     ) async {
         guard operation == nil else { return }
-        operation = title
-        operations += 1
-        issue = nil
+        begin(title)
         defer { operation = nil }
         if health != nil { serviceChangeObserver?() }
         await discovery.cancel()
+        let succeeded = await runLogged(
+            title,
+            executable: executable,
+            arguments: arguments
+        )
+        if succeeded, let health { healthObserver?(health) }
+        await readSnapshot()
+    }
+
+    /// Marks the start of an operation, which its caller ends.
+    private func begin(_ title: String) {
+        operation = title
+        operations += 1
+        issue = nil
+    }
+
+    /// Runs a command, logs its output and reports a failure in the panel.
+    ///
+    /// - Returns: Whether the command succeeded.
+    @discardableResult
+    private func runLogged(
+        _ title: String,
+        executable: URL,
+        arguments: [String]
+    ) async -> Bool {
         do {
             let result = try await execute(executable, arguments: arguments)
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
-            if result.exitCode != 0 {
-                issue = failureMessage("Action failed", logged: logged)
-            } else if let health {
-                healthObserver?(health)
-            }
+            if result.exitCode == 0 { return true }
+            issue = failureMessage("Action failed", logged: logged)
         } catch {
             let logged = appendLog(title, details: error.localizedDescription)
             issue = failureMessage("Action failed", logged: logged)
         }
-        await readSnapshot()
+        return false
     }
 
     private func readSnapshot() async {

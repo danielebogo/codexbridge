@@ -38,3 +38,11 @@
 - Variable-length content in a popover needs a bounded, scrollable area, or it pushes the actions off screen.
 - Work handed to the system owns its items from that moment: take them off the queue before suspending and return them only on failure. Clearing the queue after the await drops items queued meanwhile and lets another task send them twice.
 - A finished command is not a published result. Until the state it changed has been read again, defer decisions that depend on it instead of using the last known value.
+
+- NSPopover.performClose does nothing while a child window is attached. Close a popover that opens side windows with close(), and test dismissal with the side window open.
+- System switches and tinted buttons turn gray in an inactive window, which is the usual state of a menu bar panel. State that must stay readable there needs its own style.
+- A command whose argument can name a group or one item is unsafe for a control that means one item. Give the control its own exact command.
+- Serializing changes in the app does not cover the CLI. A command that reads state, waits and publishes must read it again under a lock when it publishes.
+- Replacing a native control also replaces its keyboard and accessibility behavior. List both before drawing a custom one.
+- Merging into fresh state does not refresh the results being merged. Before publishing slow work, check that what it was computed from still holds.
+- A custom control drawn on the accent color must choose its label from that color. Check every system accent in light and dark.

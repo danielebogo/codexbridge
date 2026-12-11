@@ -38,13 +38,13 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 
 Download the Apple Silicon DMG from [GitHub Releases](https://github.com/danielebogo/codexbridge/releases/latest), drag **Codex Bridge** to **Applications**, then open the installed app. If macOS blocks it, see [First launch on macOS](#first-launch-on-macos). In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
 
-Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Use the minus button on a model to hide it from the picker. Existing chats can keep using its route. The bridge runs at login independently of the menu bar app.
+Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Point at a provider, or click it, to open its models, then use each switch to show or hide a model in the picker. Existing chats can keep using a hidden model's route. The bridge runs at login independently of the menu bar app.
 
-**Stop Bridge** stops the service and keeps it stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Your Codex route and settings stay in place, so models in Codex, including GPT, are unavailable while the bridge is stopped. Stopping or restarting can interrupt active turns.
+**Stop** asks for confirmation, then stops the service and keeps it stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Your Codex route and settings stay in place, so models in Codex, including GPT, are unavailable while the bridge is stopped. Stopping or restarting can interrupt active turns.
 
 ### Notifications
 
-Choose **Turn On Notifications** in the panel to let Codex Bridge notify you while the menu bar app is open:
+Choose **Turn On** next to **Notifications** in the panel to let Codex Bridge notify you while the menu bar app is open:
 
 - **New models.** The app reads the Claude Code and Grok catalogs a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens **Models**, where you decide whether to choose **Add Models**. These checks read metadata only and change no settings.
 - **Bridge not responding.** The app checks the bridge every minute and notifies you once after two failed checks in a row. A bridge you stopped yourself is not reported.
@@ -132,6 +132,8 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge add` | Discover new supported provider CLIs and refresh their model catalogs. Keeps the service and active turns running. |
 | `codexbridge list` | Show configured bridge model IDs, providers, and picker visibility. |
 | `codexbridge remove <name>` | Hide one model ID or all models for `claude` or `grok` from the picker. Existing chats can still use those routes. |
+| `codexbridge hide <id>` | Hide one model ID from the picker, even when it is also a provider's name. Existing chats can still use its route. |
+| `codexbridge show <id>` | Show one hidden model ID in the picker again, without contacting providers. Also ends an explicit `hidden` flag on that model. |
 | `codexbridge stop` | Stop the macOS bridge and keep it stopped, including after login, until `codexbridge start` or `codexbridge install`. Interrupts in-flight turns. |
 | `codexbridge start` | Start a stopped bridge and wait for it to respond. Leaves a running bridge alone. |
 | `codexbridge restart` | Reload the installed macOS LaunchAgent and wait for the bridge to respond. Interrupts in-flight turns. |
@@ -144,7 +146,7 @@ If the bridge stops responding, run `codexbridge restart` to reload the saved La
 
 Run `codexbridge doctor` to compare this checkout with the running service, verify the configured Codex route, and see which provider executables and model routes are available. It counts routes still usable by existing chats and shows how many appear in the picker. It reports the Git revision captured when the service started, where available, and marks checkouts with local source changes. The command uses only local checks and health requests. It does not launch provider CLIs, send prompts, verify login or quota, write settings, or restart the bridge. Exit status `1` indicates a failed check. An older bridge can verify listener identity, but cannot report its running revision or loaded models. An optional provider that is absent is informational. If you updated an existing checkout with Git, run `npm ci` in that checkout to install the parser used by doctor.
 
-Use `codexbridge list` to copy an exact model ID, then run `codexbridge remove grok-4.7` to hide that model or `codexbridge remove grok` to hide the whole provider. Run `codexbridge add` to restore hidden models the provider lists, including matching manual routes. The CLI keeps explicit `hidden` flags. If a manual route's model is missing from discovery, remove its `discoveryHidden` flag in configuration to show it again. The picker reflects changes on its next catalog refresh.
+Use `codexbridge list` to copy an exact model ID, then run `codexbridge remove grok-4.7` to hide that model or `codexbridge remove grok` to hide the whole provider. Run `codexbridge show grok-4.7` to show one model again, or `codexbridge add` to restore all hidden models the provider lists, including matching manual routes. Only `codexbridge show` changes an explicit `hidden` flag. The picker reflects changes on its next catalog refresh.
 
 After installing and signing into Claude Code or Grok, run `codexbridge add`. It also refreshes models added by an existing provider. Codex sees the changes on its next model-catalog refresh. Discovery currently supports Claude Code and Grok; another provider needs its own bridge adapter.
 
@@ -156,7 +158,7 @@ The first installer run registers the command even if a provider still needs log
 
 The bridge can also run Grok Build through its existing Grok login. Install and sign in to the official `grok` CLI separately. No API key is required by this adapter: it requests cached-token authentication and removes `XAI_API_KEY` from the child environment. Access and usage remain governed by your Grok account; a successful login or model listing does not establish your remaining quota.
 
-Run `codexbridge add` after installing or signing into another supported provider, or to refresh the available models. Discovery also runs during installation. The add command updates configuration without restarting the running bridge. It preserves unrelated settings, custom routes, custom slugs, and explicit `hidden` flags. Routes added by discovery use `discovered: true`; when no longer listed, they remain routable for existing chats with `discoveryHidden: true`, which hides their picker entry until discovery finds them again. Retired default routes such as Fable 5.1 remain hidden.
+Run `codexbridge add` after installing or signing into another supported provider, or to refresh the available models. Discovery also runs during installation. The add command updates configuration without restarting the running bridge. It preserves unrelated settings, custom routes, custom slugs, and explicit `hidden` flags. Routes added by discovery use `discovered: true`; when no longer listed, they remain routable for existing chats with `discoveryHidden: true`, which hides their picker entry until discovery finds them again. Each discovery changes `catalogRevision`, which keeps an older discovery still in progress from overwriting it; you never need to edit it. Retired default routes such as Fable 5.1 remain hidden.
 
 Discovery uses Claude's persistent CLI login, ignoring terminal-only authentication and routing overrides that the background service would not inherit. Discovery reads metadata only. It does not send paid model prompts or test your remaining quota. Grok's fast variant appears as a separate choice if the CLI lists it; setup never selects it automatically. Context size and reasoning levels reported by the CLI are carried into the catalog.
 

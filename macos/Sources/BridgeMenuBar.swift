@@ -16,6 +16,9 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Keeps the panel's section and pending confirmation between openings.
     private let panel = BridgePanel()
 
+    /// Decides which provider's model list is open beside the panel.
+    private let disclosure = ProviderDisclosure()
+
     /// Checks the bridge and provider catalogs until the app quits.
     private lazy var monitor = BridgeMonitor(
         bridge: bridge,
@@ -26,6 +29,8 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     /// Stays open through button actions and focus changes.
+    ///
+    /// Closed with `close()`, because `performClose(_:)` refuses while a model list is open beside it.
     private let popover = NSPopover()
 
     /// Observes clicks while the panel is open or a forwarded button action is pending.
@@ -45,7 +50,8 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             updates: updates,
             monitor: monitor,
             notifications: notifications,
-            panel: panel
+            panel: panel,
+            disclosure: disclosure
         ))
 
         guard let button = statusItem.button else { return }
@@ -102,7 +108,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if NSApp.currentEvent?.type == .leftMouseUp { return }
         }
         if popover.isShown {
-            popover.performClose(nil)
+            popover.close()
             return
         }
         showPopover()
@@ -123,12 +129,18 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.awaitingStatusButtonAction = false
             if !self.popover.isShown {
                 self.stopMonitoringClicks()
-            } else if event.window !== self.popover.contentViewController?.view.window {
-                self.popover.performClose(nil)
+            } else if !self.belongsToPanel(event.window) {
+                self.popover.close()
             }
             return event
         }
         clickMonitors = [global, local].compactMap { $0 }
+    }
+
+    /// Whether a window is the panel or a model list opened beside it.
+    private func belongsToPanel(_ window: NSWindow?) -> Bool {
+        guard let window, let panelWindow = popover.contentViewController?.view.window else { return false }
+        return window === panelWindow || window.parent === panelWindow
     }
 
     /// Dismisses on outside clicks and accounts for the menu bar forwarding its own click.
@@ -143,11 +155,12 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             awaitingStatusButtonAction = point.x >= frame.minX && point.x < frame.maxX
                 && point.y > frame.minY && point.y <= frame.maxY
         }
-        popover.performClose(nil)
+        popover.close()
     }
 
     /// Keeps monitoring after dismissal only until AppKit forwards the action or another click occurs.
     func popoverDidClose(_ notification: Notification) {
+        disclosure.close()
         if !awaitingStatusButtonAction { stopMonitoringClicks() }
     }
 

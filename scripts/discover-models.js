@@ -1,16 +1,21 @@
 // Installer discovery is metadata-only: never send a prompt or create a native session.
 // Failure modes: absent/logged-out CLIs, stalled or incompatible protocols, invalid
-// configuration, model slug collisions, and older routes still used by open chats.
+// configuration, model slug collisions, older routes still used by open chats, and
+// commands that change the configuration or publish another catalog while providers are read.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { modelsFromConfig } from '../src/modelConfig.js';
+import { withConfigLock } from './config-lock.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const LABELS = { claude: 'Claude Code', grok: 'Grok' };
 const LIMIT = 1024 * 1024;
+const DISCOVERY_ATTEMPTS = 3;
 
 // Probes run in their own process groups, so a signal to this process does not reach
 // them. Without this, a provider CLI that ignores its closed stdin would outlive us.
@@ -193,8 +198,8 @@ export async function discoverProviders(config, options = {}) {
   }));
 }
 
-/** Validates and prepares an installation without changing installed files. */
-export async function prepareInstallation(configFile, port, options = {}) {
+/** Reads the current configuration and the models it routes, without changing it. */
+function readInstallation(configFile, port) {
   let config = {}, exists = false;
   try {
     config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
@@ -205,10 +210,25 @@ export async function prepareInstallation(configFile, port, options = {}) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected a bridge configuration object.');
   const effectivePort = port ?? config.port ?? 18787;
   if (!Number.isSafeInteger(effectivePort) || effectivePort < 1 || effectivePort > 65535) throw new Error('Bridge config port must be an integer from 1 to 65535.');
-  const previous = modelsFromConfig(config);
-  const results = await discoverProviders(config, options);
+  return { config, exists, effectivePort, previous: modelsFromConfig(config) };
+}
+
+/** Reads the configuration and the ready providers' catalogs, which can take as long as their CLIs need to answer. */
+async function discoverInstallation(configFile, port, options) {
+  const installation = readInstallation(configFile, port);
+  const results = await discoverProviders(installation.config, options);
+  if (!results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code or Grok, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
+  return { installation, results };
+}
+
+/** What out-of-date results are recognized by: provider executables, other settings and the catalog revision. */
+function discoveryState({ config: { models, ...settings } }) {
+  return settings;
+}
+
+/** Adds discovered models to a configuration. */
+function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
   const available = results.filter((result) => result.models);
-  if (!available.length) throw new Error(`No provider is ready. Install and sign in to Claude Code or Grok, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   const providers = new Set(available.map((result) => result.provider));
   // Existing implicit defaults are real routes too. Retain them during migration;
   // on a fresh Grok-only installation don't invent a visible Claude catalog.
@@ -240,6 +260,34 @@ export async function prepareInstallation(configFile, port, options = {}) {
   return { config, warnings: results.filter((result) => result.warning).map((result) => result.warning), providers: available.map((result) => ({ provider: result.provider, count: result.models.length, executable: result.executable })) };
 }
 
+/** Validates and prepares an installation without changing installed files. */
+export async function prepareInstallation(configFile, port, options = {}) {
+  const { installation, results } = await discoverInstallation(configFile, port, options);
+  return mergeDiscovery(installation, results);
+}
+
+/**
+ * Discovers models and publishes them, keeping visibility other commands change meanwhile.
+ *
+ * Results are out of date once another command changes a setting, such as a provider's
+ * executable, or publishes a catalog, so discovery then starts again. Every publication
+ * changes the catalog revision, because one that only retires a model looks like hiding it.
+ */
+export async function publishInstallation(configFile, port, options = {}) {
+  for (let attempt = 0; attempt < DISCOVERY_ATTEMPTS; attempt++) {
+    const { installation, results } = await discoverInstallation(configFile, port, options);
+    const published = await withConfigLock(configFile, () => {
+      const current = readInstallation(configFile, port);
+      if (!isDeepStrictEqual(discoveryState(current), discoveryState(installation))) return null;
+      const result = mergeDiscovery(current, results);
+      writeModelConfig(configFile, { ...result.config, catalogRevision: randomUUID() });
+      return result;
+    });
+    if (published) return published;
+  }
+  throw new Error('The bridge configuration kept changing during model discovery. Run the command again.');
+}
+
 /** Atomically publishes validated discovery data without changing service identity or routes. */
 export function writeModelConfig(configFile, config) {
   fs.mkdirSync(path.dirname(configFile), { recursive: true, mode: 0o700 });
@@ -252,8 +300,7 @@ export function writeModelConfig(configFile, config) {
 
 async function main() {
   const [configFile, port, home] = process.argv.slice(2);
-  const result = await prepareInstallation(configFile, Number(port), { home });
-  writeModelConfig(configFile, result.config);
+  const result = await publishInstallation(configFile, Number(port), { home });
   for (const warning of result.warnings) console.error(warning);
   for (const { provider, count } of result.providers) console.error(`${LABELS[provider]}: discovered ${count} models.`);
   process.stdout.write([...new Set(result.providers.map(({ executable }) => path.dirname(executable)))].join(path.delimiter));

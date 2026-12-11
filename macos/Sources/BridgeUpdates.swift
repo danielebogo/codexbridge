@@ -50,6 +50,21 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Records whether Sparkle has passed its one-time initialization.
     private var started = false
 
+    /// Reads the latest public release.
+    private let findRelease: () async throws -> UpdateRelease
+
+    /// Verifies a release's feed in place of Sparkle, or nil outside tests.
+    private let verify: ((UpdateRelease) async -> VerifiedUpdate?)?
+
+    /// Checks GitHub and Sparkle unless tests supply their own release and verification.
+    init(
+        findRelease: @escaping () async throws -> UpdateRelease = { try await BridgeUpdates.latestRelease() },
+        verify: ((UpdateRelease) async -> VerifiedUpdate?)? = nil
+    ) {
+        self.findRelease = findRelease
+        self.verify = verify
+    }
+
     /// Looks for a newer stable release without showing a dialog or installing anything.
     func check(_ trigger: Trigger) async {
         guard !busy else { return }
@@ -62,7 +77,7 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
                 UserDefaults.standard.removeObject(forKey: Self.sparkleSkipKey)
                 UserDefaults.standard.removeObject(forKey: Self.skippedReleaseKey)
             }
-            let release = try await latestRelease()
+            let release = try await findRelease()
             // Rejects an unusable tag before anything is compared with it or shown.
             _ = try release.version()
             if let installed = versionOnDisk, installed != runningVersion {
@@ -163,7 +178,7 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     /// Reads the latest public release without GitHub credentials.
-    private func latestRelease() async throws -> UpdateRelease {
+    private static func latestRelease() async throws -> UpdateRelease {
         var request = URLRequest(url: UpdateRelease.latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -173,6 +188,7 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// Lets Sparkle check the feed's signature and system requirements without showing any interface.
     private func verifiedUpdate(in release: UpdateRelease) async -> VerifiedUpdate? {
+        if let verify { return await verify(release) }
         // Sparkle cannot replace an app running from a disk image or a translocated copy.
         let volume = try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey])
         guard let releaseFeed = release.feed, volume?.volumeIsReadOnly != true else { return nil }

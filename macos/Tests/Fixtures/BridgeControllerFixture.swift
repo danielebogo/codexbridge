@@ -9,8 +9,11 @@ final class BridgeControllerFixture {
     /// Whether launchd may run the bridge, which is false after an intentional stop.
     var enabled = true
 
-    /// Claude models in the picker.
+    /// Configured Claude models, in the picker unless they are also in `hiddenModels`.
     var pickerModels: [String] = []
+
+    /// Claude models configured but hidden from the picker. Commands that show or hide a model update it.
+    var hiddenModels: Set<String> = []
 
     /// Claude models the provider offers.
     var catalog: [String] = []
@@ -23,6 +26,9 @@ final class BridgeControllerFixture {
 
     /// Commands that change the bridge, in order.
     private(set) var commands: [String] = []
+
+    /// The model named by each command that shows or hides one, in order.
+    private(set) var changedModels: [String] = []
 
     /// The exit status of every command that changes the bridge.
     var commandExitCode: Int32 = 0
@@ -66,14 +72,27 @@ final class BridgeControllerFixture {
         }
         guard arguments[0].hasSuffix("app-state.js") else {
             commands.append(arguments[1])
+            changeModel(arguments)
             return .init(exitCode: commandExitCode, text: "")
         }
         let models = pickerModels
-            .map { #"{"id":"\#($0)","name":"\#($0)","provider":"claude","model":"\#($0)","visible":true}"# }
+            .map { #"{"id":"\#($0)","name":"\#($0)","provider":"claude","model":"\#($0)","visible":\#(!hiddenModels.contains($0))}"# }
             .joined(separator: ",")
         return .init(
             exitCode: statusExitCode,
             text: #"{"state":"\#(state)","enabled":\#(enabled),"verifiable":true,"models":[\#(models)]}"#
         )
+    }
+
+    /// Applies a successful command that shows or hides a model.
+    private func changeModel(_ arguments: [String]) {
+        guard arguments.count > 2 else { return }
+        changedModels.append(arguments[2])
+        if commandExitCode != 0 { return }
+        if arguments[1] == "show" {
+            hiddenModels.remove(arguments[2])
+        } else {
+            hiddenModels.insert(arguments[2])
+        }
     }
 }

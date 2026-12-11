@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { discoverProvider, prepareInstallation } from '../scripts/discover-models.js';
+import { withConfigLock } from '../scripts/config-lock.js';
 import { claudeEntries } from '../src/catalog.js';
 
 const run = promisify(execFile);
@@ -27,7 +28,13 @@ function fixture(t, providers = ['claude', 'grok'], data = {}) {
   const cli = (...args) => run(process.execPath, [command, ...args], {
     env: { ...options.env, HOME: directory, CODEX_CLAUDE_BRIDGE_HOME: directory },
   });
-  return { directory, bin, configFile, record, options, cli, prepare: () => prepareInstallation(configFile, 18787, options) };
+  // Replaces what the provider CLIs launched from now on answer.
+  const configure = (next) => { options.env.DISCOVERY_FIXTURE = JSON.stringify({ ...next, record }); };
+  // Discovers and publishes models as codexbridge add or the installer does.
+  const publish = (publisher) => (publisher === 'add'
+    ? cli('add')
+    : run(process.execPath, [fileURLToPath(new URL('../scripts/discover-models.js', import.meta.url)), configFile, '18787', directory], { env: { ...options.env, HOME: directory } }));
+  return { directory, bin, configFile, record, options, cli, configure, publish, prepare: () => prepareInstallation(configFile, 18787, options) };
 }
 
 test('test_discovery_bothProviders_returnsPinnedModelsAndNativeCapabilitiesWithoutPrompts', async (t) => {
@@ -248,6 +255,316 @@ test('test_remove_unknownName_failsWithoutModifyingConfig', async (t) => {
 
   assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
   assert.equal(fs.existsSync(f.record), false);
+});
+
+test('test_show_modelID_restoresOnlyThatModelWithoutRunningProviders', async (t) => {
+  const f = fixture(t);
+  const config = { models: [{ ...grok, discoveryHidden: true }, { ...retired, discoveryHidden: true }, claude], extraSystemPrompt: 'keep' };
+  fs.writeFileSync(f.configFile, JSON.stringify(config));
+
+  await f.cli('show', grok.slug);
+
+  const saved = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+  assert.deepEqual(saved, { ...config, models: [grok, config.models[1], claude] });
+  assert.equal(fs.existsSync(f.record), false);
+});
+
+test('test_show_explicitlyHiddenModel_showsIt', async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [{ ...grok, hidden: true, discoveryHidden: true }] }));
+
+  await f.cli('show', grok.slug);
+
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models, [grok]);
+});
+
+test('test_show_visibleModel_leavesConfigUntouched', async (t) => {
+  const f = fixture(t);
+  const original = JSON.stringify({ models: [grok] });
+  fs.writeFileSync(f.configFile, original);
+
+  await f.cli('show', grok.slug);
+
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+});
+
+for (const name of ['unknown', 'grok']) test(`test_show_${name}_isNotAModelIDAndFailsWithoutModifyingConfig`, async (t) => {
+  const f = fixture(t);
+  const original = JSON.stringify({ models: [{ ...grok, discoveryHidden: true }] });
+  fs.writeFileSync(f.configFile, original);
+
+  await assert.rejects(f.cli('show', name), /No configured model named/);
+
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+});
+
+// Failure modes:
+// - A manual model ID that is also a provider's name
+// - A change published from a configuration read before another command's change
+// - A command that dies while it holds the configuration
+// - A catalog published after another command selected a different provider executable
+// - A model revived by a catalog read before another command found it retired
+// - A discovery that other commands overtake every time
+test('test_hide_modelNamedLikeItsProvider_hidesOnlyThatModelAndShowRestoresIt', async (t) => {
+  const f = fixture(t);
+  const alias = { ...manual, slug: 'grok' };
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok, alias] }));
+
+  await f.cli('hide', 'grok');
+  const hidden = JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models;
+  await f.cli('show', 'grok');
+  const shown = JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models;
+
+  assert.deepEqual(hidden, [grok, { ...alias, discoveryHidden: true }]);
+  assert.deepEqual(shown, [grok, alias]);
+});
+
+test('test_remove_providerNameThatIsAlsoAModelID_stillHidesTheProvider', async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok, { ...manual, slug: 'grok' }, claude] }));
+
+  await f.cli('remove', 'grok');
+
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models.map((model) => !!model.discoveryHidden), [true, true, false]);
+});
+
+test('test_hide_providerName_isNotAModelIDAndFailsWithoutModifyingConfig', async (t) => {
+  const f = fixture(t);
+  const original = JSON.stringify({ models: [grok] });
+  fs.writeFileSync(f.configFile, original);
+
+  await assert.rejects(f.cli('hide', 'grok'), /No configured model named/);
+
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+});
+
+test('test_hide_hiddenModel_leavesConfigUntouched', async (t) => {
+  const f = fixture(t);
+  const original = JSON.stringify({ models: [claude] });
+  fs.writeFileSync(f.configFile, original);
+
+  await f.cli('hide', claude.slug);
+
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), original);
+});
+
+/** Waits for a condition another process brings about. */
+async function until(condition) {
+  for (let attempt = 0; attempt < 400; attempt++) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail('The other process did not get there in time.');
+}
+
+/** Starts discovery and returns once its provider is running, so its first read of the configuration is over. */
+async function suspendDiscovery(t, publisher, models) {
+  const f = fixture(t, ['grok']);
+  const gate = path.join(f.directory, 'release');
+  f.configure({ grok: { release: gate } });
+  fs.writeFileSync(f.configFile, JSON.stringify({ models, extraSystemPrompt: 'keep' }));
+  const publishing = f.publish(publisher);
+  await until(() => fs.existsSync(f.record));
+  const finish = async () => {
+    fs.writeFileSync(gate, '');
+    await publishing;
+    const config = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+    assert.equal(config.extraSystemPrompt, 'keep');
+    return Object.fromEntries(config.models.map((model) => [model.slug, model]));
+  };
+  return { ...f, finish };
+}
+
+for (const publisher of ['add', 'install']) {
+  test(`test_${publisher}_modelShownDuringDiscovery_staysShown`, async (t) => {
+    const f = await suspendDiscovery(t, publisher, [{ ...grok, hidden: true }, claude]);
+
+    await f.cli('show', grok.slug);
+    await f.cli('show', claude.slug);
+    const models = await f.finish();
+
+    assert.equal(models[grok.slug].hidden, undefined);
+    assert.equal(models[claude.slug].hidden, undefined);
+    assert.equal(fs.readFileSync(f.record, 'utf8').trim().split('\n').length, 1, 'Visibility alone does not repeat discovery.');
+  });
+
+  test(`test_${publisher}_executableSelectedDuringDiscovery_publishesItsCatalog`, async (t) => {
+    const f = fixture(t, ['grok']);
+    const before = path.join(f.bin, 'grok');
+    const after = path.join(f.directory, 'other', 'grok');
+    const gate = path.join(f.directory, 'release');
+    fs.mkdirSync(path.dirname(after));
+    fs.copyFileSync(before, after);
+    f.configure({
+      [before]: { release: gate, models: [{ modelId: 'grok-old', name: 'Old' }] },
+      [after]: { models: [{ modelId: 'grok-new', name: 'New' }] },
+    });
+    fs.writeFileSync(f.configFile, JSON.stringify({ models: [], grokPath: before }));
+    const publishing = f.publish(publisher);
+    await until(() => fs.existsSync(f.record));
+
+    f.options.env.CODEX_CLAUDE_BRIDGE_GROK = after;
+    await f.cli('add');
+    fs.writeFileSync(gate, '');
+    await publishing;
+
+    const config = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+    assert.equal(config.grokPath, after);
+    assert.deepEqual(config.models.map((model) => [model.slug, !!model.discoveryHidden]), [['grok-new', false]]);
+    const calls = fs.readFileSync(f.record, 'utf8').trim().split('\n').map((line) => JSON.parse(line).executable);
+    assert.deepEqual(calls, [before, after, after]);
+  });
+
+  test(`test_${publisher}_catalogPublishedDuringDiscovery_isReadAgain`, async (t) => {
+    const f = fixture(t, ['grok']);
+    const gate = path.join(f.directory, 'release');
+    f.configure({ grok: { release: gate } });
+    fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok], grokPath: path.join(f.bin, 'grok') }));
+    const publishing = f.publish(publisher);
+    await until(() => fs.existsSync(f.record));
+
+    f.configure({ grok: { models: [{ modelId: 'grok-new', name: 'New' }] } });
+    await f.cli('add');
+    fs.writeFileSync(gate, '');
+    await publishing;
+
+    assert.equal(fs.readFileSync(f.record, 'utf8').trim().split('\n').length, 3);
+    assert.ok(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models.some((model) => model.slug === 'grok-new'));
+  });
+
+  test(`test_${publisher}_modelRetiredDuringDiscovery_staysHiddenAndRoutable`, async (t) => {
+    const f = fixture(t, ['grok']);
+    const gate = path.join(f.directory, 'release');
+    const current = [{ modelId: grok.model, name: 'Grok 4.7' }];
+    const original = { models: [grok, retired], grokPath: path.join(f.bin, 'grok'), port: 18787 };
+    fs.writeFileSync(f.configFile, JSON.stringify(original));
+    f.configure({ grok: { release: gate, models: [...current, { modelId: retired.model, name: 'Grok 4.6' }], released: { models: current } } });
+    const publishing = f.publish(publisher);
+    await until(() => fs.existsSync(f.record));
+
+    f.configure({ grok: { models: current } });
+    await f.cli('add');
+    const { catalogRevision, ...overtaking } = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+    fs.writeFileSync(gate, '');
+    await publishing;
+
+    const hidden = [grok, { ...retired, discoveryHidden: true }];
+    assert.deepEqual(overtaking, { ...original, models: hidden }, 'The other command only hides the model.');
+    const saved = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+    assert.deepEqual(saved.models, hidden);
+    const entry = claudeEntries(saved, { contextWindow: () => null }).find((model) => model.slug === retired.slug);
+    assert.equal(entry.visibility, 'hide');
+    assert.ok(entry.supported_in_api);
+    assert.equal(fs.readFileSync(f.record, 'utf8').trim().split('\n').length, 3);
+  });
+
+  test(`test_${publisher}_everyPublication_changesTheCatalogRevision`, async (t) => {
+    const f = fixture(t, ['grok']);
+    fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok] }));
+
+    const revisions = [];
+    for (let publication = 0; publication < 2; publication++) {
+      await f.publish(publisher);
+      revisions.push(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).catalogRevision);
+    }
+
+    assert.equal(new Set(revisions.filter(Boolean)).size, 2);
+  });
+
+  test(`test_${publisher}_overtakenEveryTime_failsWithoutPublishing`, async (t) => {
+    const f = fixture(t, ['grok']);
+    f.configure({ grok: { overtake: f.configFile } });
+    fs.writeFileSync(f.configFile, JSON.stringify({ models: [retired] }));
+
+    await assert.rejects(f.publish(publisher), /kept changing.*again/);
+
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.configFile, 'utf8')), { models: [retired], overtaken: 3 });
+    assert.equal(fs.existsSync(`${f.configFile}.lock`), false);
+  });
+
+  test(`test_${publisher}_modelsHiddenDuringDiscovery_restoresOnlyTheRediscoveredOne`, async (t) => {
+    const { hidden, ...visibleClaude } = claude;
+    const f = await suspendDiscovery(t, publisher, [grok, visibleClaude]);
+
+    await f.cli('hide', grok.slug);
+    await f.cli('remove', 'claude');
+    const models = await f.finish();
+
+    assert.equal(models[grok.slug].discoveryHidden, undefined);
+    assert.equal(models[claude.slug].discoveryHidden, true);
+  });
+}
+
+test('test_visibility_changes_keepTheCatalogRevision', async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok, claude], catalogRevision: 'current' }));
+
+  for (const args of [['hide', grok.slug], ['show', grok.slug], ['remove', 'grok']]) {
+    await f.cli(...args);
+
+    assert.equal(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).catalogRevision, 'current');
+  }
+});
+
+test('test_hide_concurrentCommands_keepEveryChange', async (t) => {
+  const f = fixture(t);
+  const slugs = Array.from({ length: 8 }, (_, index) => `manual-${index}`);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: slugs.map((slug) => ({ ...manual, slug })) }));
+
+  await Promise.all(slugs.map((slug) => f.cli('hide', slug)));
+
+  assert.ok(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models.every((model) => model.discoveryHidden));
+  assert.deepEqual(fs.readdirSync(f.directory).filter((name) => name.startsWith('config.json')), ['config.json']);
+});
+
+test('test_hide_configHeldByAnotherCommand_waitsAndKeepsItsChange', async (t) => {
+  const f = fixture(t);
+  const lock = `${f.configFile}.lock`;
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok, retired] }));
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, `${process.pid}-holder`), '');
+
+  const hiding = f.cli('hide', grok.slug);
+  await until(() => fs.readdirSync(f.directory).some((name) => name.startsWith('config.json.lock.')));
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok, { ...retired, discoveryHidden: true }] }));
+  fs.rmSync(lock, { recursive: true });
+  await hiding;
+
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models.map((model) => model.discoveryHidden), [true, true]);
+});
+
+test('test_hide_configHeldByADeadCommand_takesItOver', async (t) => {
+  const f = fixture(t);
+  const lock = `${f.configFile}.lock`;
+  const dead = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => dead.on('close', resolve));
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [grok] }));
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, `${dead.pid}-holder`), '');
+
+  await f.cli('hide', grok.slug);
+
+  assert.equal(JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models[0].discoveryHidden, true);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('test_lock_heldTooLong_failsWithoutRunningTheUpdate', async (t) => {
+  const f = fixture(t);
+  const lock = `${f.configFile}.lock`;
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, `${process.ppid}-holder`), '');
+
+  await assert.rejects(withConfigLock(f.configFile, () => assert.fail('The configuration is held.'), 50), /Another command is changing/);
+
+  assert.deepEqual(fs.readdirSync(f.directory).filter((name) => name.startsWith('config.json')), ['config.json.lock']);
+});
+
+test('test_lock_failedUpdate_isReleased', async (t) => {
+  const f = fixture(t);
+
+  await assert.rejects(withConfigLock(f.configFile, () => { throw new Error('rejected'); }), /rejected/);
+
+  assert.equal(await withConfigLock(f.configFile, () => 'next', 50), 'next');
 });
 
 test('test_catalogs_readyProvider_reportsModelsWithoutChangingConfiguration', async (t) => {
