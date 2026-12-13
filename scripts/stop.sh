@@ -27,6 +27,9 @@ if agent_disabled "$DOMAIN" "$LABEL"; then WAS_DISABLED=yes; fi
 
 # Disable first so nothing can load the service between the stop and the next login.
 launchctl disable "$JOB" || die "Could not keep the bridge stopped. It is still running."
+if ! agent_disabled "$DOMAIN" "$LABEL"; then
+  die "Launchd did not record the bridge as stopped. It may start again; retry codexbridge stop."
+fi
 if ! unload_agent "$JOB"; then
   if [ "$WAS_DISABLED" = no ]; then launchctl enable "$JOB" || true; fi
   die "Could not unload the bridge LaunchAgent. It may still be running."

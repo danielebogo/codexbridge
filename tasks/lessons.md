@@ -39,6 +39,7 @@
 - Variable-length content in a popover needs a bounded, scrollable area, or it pushes the actions off screen.
 - Work handed to the system owns its items from that moment: take them off the queue before suspending and return them only on failure. Clearing the queue after the await drops items queued meanwhile and lets another task send them twice.
 - A finished command is not a published result. Until the state it changed has been read again, defer decisions that depend on it instead of using the last known value.
+- Unattended service restarts require a successful, fresh enabled-state read; fail closed when status is missing, unknown or another operation is active. After disabling a LaunchAgent, verify launchd reports it disabled before claiming Stop succeeded.
 
 - NSPopover.performClose does nothing while a child window is attached. Close a popover that opens side windows with close(), and test dismissal with the side window open.
 - System switches and tinted buttons turn gray in an inactive window, which is the usual state of a menu bar panel. State that must stay readable there needs its own style.

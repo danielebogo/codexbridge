@@ -149,12 +149,13 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Reloads the bundled service after an app update unless the user had stopped it.
     func restartAfterUpdate() async {
         await refresh()
+        guard operation == nil else { return }
         guard restartsAfterUpdate else { return }
         await restart()
     }
 
-    /// Whether an app update restarts the bridge, which only happens to one this app runs.
-    var restartsAfterUpdate: Bool { installation == .bundled && !stoppedByUser }
+    /// Whether a fresh status confirms that this app's enabled bridge can be restarted after an update.
+    var restartsAfterUpdate: Bool { installation == .bundled && snapshot?.enabled == true }
 
     /// Whether launchd records an intentional stop.
     var stoppedByUser: Bool { snapshot?.enabled == false }

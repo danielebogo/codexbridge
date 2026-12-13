@@ -392,7 +392,7 @@ case "$1" in
   print) test -f loaded;;
   print-disabled) if [ -f disabled ]; then state=disabled; else state=enabled; fi
     printf 'disabled services = {\\n\\t\\t"com.example.other" => disabled\\n\\t\\t"com.codex-claude-bridge" => %s\\n}\\n' "$state";;
-  disable) touch disabled;;
+  disable) [ "\${LAUNCHD_FAIL:-}" = disable ] || touch disabled;;
   enable) rm -f disabled;;
   bootout)
     if [ "\${LAUNCHD_PAUSE:-}" = bootout ]; then touch paused; while [ -f paused ]; do /bin/sleep 0.05; done; fi
@@ -443,6 +443,15 @@ test('stop unloads and disables the bridge, and start brings back the same confi
   assert.deepEqual(service.status(), { loaded: true, disabled: false });
   assert.equal(service.route(), configuration[0]);
   assert.deepEqual(service.configuration(), configuration);
+});
+
+test('stop fails if launchd does not persist the disabled state', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const result = await service.run('stop.sh', { LAUNCHD_FAIL: 'disable' });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /did not record the bridge as stopped/);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
 });
 
 test('repeated stop and start commands keep the state without interrupting a running bridge', launchd, async (t) => {

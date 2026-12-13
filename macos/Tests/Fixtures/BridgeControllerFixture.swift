@@ -6,8 +6,8 @@ final class BridgeControllerFixture {
     /// The state reported by the status script.
     var state = "stopped"
 
-    /// Whether launchd may run the bridge, which is false after an intentional stop.
-    var enabled = true
+    /// Launchd's enabled state, or nil when the status cannot read it.
+    var enabled: Bool? = true
 
     /// Configured Claude models, in the picker unless they are also in `hiddenModels`.
     var pickerModels: [String] = []
@@ -78,9 +78,10 @@ final class BridgeControllerFixture {
         let models = pickerModels
             .map { #"{"id":"\#($0)","name":"\#($0)","provider":"claude","model":"\#($0)","visible":\#(!hiddenModels.contains($0))}"# }
             .joined(separator: ",")
+        let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
-            text: #"{"state":"\#(state)","enabled":\#(enabled),"verifiable":true,"models":[\#(models)]}"#
+            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"models":[\#(models)]}"#
         )
     }
 

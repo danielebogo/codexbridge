@@ -168,6 +168,46 @@ struct BridgeControllerTests {
         #expect(fixture.commands.isEmpty)
     }
 
+    /// Keeps an intentional stop when launchd's enabled state cannot be read.
+    @Test func test_update_unknownLaunchState_doesNotRestartTheBridge() async {
+        fixture.enabled = nil
+        let controller = fixture.makeController()
+
+        await controller.restartAfterUpdate()
+
+        #expect(controller.snapshot?.enabled == nil)
+        #expect(fixture.commands.isEmpty)
+    }
+
+    /// Keeps an intentional stop when the status command fails before reading launchd.
+    @Test func test_update_unavailableStatus_doesNotRestartTheBridge() async {
+        fixture.statusExitCode = 1
+        let controller = fixture.makeController()
+
+        await controller.restartAfterUpdate()
+
+        #expect(controller.snapshot?.enabled == nil)
+        #expect(fixture.commands.isEmpty)
+    }
+
+    /// Keeps an update restart from overlapping an explicit service change.
+    @Test func test_update_activeOperation_doesNotRestartTheBridge() async {
+        let controller = await makeController()
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { arguments in
+            guard arguments.count > 1 else { return }
+            await suspension.hold()
+        }
+        let start = Task { await controller.start() }
+        await suspension.reached()
+
+        await controller.restartAfterUpdate()
+
+        suspension.release()
+        await start.value
+        #expect(fixture.commands == ["start"])
+    }
+
     @Test(arguments: ["start", "restart", "stop"])
     func test_monitor_actionBetweenTwoOutages_reportsBoth(_ action: String) async {
         let notifier = MockBridgeNotifying()
