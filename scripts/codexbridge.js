@@ -20,8 +20,8 @@ const HELP = `Usage:
   codexbridge remove <name>  Hide a model ID or provider (claude or grok) from the picker
   codexbridge hide <id>   Hide one model ID from the picker
   codexbridge show <id>   Show one hidden model ID in the picker again
-  codexbridge start       Start a stopped bridge and verify it is healthy
-  codexbridge stop        Stop the bridge until codexbridge start or install
+  codexbridge start       Start the bridge and restore its Codex route
+  codexbridge stop        Stop the bridge and restore Codex's direct ChatGPT route
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
   codexbridge status      Show whether the installed bridge is responding
   codexbridge doctor      Inspect the bridge installation and configured providers

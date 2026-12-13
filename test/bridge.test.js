@@ -213,6 +213,26 @@ test('model catalog adds Claude models after GPT', async () => {
   assert.equal(upstreamRequests.at(-1).headers.authorization, 'Bearer test');
 });
 
+test('OpenAI model capabilities including persistent reasoning pass through unchanged', () => {
+  const astra = {
+    ...GPT_MODEL,
+    slug: 'gpt-6.3-astra',
+    supported_reasoning_levels: [
+      { effort: 'high', description: 'h' },
+      { effort: 'max', description: 'm' },
+      { effort: 'persistent', description: 'p' },
+    ],
+  };
+
+  const models = mergeCatalog(
+    { ...DEFAULTS, localAuth },
+    new State(path.join(tmp, 'astra-state.json')),
+    [astra]
+  );
+
+  assert.deepEqual(models.find((model) => model.slug === astra.slug), astra);
+});
+
 test('Claude advertises Fast only on known compatible model versions', async () => {
   const result = await request('/backend-api/codex/models?client_version=1.0', { method: 'GET' });
   const { models } = JSON.parse(result.data);

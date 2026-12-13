@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configureRoute } from '../scripts/configure-route.js';
+import { configureRoute, pauseRoute, resumeRoute } from '../scripts/configure-route.js';
 import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
 import { healthProof, readLocalAuth } from '../src/localAuth.js';
@@ -182,6 +182,40 @@ test('uninstall restores a managed provider even after selecting another provide
   const original = 'model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://chatgpt.com/backend-api/codex"\n';
   const installed = configureRoute(original, 'http://127.0.0.1:18787/backend-api/codex');
   assert.equal(configureRoute(installed.replace('model_provider = "custom"', 'model_provider = "openai"'), '', true), original.replace('model_provider = "custom"', 'model_provider = "openai"'));
+});
+
+test('pausing the bridge restores the direct OpenAI route and start restores the bridge route', () => {
+  const original = 'model = "gpt-test"\n';
+  const localRoute = 'http://127.0.0.1:18787/secret/backend-api/codex';
+  const installed = configureRoute(original, localRoute);
+
+  const paused = pauseRoute(installed);
+
+  assert.match(paused, /^openai_base_url = "https:\/\/chatgpt\.com\/backend-api\/codex" # codex-claude-bridge\n/);
+  assert.equal(pauseRoute(paused), paused);
+  assert.equal(resumeRoute(paused, localRoute), installed);
+  assert.equal(configureRoute(paused, '', true), original);
+});
+
+test('pausing a selected custom provider preserves its original route for uninstall', () => {
+  const original = 'model_provider = "custom"\nmodel = "gpt-test"\n[model_providers.custom]\nname = "OpenAI"\nbase_url = "https://chatgpt.com/backend-api/codex"\nwire_api = "responses"\n';
+  const localRoute = 'http://127.0.0.1:18787/secret/backend-api/codex';
+  const installed = configureRoute(original, localRoute);
+
+  const paused = pauseRoute(installed);
+
+  assert.match(paused, /base_url = "https:\/\/chatgpt\.com\/backend-api\/codex" # codex-claude-bridge original=/);
+  assert.equal(resumeRoute(paused, localRoute), installed);
+  assert.equal(configureRoute(paused, '', true), original);
+});
+
+test('pausing or resuming refuses a managed route changed to another endpoint', () => {
+  const localRoute = 'http://127.0.0.1:18787/secret/backend-api/codex';
+  const installed = configureRoute('model = "gpt-test"\n', localRoute);
+  const changed = installed.replace(localRoute, 'https://example.test/codex');
+
+  assert.throws(() => pauseRoute(changed), /no longer points to the bridge/i);
+  assert.throws(() => resumeRoute(changed, localRoute), /no longer points to the bridge/i);
 });
 
 for (const health of ['impostor', 'invalid-json']) test(`installer refuses ${health} health responses before changing Codex route`, async (t) => {
@@ -385,6 +419,7 @@ esac
     keepAnswering: () => { survives = true; },
     status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
     port: () => JSON.parse(fs.readFileSync(files[2], 'utf8')).port,
+    route: () => fs.readFileSync(installer.config, 'utf8'),
     configuration: () => files.map((file) => fs.readFileSync(file, 'utf8')),
     takeCalls: () => { const text = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''; fs.rmSync(calls, { force: true }); return text; },
   };
@@ -399,11 +434,14 @@ test('stop unloads and disables the bridge, and start brings back the same confi
   const stopped = await service.run('stop.sh');
   assert.equal(stopped.status, 0, stopped.stderr);
   assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  assert.match(service.route(), /^openai_base_url = "https:\/\/chatgpt\.com\/backend-api\/codex" # codex-claude-bridge\n/);
+  assert.doesNotMatch(service.route(), /127\.0\.0\.1|secret/);
   const started = await service.run('start.sh');
 
   assert.equal(started.status, 0, started.stderr);
   assert.match(started.stdout, /running and healthy/);
   assert.deepEqual(service.status(), { loaded: true, disabled: false });
+  assert.equal(service.route(), configuration[0]);
   assert.deepEqual(service.configuration(), configuration);
 });
 
@@ -436,16 +474,19 @@ test('restart keeps an intentionally stopped bridge stopped', launchd, async (t)
 
 test('a stop that cannot unload the bridge does not record the stop', launchd, async (t) => {
   const service = await isolatedService(t);
+  const configuration = service.configuration();
 
   const result = await service.run('stop.sh', { LAUNCHD_FAIL: 'bootout' });
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Could not unload/);
   assert.deepEqual(service.status(), { loaded: true, disabled: false });
+  assert.deepEqual(service.configuration(), configuration);
 });
 
 test('stop reports a bridge that keeps running outside launchd', launchd, async (t) => {
   const service = await isolatedService(t);
+  const configuration = service.configuration();
   service.keepAnswering();
 
   const result = await service.run('stop.sh');
@@ -453,6 +494,7 @@ test('stop reports a bridge that keeps running outside launchd', launchd, async 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /started outside it still responds on port \d+/);
   assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  assert.deepEqual(service.configuration(), configuration);
 });
 
 test('stop succeeds when an unrelated process takes the port', launchd, async (t) => {
@@ -476,6 +518,7 @@ test('a start that never becomes healthy leaves an intentionally stopped bridge 
   assert.match(result.stderr, /did not become healthy/);
   assert.match(service.takeCalls(), /^bootstrap/m);
   assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  assert.match(service.route(), /https:\/\/chatgpt\.com\/backend-api\/codex/);
 });
 
 test('a running bridge that stops answering is neither unloaded nor disabled by start', launchd, async (t) => {
@@ -633,8 +676,8 @@ test('stop and start need an installed LaunchAgent', async (t) => {
 
 test('the app can start a stopped bridge installed from another checkout', launchd, async (t) => {
   const service = await isolatedService(t);
+  const route = service.route();
   await service.run('stop.sh');
-  const configuration = service.configuration();
   const app = path.join(service.agents, '../../Codex Bridge.app/Contents/Resources/bridge');
   fs.cpSync(path.join(service.scripts, '..', 'scripts'), path.join(app, 'scripts'), { recursive: true });
   fs.cpSync(path.join(service.scripts, '..', 'src'), path.join(app, 'src'), { recursive: true });
@@ -644,5 +687,5 @@ test('the app can start a stopped bridge installed from another checkout', launc
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(service.status(), { loaded: true, disabled: false });
-  assert.deepEqual(service.configuration(), configuration);
+  assert.equal(service.route(), route);
 });

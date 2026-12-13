@@ -554,6 +554,19 @@ test('status distinguishes an intentional stop from a stopped service and an unr
   assert.deepEqual(results.map((result) => /codexbridge start/.test(output(result))), [true, false, false]);
 });
 
+test('doctor recognizes an intentional stop with Codex returned to ChatGPT directly', async (t) => {
+  const f = fixture(t);
+  configure(f, 18787);
+  fs.writeFileSync(f.codexConfig, 'openai_base_url = "https://chatgpt.com/backend-api/codex" # codex-claude-bridge\n');
+
+  const result = await diagnoseFixture(f, { readService: () => null, readDisabled: () => true });
+
+  assert.equal(result.exitCode, 0, output(result));
+  assert.match(output(result), /Codex uses ChatGPT directly while the bridge is stopped/);
+  assert.match(output(result), /No bridge listener is active/);
+  assert.doesNotMatch(output(result), /route is missing|Could not verify the bridge listener/i);
+});
+
 test('status without credentials is not verifiable', async (t) => {
   const f = fixture(t, { credentials: false });
   configure(f, 18787);

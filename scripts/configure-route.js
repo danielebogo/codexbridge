@@ -5,13 +5,16 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readLocalAuth } from '../src/localAuth.js';
 
+const DIRECT_ROUTE = 'https://chatgpt.com/backend-api/codex';
+const ROUTE_MARKER = '# codex-claude-bridge';
+
 export function configureRoute(text, url, remove = false) {
   const lines = text.split('\n');
   const root = lines.slice(0, lines.findIndex(l => /^\s*\[/.test(l)) < 0 ? lines.length : lines.findIndex(l => /^\s*\[/.test(l))).join('\n');
   const selection = root.match(/^\s*model_provider\s*=\s*"([^"\n]+)"/m)?.[1];
   if (!selection && /^\s*model_provider\s*=/m.test(root)) throw new Error('Unsupported provider selection syntax; leave it unchanged.');
   const provider = selection || 'openai';
-  const marker = '# codex-claude-bridge';
+  const marker = ROUTE_MARKER;
   if (remove) {
     return lines.map(line => {
       if (!line.includes(marker)) return line;
@@ -42,22 +45,64 @@ export function configureRoute(text, url, remove = false) {
   throw new Error('Selected provider has no supported ChatGPT base_url; leave it unchanged.');
 }
 
+function isBridgeRoute(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' && url.hostname === '127.0.0.1' && Boolean(url.port) &&
+      !url.username && !url.password && !url.search && !url.hash &&
+      (url.pathname === '/backend-api/codex' || /^\/[^/]+\/backend-api\/codex$/.test(url.pathname));
+  } catch { return false; }
+}
+
+function updateManagedRoute(text, url) {
+  const lines = text.split('\n');
+  const matches = lines.flatMap((line, index) => /^\s*(?:openai_base_url|base_url)\s*=/.test(line) && line.includes(ROUTE_MARKER) ? [index] : []);
+  if (matches.length !== 1) throw new Error('Could not find exactly one managed Codex Bridge route in config.toml. Run codexbridge install to repair it.');
+
+  const index = matches[0];
+  const match = lines[index].match(/^(\s*(?:openai_base_url|base_url)\s*=\s*)"([^"\n]*)"(\s+# codex-claude-bridge\b.*)$/);
+  if (!match) throw new Error('The managed Codex Bridge route has an unsupported format. Leave it unchanged and run codexbridge doctor.');
+  if (match[2] !== DIRECT_ROUTE && !isBridgeRoute(match[2])) {
+    throw new Error('The managed Codex Bridge route no longer points to the bridge or the direct ChatGPT endpoint. Leave it unchanged.');
+  }
+
+  lines[index] = `${match[1]}${JSON.stringify(url)}${match[3]}`;
+  return lines.join('\n');
+}
+
+/** Temporarily routes Codex directly to ChatGPT while retaining the managed route for Start. */
+export function pauseRoute(text) {
+  return updateManagedRoute(text, DIRECT_ROUTE);
+}
+
+/** Restores a paused managed route after the bridge has been verified healthy. */
+export function resumeRoute(text, url) {
+  if (!isBridgeRoute(url)) throw new Error('The bridge route must use its authenticated loopback endpoint.');
+  return updateManagedRoute(text, url);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   const [file, route, mode, bridgeHome] = process.argv.slice(2);
   let url = route;
-  if (mode === 'local') {
+  if (mode === 'local' || mode === 'resume') {
     const auth = readLocalAuth(bridgeHome);
     const endpoint = new URL(route);
     endpoint.pathname = `/${auth.token}${endpoint.pathname}`;
     url = endpoint.href;
   }
   const original = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const updated = configureRoute(original, url, mode === 'remove');
-  if (mode !== 'check' && updated !== original) {
+  const updated = mode === 'pause' || mode === 'pause-check'
+    ? pauseRoute(original)
+    : mode === 'resume'
+      ? resumeRoute(original, url)
+      : configureRoute(original, url, mode === 'remove');
+  if (mode !== 'check' && mode !== 'pause-check' && updated !== original) {
     if (fs.readFileSync(file, 'utf8') !== original) throw new Error('Codex config changed during setup; retry without overwriting it.');
-    const backup = `${file}.bak-ccb-${Date.now()}`;
-    fs.copyFileSync(file, backup);
-    fs.chmodSync(backup, 0o600);
+    if (mode !== 'pause' && mode !== 'resume') {
+      const backup = `${file}.bak-ccb-${Date.now()}`;
+      fs.copyFileSync(file, backup);
+      fs.chmodSync(backup, 0o600);
+    }
     fs.writeFileSync(`${file}.ccb-tmp`, updated, { mode: 0o600 });
     fs.renameSync(`${file}.ccb-tmp`, file);
   }

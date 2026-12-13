@@ -40,7 +40,7 @@ Download the Apple Silicon DMG from [GitHub Releases](https://github.com/daniele
 
 Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Point at a provider, or click it, to open its models, then use each switch to show or hide a model in the picker. Existing chats can keep using a hidden model's route. The bridge runs at login independently of the menu bar app.
 
-**Stop** asks for confirmation, then stops the service and keeps it stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Your Codex route and settings stay in place, so models in Codex, including GPT, are unavailable while the bridge is stopped. Stopping or restarting can interrupt active turns.
+**Stop** asks for confirmation, stops the service and switches the managed Codex route back to ChatGPT's direct endpoint. Quit and reopen Codex to remove Grok and Claude from its picker and use OpenAI directly. The bridge stays stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Start verifies the service, then restores the bridge route; quit and reopen Codex to load its models again. Stopping or restarting can interrupt active turns.
 
 ### Notifications
 
@@ -134,8 +134,8 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge remove <name>` | Hide one model ID or all models for `claude` or `grok` from the picker. Existing chats can still use those routes. |
 | `codexbridge hide <id>` | Hide one model ID from the picker, even when it is also a provider's name. Existing chats can still use its route. |
 | `codexbridge show <id>` | Show one hidden model ID in the picker again, without contacting providers. Also ends an explicit `hidden` flag on that model. |
-| `codexbridge stop` | Stop the macOS bridge and keep it stopped, including after login, until `codexbridge start` or `codexbridge install`. Interrupts in-flight turns. |
-| `codexbridge start` | Start a stopped bridge and wait for it to respond. Leaves a running bridge alone. |
+| `codexbridge stop` | Stop the macOS bridge, restore Codex's direct ChatGPT route, and keep it stopped until `codexbridge start` or `codexbridge install`. Restart Codex to hide bridge models. Interrupts in-flight turns. |
+| `codexbridge start` | Start a stopped bridge, verify it, and restore its Codex route. Leaves a running bridge alone. |
 | `codexbridge restart` | Reload the installed macOS LaunchAgent and wait for the bridge to respond. Interrupts in-flight turns. |
 | `codexbridge status` | Show whether the bridge responds, with port, PID, uptime, and running revision when available. Read-only. |
 | `codexbridge doctor` | Check the launcher, running bridge, Codex route and configured provider executables. Read-only. |

@@ -13,6 +13,7 @@ import { parse } from 'smol-toml';
 import { probeBridge } from './health-probe.js';
 
 const label = 'com.codex-claude-bridge';
+const directRoute = 'https://chatgpt.com/backend-api/codex';
 const checkoutRoot = fileURLToPath(new URL('..', import.meta.url));
 const launchdPath = '/usr/bin:/bin:/usr/sbin:/sbin';
 
@@ -127,6 +128,15 @@ export function configuredRoutePort(codexHome, auth) {
   return port;
 }
 
+function usesDirectChatGPTRoute(codexHome) {
+  try {
+    const config = parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), { integersAsBigInt: true });
+    const provider = config.model_provider ?? 'openai';
+    const route = provider === 'openai' ? config.openai_base_url : config.model_providers?.[provider]?.base_url;
+    return route === directRoute;
+  } catch { return false; }
+}
+
 function bridgeDirectory(home, env, mac) {
   return (!mac && env.CODEX_CLAUDE_BRIDGE_HOME) || path.join(home, '.codex-claude-bridge');
 }
@@ -213,6 +223,7 @@ export async function diagnose({
   }
 
   const mac = platform === 'darwin';
+  const intentionallyStopped = mac && readDisabled() === true;
   const current = checkoutRevision(checkout);
   const launcher = findOnPath('codexbridge', env.PATH, platform);
   if (matchesLauncher(launcher, path.join(checkout, 'scripts/codexbridge.js'))) add('OK', `Launcher: ${launcher}`);
@@ -221,7 +232,7 @@ export async function diagnose({
 
   const service = mac ? readService() : null;
   const script = path.join(checkout, 'src/server.js');
-  if (mac && !service && readDisabled()) add('FAIL', 'Bridge was stopped on purpose. Run codexbridge start to start it.');
+  if (mac && !service && intentionallyStopped) add('INFO', 'Bridge was stopped on purpose. Run codexbridge start to start it.');
   else if (mac && !service) add('FAIL', 'Bridge LaunchAgent is not running. Run bash ./scripts/install.sh from this checkout.');
   else if (service && !sameFile(service.script, script)) {
     add('FAIL', 'Bridge LaunchAgent uses another checkout. Run bash ./scripts/install.sh from this checkout when chats are idle.');
@@ -252,9 +263,14 @@ export async function diagnose({
   }
 
   let routePort;
+  let routePaused = false;
   if (auth) {
     try { routePort = configuredRoutePort(codexHome, auth); }
-    catch { add('FAIL', 'Codex route is missing, unreadable or points elsewhere. Check the selected provider in config.toml before reinstalling.'); }
+    catch {
+      routePaused = intentionallyStopped && usesDirectChatGPTRoute(codexHome);
+      if (routePaused) add('OK', 'Codex uses ChatGPT directly while the bridge is stopped.');
+      else add('FAIL', 'Codex route is missing, unreadable or points elsewhere. Check the selected provider in config.toml before reinstalling.');
+    }
   }
 
   const ports = new Set([routePort, bridge?.port].filter(Boolean));
@@ -263,7 +279,8 @@ export async function diagnose({
     if (service && health === null) add('WARN', 'The legacy listener proved installation identity, but its ownership by the LaunchAgent is unverified.');
     if (listenerPort) {
       add('OK', `Bridge health: responding on port ${listenerPort}.`);
-      if (routePort === listenerPort) {
+      if (intentionallyStopped && routePaused) add('FAIL', 'A bridge listener is still responding after the intentional stop. Check which process owns it.');
+      else if (routePort === listenerPort) {
         if (service && health === null) add('INFO', 'Codex route reaches the verified legacy listener.');
         else add('OK', 'Codex route matches this installation.');
         if (bridge && routePort !== bridge.port) {
@@ -275,15 +292,17 @@ export async function diagnose({
       } else if (routePort) {
         add('FAIL', `Codex route uses port ${routePort}, but the bridge answered on ${listenerPort}. Point Codex at the running bridge port.`);
       }
-    } else if (ports.size) {
+    } else if (ports.size && !(intentionallyStopped && routePaused)) {
       add('FAIL', wrongPid
         ? 'The verified listener differs from the LaunchAgent. Check which bridge process owns the configured port.'
         : 'Could not verify the bridge listener. Check the bridge log and restart the service when chats are idle.');
+    } else if (intentionallyStopped && routePaused) {
+      add('INFO', 'No bridge listener is active; the managed models are out of Codex until you start the bridge.');
     }
   }
 
   const running = validRevision(health?.runtime?.revision) ? health.runtime : null;
-  if (health === null) add('WARN', 'Running revision and model routes are unavailable. This older bridge only verifies listener identity.');
+  if (health === null && !(intentionallyStopped && routePaused)) add('WARN', 'Running revision and model routes are unavailable. This older bridge only verifies listener identity.');
   else if (health && !running) add('WARN', 'Running revision unavailable. The service could not identify a Git checkout at startup.');
   else if (running) add('INFO', `Running revision: ${running.revision}${running.dirty ? ' (started with local source changes)' : ''}.`);
   if (current) {
@@ -292,7 +311,9 @@ export async function diagnose({
     else if (running?.dirty || current.dirty) add('WARN', 'Local source changes prevent an exact comparison of loaded code and checkout.');
   }
   if (health) checkProviders(add, health.providers, true);
-  else if (bridge) {
+  else if (bridge && intentionallyStopped && routePaused) {
+    add('INFO', 'Provider availability was not checked while the bridge is stopped.');
+  } else if (bridge) {
     const searchPath = mac ? service?.path || launchdPath : env.PATH;
     checkProviders(add, providerStatus(bridge, { PATH: searchPath }, bridge.models, { platform }), false);
   }
