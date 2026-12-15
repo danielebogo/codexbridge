@@ -318,6 +318,40 @@ test('Grok can use the native Codex workspace executor and keep its active ACP t
   assert.match(JSON.stringify(bridge.records().find((entry) => entry.mcpResult).mcpResult), /one\.txt/);
 });
 
+test('Grok waits for Codex confirmation before accessing a protected folder outside the project', { skip: process.platform !== 'darwin' }, async (t) => {
+  const bridge = await setup(t);
+  process.env.GROK_FIXTURE_MODE = 'mcp-call';
+  process.env.GROK_FIXTURE_TOOL = 'exec_command';
+  process.env.GROK_FIXTURE_TOOL_ARGS = JSON.stringify({ cmd: 'cat ~/Desktop/notes.txt' });
+  t.after(() => {
+    delete process.env.GROK_FIXTURE_TOOL;
+    delete process.env.GROK_FIXTURE_TOOL_ARGS;
+  });
+  const tools = [codexCodeMode, { type: 'function', name: 'request_user_input_async' },
+    { type: 'namespace', name: 'clock', tools: [{ type: 'function', name: 'sleep' }] }];
+  const send = async input => completed(await bridge.request(bridge.body(input, { tools }))).output;
+  const input = [message('Read the notes.')];
+
+  const first = await send(input);
+  const question = first.find(item => item.name === 'request_user_input_async');
+  assert.ok(question);
+  assert.ok(!first.some(item => item.type === 'custom_tool_call'));
+  const card = JSON.parse(question.arguments).questions[0];
+  assert.match(card.title, /Grok Build.*Desktop/);
+  const answer = { question: card.title, answer: 'Allow this turn' };
+  const history = [...input, ...first, { type: 'function_call_output', call_id: question.call_id, output: '{"accepted":true}' }];
+  const waiting = await send(history);
+  assert.deepEqual(waiting.map(item => item.name), ['sleep']);
+  history.push(...waiting, { type: 'function_call_output', call_id: waiting[0].call_id, output: 'Interrupted' },
+    message(`<send_user_message_question_reply>${JSON.stringify([answer])}</send_user_message_question_reply>`));
+  const next = await send(history);
+  const command = next.find(item => item.type === 'custom_tool_call');
+
+  assert.match(command.input, /cat ~\/Desktop\/notes.txt/);
+  await send([...history, ...next, { type: 'custom_tool_call_output', call_id: command.call_id, output: 'fixture notes' }]);
+  assert.match(JSON.stringify(bridge.records().find(entry => entry.mcpResult).mcpResult), /fixture notes/);
+});
+
 test('Grok compaction after a tool handoff returns a provider-qualified compaction item', async (t) => {
   const bridge = await setup(t);
   process.env.GROK_FIXTURE_MODE = 'mcp-call';

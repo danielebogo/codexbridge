@@ -1,6 +1,5 @@
 // Runs native Claude turns and compaction, retaining sessions while Codex executes offered tools.
 import { spawn, execFile } from 'node:child_process';
-import os from 'node:os';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +8,8 @@ import { buildClaudeUserMessage, makeMarker, QUESTION_WAIT_CALL_PREFIX } from '.
 import { describeToolUse, describeToolError } from './toolDisplay.js';
 import { diagnostics, logLifecycle } from './diagnostics.js';
 import { nativeSearchDenials } from './searchScope.js';
-import { protectedPath, protectedProjectMessage, providerCommand } from './providerPrivacy.js';
+import { providerWorkspace, providerCommand } from './providerPrivacy.js';
+import { folderAccess } from './folderAccess.js';
 import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
 import {
   CODEX_TOOLS_SERVER,
@@ -151,10 +151,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
   const provider = config.nativeProvider ?? 'claude';
   const label = provider === 'grok' ? 'Grok Build' : 'Claude Code';
   const providerNote = (text) => provider === 'grok' ? text.replaceAll('Claude Code', 'Grok Build').replaceAll('Claude', 'Grok') : text;
-  if (protectedPath(parsed.cwd)) {
-    stream.textDelta(protectedProjectMessage);
-    stream.closeOpen('final_answer');
-    stream.complete(usageObject());
+  const workspace = providerWorkspace(parsed.cwd);
+  if (workspace.error) {
+    stream.fail(workspace.error);
     return;
   }
   const caps = await claudeCapabilities(config.claudePath);
@@ -170,7 +169,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
   const permissionMode = parsed.planMode
     ? 'plan'
     : config.permissionModes[parsed.sandboxMode] || config.defaultPermissionMode;
-  let cwd = parsed.cwd && fs.existsSync(parsed.cwd) ? parsed.cwd : os.homedir();
+  let cwd = workspace.cwd;
   // Canonicalise the cwd (resolve symlinks). Claude reports tool file paths from its
   // own process.cwd(), which Node always resolves — on macOS /tmp and /var are
   // symlinks into /private, so a Codex cwd of /var/... yields file paths under
@@ -239,8 +238,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
             ? 'For executor options beyond cmd and workdir, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
             : '',
         ].filter(Boolean).join('\n')
-      : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
-    const hasNativeClock = provider === 'claude' && Array.isArray(codexTools) && codexTools.some((tool) =>
+      : workspace.isolated ? '' : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
+    const hasNativeClock = Array.isArray(codexTools) && codexTools.some((tool) =>
       tool?.type === 'namespace' && tool.name === 'clock' && Array.isArray(tool.tools) &&
       tool.tools.some((nested) => nested?.type === 'function' && nested.name === 'sleep'));
     const questionTool = catalog.get('request_user_input_async') ?? catalog.get('request_user_input'); // The desktop's async card works in every mode; the CLI's request_user_input is Plan-mode only.
@@ -249,17 +248,21 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     // macOS attributes native child processes to the bridge. Keep searches under
     // Codex approvals when possible, and restrict broad find calls on older clients.
     if (macClaude) {
-      if (workspaceTool) denied.push('Bash', 'Glob', 'Grep');
+      if (workspace.isolated) denied.push('Bash', 'Glob', 'Grep', 'Read', 'Write', 'Edit', 'NotebookEdit');
+      else if (workspaceTool) denied.push('Bash', 'Glob', 'Grep');
       else denied.push(...nativeSearchDenials());
     }
     if (denied.length) args.push('--disallowedTools', ...denied);
     const questionsNote = questionTool ? codexQuestionsNote(questionTool) : PLAIN_TEXT_QUESTIONS_NOTE;
     const searchNote = process.platform === 'darwin'
       ? [
+          workspace.isolated
+            ? 'The Codex project is in a protected folder. Your native working directory is an empty directory, unrelated to the project. Answer from the conversation whenever possible. Never inspect or modify the native working directory. For approved project operations use only the offered Codex tools with their original workspace, or ask for an attachment if unavailable.'
+            : '',
           'Limit searches to the project. Never scan the whole disk, home directory, user profiles, or mounted volumes. Locate dependencies using project manifests and package resolution.',
-          'Native processes cannot access Desktop, Documents, Downloads, Pictures, Music, Movies, cloud storage or mounted volumes. If a protected file is essential, explain why, name the exact file and operation, ask the user to attach it or approve that specific operation through Codex, and wait for their reply before accessing it.',
+          'For Desktop, Documents, Downloads, Pictures, Music, Movies, cloud storage or mounted volumes, name the exact file and operation first. Use Codex workspace tools, never native tools. Omit workdir for the current project and use explicit paths elsewhere. The bridge requests folder confirmation for protected workspace operations. If no confirmation is available, ask the user for the file and wait for their reply.',
           'Consent in chat does not change system permissions. Respect any refusal. Never seek broad access or retry a denied operation through another tool.',
-        ].join(' ')
+        ].filter(Boolean).join(' ')
       : '';
     const system = [providerNote(BRIDGE_NOTE), providerNote(questionsNote), catalog.size ? providerNote(CODEX_TOOLS_NOTE) : '', workspaceNote, searchNote, config.extraSystemPrompt, ...parsed.agentsMd, skills, parsed.codexMemory]
       .filter(Boolean)
@@ -269,6 +272,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     const env = { ...claudeEnvironment(parsed.threadId), ...config.nativeEnvironment };
     // Calls Claude makes to Codex's tools; each waits here until Codex returns its result.
     const queuedCodexCalls = [];
+    const nextCalls = process.platform === 'darwin'
+      ? folderAccess(workspace.isolated ? parsed.cwd : null, label, parsed.threadId ? questionTool : null)
+      : queue => queue.splice(0);
     let codexToolServer = null;
     if (catalog.size) {
       codexToolServer = new CodexToolServer(catalog, (call) => {
@@ -449,13 +455,13 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
         forgetCodexCalls(waiting.keys());
         waiting.clear();
         const [question] = calls;
-        if (parsed.threadId && hasNativeClock && calls.length === 1 && !queuedCodexCalls.length &&
+        if (parsed.threadId && hasNativeClock && calls.length === 1 && (question.accessRequest || (provider === 'claude' && !queuedCodexCalls.length)) &&
             !question.entry.namespace && question.entry.name === 'request_user_input_async' && !userText && !userAttachments.length) {
           const acknowledgement = codexOutputToMcp(outputs.get(question.callId));
           if (acknowledgement.length === 1 && /^\s*\{\s*"accepted"\s*:\s*true\s*\}\s*$/.test(acknowledgement[0].text ?? '')) {
             // The async tool acknowledges the card before the user answers. Codex's clock keeps this turn
             // active and wakes on input. Keep the original Claude MCP call pending until that result arrives.
-            queuedCodexCalls.push({
+            queuedCodexCalls.unshift({
               ...question,
               callId: rid(QUESTION_WAIT_CALL_PREFIX),
               entry: { name: 'sleep', namespace: 'clock', custom: false },
@@ -500,7 +506,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
             content.push({ type: 'text', text: `New messages arrived while the tool was running:\n\n${userText}` }); // Includes Codex agent messages; do not attribute another agent's instructions to the user.
             content.push(...userAttachments);
           }
-          call.reply(content);
+          if (call.accessRequest) call.accessRequest(content[0]?.text, userText, userAttachments);
+          else call.reply(content);
         });
         if (!steerAttempt) acknowledgeAgentMessages(agentMessageIds);
         for (const ev of heldEvents.splice(0)) handle(ev, true);
@@ -537,7 +544,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
         scheduleCodexHandoff();
         return;
       }
-      const calls = queuedCodexCalls.splice(0);
+      const calls = nextCalls(queuedCodexCalls);
+      if (!calls.length) return;
       finishWebSearches(ctx, stream);
       stream.closeOpen('commentary');
       // A marker lets a fresh Claude process resume this session if the bridge restarts before Codex replies.
@@ -734,12 +742,13 @@ export function handleEvent(ev, ctx, stream) {
 
 /** Runs Claude Code's /compact on a session (used when Codex asks to compact a Claude thread). */
 export async function compactSession({ config, sid, cwd, log, threadId, modelCfg, toolOutputs = [], fork = false }) {
-  if (protectedPath(cwd)) return { ok: false, sessionId: null, error: protectedProjectMessage };
+  const workspace = providerWorkspace(cwd);
+  if (workspace.error) return { ok: false, sessionId: null, error: workspace.error };
   const args = ['-p', '--resume', sid, ...(fork ? ['--fork-session'] : []), '--model', modelCfg.claudeModel, ...(modelCfg.speedArgs ?? []), '--output-format', 'json', ...(toolOutputs.length ? [] : ['/compact'])]; // Side chats can compact before their first ordinary turn; fork here too or the parent session is changed and reassigned.
   return new Promise((resolve) => {
     // stdin must be closed: `claude -p` waits for piped stdin otherwise.
     const child = spawn(...turnCommand(config, args), {
-      cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(),
+      cwd: workspace.cwd,
       env: { ...claudeEnvironment(threadId), ...config.nativeEnvironment },
       stdio: [toolOutputs.length ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });

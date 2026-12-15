@@ -178,6 +178,7 @@ export class CodexToolServer {
           callId: rid('call_ccb_'),
           entry,
           args,
+          rawArgs,
           toolUseId: params._meta?.['claudecode/toolUseId'],
           queuedAt: Date.now(),
           reply: (content) => send({ id, result: { content } }),
@@ -199,7 +200,7 @@ export class CodexToolServer {
 
 /** Remembers calls handed to Codex so its next request can resume the waiting Claude turn. */
 export function waitForCodexResults(calls, turn, marker) {
-  for (const call of calls) waitingCalls.set(call.callId, { turn, entry: call.entry, marker });
+  for (const call of calls) waitingCalls.set(call.callId, { turn, entry: call.entry, marker, accessRequest: Boolean(call.accessRequest) });
 }
 
 /** Forgets calls whose Claude process has ended. */
@@ -221,6 +222,7 @@ export function findCodexResults(input, threadId, provider = 'claude') {
     if (item?.type !== 'function_call_output' && item?.type !== 'custom_tool_call_output') return;
     const waiting = waitingCalls.get(item.call_id);
     if (!waiting || (waiting.turn.provider || 'claude') !== provider || (threadId && waiting.turn.threadId !== threadId)) return;
+    if (waiting.accessRequest && !threadId) return;
     turn = waiting.turn;
     lastOutput = index;
     outputs.set(item.call_id, item.output);

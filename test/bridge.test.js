@@ -14,6 +14,7 @@ import readline from 'node:readline';
 import vm from 'node:vm';
 import WebSocket from 'ws';
 import { chatDelivery, codexCodeMode } from './fixtures/codex-delegation.js';
+import { cancelWaitingCodexTurns } from '../src/codexTools.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-test-'));
 process.env.CODEX_CLAUDE_BRIDGE_HOME = tmp;
@@ -1393,17 +1394,37 @@ test('a Claude workspace command goes through the native Codex executor and retu
   assert.match(prompt, /tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec/);
 });
 
-test('macOS rejects protected working directories without starting a provider in a different project', { skip: process.platform !== 'darwin' }, async () => {
+// Failure modes: the chat is rejected before a question can be asked, a native
+// process enters the protected directory or home, or compaction loses its session.
+test('macOS protected chats can ask for a file, compact and resume outside the project', { skip: process.platform !== 'darwin' }, async (t) => {
   fs.rmSync(claudeLog, { force: true });
-  const input = [perms, envContext('/Volumes/fixture/project'), userMsg('Review the source.')];
-
-  const result = await request('/backend-api/codex/responses', {
+  t.mock.method(os, 'tmpdir', () => tmp);
+  const project = path.join(os.userInfo().homedir, 'Documents', 'Codex', 'fixture');
+  const env = envContext(project);
+  const input = [perms, env, userMsg('Hello')];
+  const send = (items) => request('/backend-api/codex/responses', {
     headers: { 'content-type': 'application/json', 'thread-id': 'protected-workspace' },
-    body: responsesBody('claude-opus-5-5', input),
+    body: responsesBody('claude-opus-5-5', items, { tools: [codexCodeMode, desktopQuestionTool] }),
   });
 
-  assert.match(result.data, /protected macOS folder/);
-  assert.equal(fs.existsSync(claudeLog), false);
+  const first = await send(input);
+  assert.match(first.data, /Done\./);
+  const compact = await send([...input, ...doneItems(first.data), { type: 'compaction_trigger' }]);
+  const continued = await send([env, ...doneItems(compact.data), userMsg('Continue')]);
+
+  assert.match(continued.data, /Done\./);
+  const [start, summary, next] = readClaudeLog();
+  assert.equal(path.dirname(start.cwd), fs.realpathSync(tmp));
+  assert.deepEqual(fs.readdirSync(start.cwd), []);
+  assert.equal(summary.cwd, start.cwd);
+  assert.ok(summary.args.includes('/compact'));
+  assert.equal(next.cwd, start.cwd);
+  assert.ok(next.args.includes('--resume'));
+  const prompt = start.args[start.args.indexOf('--append-system-prompt') + 1];
+  assert.match(prompt, /empty directory/);
+  assert.match(prompt, /confirmation/);
+  assert.match(prompt, /mcp__codex__exec_command/);
+  assert.ok(!prompt.includes(project));
 });
 
 test('macOS rejects an embedded whole-disk find before handing a command to Codex', { skip: process.platform !== 'darwin' }, async (t) => {
@@ -1665,6 +1686,57 @@ test('a new message without the tool results stops the waiting Claude turn befor
 
 const desktopQuestionTool = { type: 'function', name: 'request_user_input_async', description: 'Ask the user.', parameters: { type: 'object', properties: { questions: { type: 'array' } } } };
 const desktopClockTool = { type: 'namespace', name: 'clock', tools: [{ type: 'function', name: 'sleep', parameters: { type: 'object', properties: { duration_ms: { type: 'integer' } } } }] };
+
+// A card receipt, stale answer or denial must never execute the held command.
+for (const decision of ['Allow this turn', 'Deny', 'unrelated', 'new instruction']) {
+  test(`protected Codex workspace waits for a matching answer: ${decision}`, { skip: process.platform !== 'darwin' }, async (t) => {
+    t.mock.method(os, 'tmpdir', () => tmp);
+    process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+    process.env.FAKE_CODEX_TOOL = 'exec_command';
+    process.env.FAKE_CODEX_TOOL_ARGS = JSON.stringify({ cmd: 'cat notes.txt' });
+    t.after(() => {
+      delete process.env.FAKE_CLAUDE_SCENARIO;
+      delete process.env.FAKE_CODEX_TOOL;
+      delete process.env.FAKE_CODEX_TOOL_ARGS;
+    });
+    const headers = { 'content-type': 'application/json', 'thread-id': crypto.randomUUID() };
+    const tools = [codexCodeMode, desktopQuestionTool, desktopClockTool];
+    t.after(() => cancelWaitingCodexTurns(headers['thread-id']));
+    const history = [perms, envContext('/Volumes/fixture/project'), userMsg('Read the notes.')];
+    const send = async (...items) => {
+      history.push(...items);
+      const response = await request('/backend-api/codex/responses', { headers, body: responsesBody('claude-opus-5-5', history, { tools }) });
+      const output = doneItems(response.data);
+      history.push(...output);
+      return output;
+    };
+
+    const first = await send();
+    const question = first.find(item => item.name === 'request_user_input_async');
+    assert.ok(question);
+    assert.ok(!first.some(item => item.type === 'custom_tool_call'));
+    const card = JSON.parse(question.arguments).questions[0];
+    assert.match(card.title, /\/Volumes\/fixture\/project/);
+    const wait = await send({ type: 'function_call_output', call_id: question.call_id, output: '{"accepted":true}' });
+    assert.deepEqual(wait.map(item => item.name), ['sleep']);
+    const answer = { question: decision === 'unrelated' ? 'Different folder' : card.title, answer: decision === 'Deny' ? decision : 'Allow this turn' };
+    const next = await send(userMsg(`<send_user_message_question_reply>\n${JSON.stringify([answer])}\n</send_user_message_question_reply>`),
+      ...(decision === 'new instruction' ? [userMsg('Skip the notes and summarize the conversation.')] : []),
+      { type: 'function_call_output', call_id: wait[0].call_id, output: 'Interrupted' });
+
+    const command = next.find(item => item.type === 'custom_tool_call');
+    if (decision === 'Allow this turn') {
+      assert.match(command.input, /cat notes.txt/);
+      assert.ok(!command.input.includes('ccb-chat-'));
+      const final = await send({ type: 'custom_tool_call_output', call_id: command.call_id, output: 'fixture notes' });
+      assert.match(JSON.stringify(final), /fixture notes/);
+    } else {
+      assert.equal(command, undefined);
+      assert.match(JSON.stringify(next), /not approved/);
+      if (decision === 'new instruction') assert.match(JSON.stringify(next), /Skip the notes/);
+    }
+  });
+}
 
 test('Claude asks through the desktop question card, and the answer reaches it during a later tool result', async () => {
   process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';

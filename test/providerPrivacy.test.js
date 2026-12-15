@@ -4,7 +4,24 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { providerCommand, protectedPath } from '../src/providerPrivacy.js';
+import { providerCommand, protectedPath, providerWorkspace } from '../src/providerPrivacy.js';
+
+test('a protected workspace never falls back to home or a substituted temporary directory', { skip: process.platform !== 'darwin' }, t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-isolation-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => tmp);
+  const project = '/Volumes/fixture/project';
+  const first = providerWorkspace(project);
+  const other = providerWorkspace('/Volumes/fixture/other');
+  assert.notEqual(first.cwd, other.cwd);
+
+  fs.rmdirSync(first.cwd);
+  fs.symlinkSync(other.cwd, first.cwd);
+  const unsafe = providerWorkspace(project);
+
+  assert.ok(unsafe.error);
+  assert.equal(unsafe.cwd, undefined);
+});
 
 // Failure modes: direct access, inherited access from a helper, symlink traversal,
 // path text interpreted as profile syntax, and accidental denial of a normal project.
