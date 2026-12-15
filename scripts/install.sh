@@ -120,4 +120,4 @@ enable_request_compression = false $TAG
   say "disabled Codex request compression (Node $("$NODE" -v) has no zstd)"
 fi
 
-say "Done. Quit and reopen the Codex app, then choose a detected Claude or Grok model in the model picker."
+say "Done. Quit and reopen the Codex app, then choose a detected Claude, Grok or Gemini model in the model picker."

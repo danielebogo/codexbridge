@@ -1,20 +1,19 @@
 // Provider dispatch reuses native process/tool lifecycle while keeping CLI protocols and durable sessions separate.
-import { fileURLToPath } from 'node:url';
-import { runClaudeTurn, compactSession, hasActiveClaudeTurns } from './claudeRunner.js';
-import { fastModelForRoute } from './modelConfig.js';
+import { acpAdapterPath, runClaudeTurn, compactSession, hasActiveClaudeTurns } from './claudeRunner.js';
+import { fastModelForRoute, providerCommands } from './modelConfig.js';
 
 // Failure modes: unsupported provider, missing native model, foreign session ownership,
 // and a Grok fork compaction that cannot safely mutate its parent's native session.
 export function providerForModel(model) {
   const provider = model.provider ?? 'claude';
-  if (!['claude', 'grok'].includes(provider)) throw new Error(`Unsupported provider: ${provider}.`);
+  if (typeof provider !== 'string' || !Object.hasOwn(providerCommands, provider)) throw new Error(`Unsupported provider: ${provider}.`);
   return provider;
 }
 
 /** Leaves existing Claude state keys intact and isolates other providers even when native IDs coincide. */
 export function providerState(state, provider) {
   if (provider === 'claude') return state;
-  if (provider !== 'grok') throw new Error(`Unsupported provider: ${provider}.`);
+  providerForModel({ provider });
   const key = (sid) => sid == null ? sid : `${provider}:${sid}`;
   return {
     file: state.file,
@@ -42,9 +41,11 @@ export function nativeRuntime(config, modelCfg, serviceTier) {
     config: {
       ...config,
       nativeProvider: provider,
-      ...(provider === 'grok' ? {
-        claudePath: fileURLToPath(new URL('./grokBridgeCli.js', import.meta.url)),
-        nativeEnvironment: { CODEX_BRIDGE_GROK_PATH: config.grokPath || 'grok' },
+      ...(provider !== 'claude' ? {
+        claudePath: acpAdapterPath,
+        nativeEnvironment: provider === 'antigravity'
+          ? { CODEX_BRIDGE_PROVIDER: provider, CODEX_BRIDGE_AGY_PATH: config.agyPath || 'agy' }
+          : { CODEX_BRIDGE_PROVIDER: provider, CODEX_BRIDGE_GROK_PATH: config.grokPath || 'grok' },
       } : {}),
     },
     modelCfg: { ...modelCfg, claudeModel: fast ? fastModel : model, speedArgs },

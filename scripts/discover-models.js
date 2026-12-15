@@ -9,12 +9,12 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { modelsFromConfig } from '../src/modelConfig.js';
+import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
 import { withConfigLock } from './config-lock.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const LABELS = { claude: 'Claude Code', grok: 'Grok' };
+const LOGIN = { claude: 'Run claude auth login if needed.', grok: 'Sign in with the Grok CLI if needed.', antigravity: 'Run agy login if needed.' };
 const LIMIT = 1024 * 1024;
 const DISCOVERY_ATTEMPTS = 3;
 
@@ -62,7 +62,7 @@ async function probe(executable, args, options, onMessage, initial) {
       for (const key of Object.keys(env)) {
         if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_') || ['CLAUDE_CONFIG_DIR', 'CLAUDECODE'].includes(key)) delete env[key];
       }
-      try { child = spawn(...providerCommand(executable, args), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      try { child = spawn(...providerCommand(executable, args), { cwd, env: options.agy ? antigravityEnvironment(env) : env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { return reject(new Error(unavailable)); }
       if (!child.pid) {
         // Nothing was launched, and Node may not have created its streams either.
@@ -109,10 +109,12 @@ async function probe(executable, args, options, onMessage, initial) {
         // sandbox-exec reports a failed exec via EX_OSERR rather than Node's spawn error.
         if (process.platform === 'darwin' && code === 71) return finish(new Error(unavailable));
         if (!onMessage && code === 0) {
+          if (options.agy) return finish(null, buffer);
           try { finish(null, JSON.parse(buffer)); }
           catch { finish(new Error('CLI returned invalid discovery JSON.')); }
         } else finish(new Error('CLI discovery failed; update the CLI and check its login.'));
       });
+      if (options.agy) child.stdin.end();
       if (initial) send(initial);
     });
   } finally {
@@ -150,6 +152,25 @@ function normalizeModels(provider, entries) {
   return models;
 }
 
+// agy models lists one tab-separated row per effort. ACP selects the base
+// model and thought level separately, so the picker needs one route per model.
+function antigravityModels(output) {
+  const models = new Map();
+  for (const line of output.split(/\r?\n/)) {
+    const [id, label] = line.split('\t');
+    const match = /^(gemini-[a-z0-9][a-z0-9.-]*)-(low|medium|high|xhigh)$/.exec(id);
+    if (!match) continue;
+    const [, model, effort] = match;
+    const displayName = label?.replace(/\s+\((?:low|medium|high|xhigh)\)$/i, '').trim();
+    if (!displayName) throw new Error('CLI returned an invalid Gemini catalog.');
+    if (!models.has(model)) models.set(model, { slug: model, model, displayName, provider: 'antigravity', discovered: true, reasoningEfforts: [] });
+    const route = models.get(model);
+    route.reasoningEfforts = EFFORTS.filter((level) => level === effort || route.reasoningEfforts.includes(level));
+  }
+  if (!models.size) throw new Error('CLI returned no selectable Gemini models.');
+  return [...models.values()];
+}
+
 /** Reads the CLI's own model catalog, using its existing login without inference. */
 export async function discoverProvider(provider, executable, options = {}) {
   try {
@@ -163,6 +184,11 @@ export async function discoverProvider(provider, executable, options = {}) {
       }, { type: 'control_request', request_id: 'catalog', request: { subtype: 'initialize', hooks: {} } });
       return normalizeModels(provider, models);
     }
+    if (provider === 'antigravity') {
+      const agy = { ...options, agy: true };
+      await probe(executable, ['login', '--status'], agy);
+      return antigravityModels(await probe(executable, ['models'], agy));
+    }
     if (provider !== 'grok') throw new Error('Unsupported provider.');
     let models;
     return await probe(executable, ['agent', '--no-leader', 'stdio'], options, (message, send, finish) => {
@@ -175,15 +201,20 @@ export async function discoverProvider(provider, executable, options = {}) {
       } else finish(null, models);
     }, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-bridge-model-discovery', version: '1' } } });
   } catch (error) {
-    throw new Error(`${LABELS[provider] ?? 'Provider'}: ${error.message} ${provider === 'claude' ? 'Run claude auth login if needed.' : 'Sign in with the Grok CLI if needed.'}`);
+    throw new Error(`${LABELS[provider] ?? 'Provider'}: ${error.message} ${LOGIN[provider] ?? ''}`);
   }
 }
 
 function findExecutable(provider, config, options) {
   const env = options.env ?? process.env;
-  const override = env[`CODEX_CLAUDE_BRIDGE_${provider.toUpperCase()}`];
+  const command = providerCommands[provider];
+  const override = env[`CODEX_CLAUDE_BRIDGE_${command.toUpperCase()}`];
   const home = options.home ?? os.homedir();
-  const candidates = override ? [override] : [config[`${provider}Path`], ...(env.PATH ?? '').split(path.delimiter).filter(Boolean).map((directory) => path.join(directory, provider)), path.join(home, provider === 'grok' ? '.grok/bin/grok' : '.local/bin/claude')];
+  const candidates = override ? [override] : [
+    config[`${command}Path`],
+    ...(env.PATH ?? '').split(path.delimiter).filter(Boolean).map((directory) => path.join(directory, command)),
+    path.join(home, provider === 'grok' ? '.grok/bin' : '.local/bin', command),
+  ];
   for (const candidate of candidates) {
     if (!candidate || protectedPath(candidate)) continue;
     try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return path.resolve(candidate); } catch { /* Try the next known location. */ }
@@ -193,7 +224,7 @@ function findExecutable(provider, config, options) {
 
 /** Reads each ready provider's catalog. A provider that is not ready reports a warning instead of models. */
 export async function discoverProviders(config, options = {}) {
-  return Promise.all(['claude', 'grok'].map(async (provider) => {
+  return Promise.all(Object.keys(providerCommands).map(async (provider) => {
     const executable = findExecutable(provider, config, options);
     if (!executable) return { provider, warning: `${LABELS[provider]} CLI not found; skipped.` };
     try { return { provider, executable, models: await discoverProvider(provider, executable, options) }; }
@@ -220,7 +251,7 @@ function readInstallation(configFile, port) {
 async function discoverInstallation(configFile, port, options) {
   const installation = readInstallation(configFile, port);
   const results = await discoverProviders(installation.config, options);
-  if (!results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code or Grok, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
+  if (!results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok or Google Antigravity, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   return { installation, results };
 }
 
@@ -234,11 +265,14 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
   const available = results.filter((result) => result.models);
   const providers = new Set(available.map((result) => result.provider));
   // Existing implicit defaults are real routes too. Retain them during migration;
-  // on a fresh Grok-only installation don't invent a visible Claude catalog.
+  // on a fresh installation only list providers that answered successfully.
   const models = (exists || config.models !== undefined ? previous : previous.filter((model) => providers.has(model.provider ?? 'claude'))).map((model) => ({ ...model, ...(config.models === undefined ? { discovered: true } : {}) }));
-  for (const model of models) if (model.discovered) model.discoveryHidden = true;
+  // A failed probe cannot confirm that a previously discovered model was retired.
+  for (const model of models) {
+    if (model.discovered && (config.models === undefined || providers.has(model.provider ?? 'claude'))) model.discoveryHidden = true;
+  }
   for (const result of available) {
-    config[`${result.provider}Path`] = result.executable;
+    config[`${providerCommands[result.provider]}Path`] = result.executable;
     for (const model of result.models) {
       const matches = models.filter((old) => (old.provider ?? 'claude') === model.provider && (old.model ?? old.claudeModel) === model.model);
       if (matches.length) {

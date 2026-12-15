@@ -213,6 +213,18 @@ struct BridgeMonitorTests {
         #expect(monitor.newModels.isEmpty)
     }
 
+    /// Checks that a new provider's first catalog stays silent and later additions are attributed to it.
+    @Test func test_discovery_antigravity_announcesOnlyNewModels() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus")])
+        await discover(monitor, [catalog("antigravity", "gemini")])
+
+        await discover(monitor, [catalog("antigravity", "gemini", "carbon")])
+
+        #expect(notifier.announcedModels == [["carbon"]])
+        #expect(monitor.newModels.map(\.id) == [.init(provider: "antigravity", model: "carbon")])
+    }
+
     @Test func test_discovery_newModels_areAnnouncedTogetherOnce() async {
         let monitor = makeMonitor()
         await discover(monitor, [catalog("claude", "opus"), catalog("grok", "grok-4")])

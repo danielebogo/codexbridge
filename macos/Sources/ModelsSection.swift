@@ -19,9 +19,10 @@ struct ModelsSection: View {
         VStack(alignment: .leading, spacing: 8) {
             if !newModels.isEmpty { announcement }
             if providers.isEmpty {
-                Text("Sign in to Claude Code or Grok, then add models.")
+                Text("Sign in to Claude Code, Grok or Google Antigravity, then add models.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 2)
             } else {
                 Text("Providers")

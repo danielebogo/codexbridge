@@ -1,6 +1,13 @@
 /// A provider and the models configured for it.
 struct BridgeProvider: Identifiable {
-    /// The provider's identifier in the bridge configuration, such as `claude` or `grok`.
+    /// Display names shared by model controls and the list of supported folder grant providers.
+    static let names = [
+        "claude": "Claude Code",
+        "grok": "Grok",
+        "antigravity": "Google Antigravity"
+    ]
+
+    /// The provider's identifier in the bridge configuration.
     let id: String
 
     /// The name shown to the user.

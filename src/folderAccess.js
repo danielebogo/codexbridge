@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { providerLabels } from './modelConfig.js';
 import { rid } from './responsesStream.js';
 import { mentionedFolders, protectedPath } from './providerPrivacy.js';
 import { hasGrant, saveGrant } from './folderGrants.js';
@@ -44,7 +45,7 @@ function requestedFolders(call, project) {
 
 /** Only a single operation can consume a one-time approval, even in a parallel batch. */
 export function folderAccess(project, provider, questionTool, { threadId, home } = {}) {
-  const label = provider === 'grok' ? 'Grok Build' : 'Claude Code';
+  const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
   const scope = { provider, threadId, home };
   const denied = new Set();
   const once = new WeakMap();

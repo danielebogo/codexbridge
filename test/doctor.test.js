@@ -16,6 +16,7 @@ const route = { slug: 'grok-fixture', displayName: 'Grok fixture', provider: 'gr
 const availableProviders = {
   grok: { executable: true, models: 1, selectable: 1 },
   claude: { executable: false, models: 0, selectable: 0 },
+  antigravity: { executable: false, models: 0, selectable: 0 },
 };
 
 function fixture(t, { credentials = true, bridgeDirectory = '.codex-claude-bridge' } = {}) {
@@ -125,6 +126,7 @@ test('test_doctor_healthyInstall_checksLocalHealthWithoutChangingStateOrLaunchin
   assert.equal(result.exitCode, 0, output(result));
   assert.match(output(result), /grok/i);
   assert.match(output(result), /Claude Code:.*optional/i);
+  assert.match(output(result), /Google Antigravity:.*optional/i);
   assert.doesNotMatch(output(result), new RegExp(f.localAuth.token));
   assert.equal(requests.length, 2);
   assertDoctorChallenge(requests[0], f.localAuth.token);
@@ -133,6 +135,18 @@ test('test_doctor_healthyInstall_checksLocalHealthWithoutChangingStateOrLaunchin
   assert.equal(requests[0].socket, requests[1].socket);
   assert.deepEqual([f.configFile, f.authFile, f.codexConfig].map((file) => fs.readFileSync(file, 'utf8')), before);
   assert.equal(fs.existsSync(f.launchRecord), false);
+});
+
+test('test_doctor_preAntigravityListener_doesNotRequireOptionalGoogleStatus', async (t) => {
+  const f = fixture(t);
+  const { claude, grok } = availableProviders;
+  const { port } = await listen(t, f, { providers: { claude, grok } });
+  configure(f, port);
+
+  const result = await diagnoseFixture(f);
+
+  assert.equal(result.exitCode, 0, output(result));
+  assert.match(output(result), /Google Antigravity:.*restart/i);
 });
 
 test('test_doctor_legacyListener_acceptsIdentityWithoutSendingAuthenticatedHealth', async (t) => {
@@ -242,6 +256,16 @@ test('test_findOnPath_windowsBatchShim_isNotANativeExecutable', (t) => {
     assert.equal(findOnPath(name, f.serviceBin, 'win32'), undefined);
     assert.equal(findOnPath(shim, f.serviceBin, 'win32'), undefined);
   }
+});
+
+test('test_providerStatus_antigravity_countsHiddenRoutesAndChecksConfiguredAgyWithoutRunningIt', (t) => {
+  const f = fixture(t);
+  const config = { agyPath: path.join(f.serviceBin, 'grok'), models: [{ provider: 'antigravity', hidden: true }] };
+
+  const { antigravity } = providerStatus(config, { PATH: '/missing' });
+
+  assert.deepEqual(antigravity, { executable: true, models: 1, selectable: 0 });
+  assert.equal(fs.existsSync(f.launchRecord), false);
 });
 
 test('test_providerStatus_withoutPosixPath_usesNodeDefaultAndMarksEmptyPathConditional', { skip: process.platform === 'win32' }, () => {

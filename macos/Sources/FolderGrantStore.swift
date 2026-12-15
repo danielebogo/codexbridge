@@ -67,7 +67,7 @@ actor FolderGrantStore {
             data.count <= 65536,
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let provider = json["provider"] as? String,
-            ["claude", "grok"].contains(provider),
+            BridgeProvider.names[provider] != nil,
             let folder = json["folder"] as? String,
             folder.hasPrefix("/"),
             json["threadId"] is NSNull || (json["threadId"] as? String)?.isEmpty == false

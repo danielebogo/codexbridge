@@ -2,9 +2,11 @@
 // the new user prompt, context from other models, cwd, permissions, AGENTS.md, and
 // where the last bridged turn ended.
 
+import { providerCommands } from './modelConfig.js';
+
 export const MARKER_PREFIX = 'ccb:v1:';
 const PROVIDER_MARKER_PREFIX = 'ccb:v2:';
-const NATIVE_PROVIDERS = new Set(['claude', 'grok']);
+const NATIVE_PROVIDERS = new Set(Object.keys(providerCommands));
 export const ACTIVITY_ID_PREFIX = 'msg_ccb_activity_';
 export const QUESTION_WAIT_CALL_PREFIX = 'call_ccb_question_wait_';
 export const BRIDGE_ID_PREFIXES = ['msg_ccb_', 'rs_ccb_', 'ws_ccb_', 'cmp_ccb_', 'fc_ccb_', 'ctc_ccb_'];
@@ -202,7 +204,7 @@ export function isPromptMessage(item) {
  * @param {object} body Responses API request body from Codex
  * @param {(sid: string, turnId: string) => boolean} isLatestTurn
  * @param {(sid: string) => string[]} agentMessageIdsForSession IDs already sent to this native session
- * @param {{provider?: 'claude' | 'grok', resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider and an optional verified steer checkpoint
+ * @param {{provider?: 'claude' | 'grok' | 'antigravity', resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider and an optional verified steer checkpoint
  */
 export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude', resumeAfter = null } = {}) {
   const rawInput = Array.isArray(body.input) ? body.input : [];

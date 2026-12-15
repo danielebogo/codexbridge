@@ -1,23 +1,24 @@
 # Codex Bridge
 
-**Use Claude and Grok models inside the OpenAI Codex app.** The installer detects your signed-in **Claude Code** and **Grok** CLIs and adds their model catalogs next to GPT. Pick a model and that chat runs through its local CLI using your existing login. GPT requests still use your ChatGPT login, through the local bridge.
+**Use Claude, Grok and Gemini models inside the OpenAI Codex app.** The installer detects your signed-in **Claude Code**, **Grok** and **Google Antigravity** CLIs and adds their model catalogs next to GPT. Pick a model and that chat runs through its local CLI using your existing login. GPT requests still use your ChatGPT login, through the local bridge.
 
 ```
 Codex app ──► 127.0.0.1:18787 ──┬─ GPT model    → chatgpt.com over WebSocket or HTTP (your ChatGPT login)
                                 ├─ Claude model → `claude -p` (your Claude login)
-                                └─ Grok model   → `grok agent stdio` (your Grok login)
+                                ├─ Grok model   → `grok agent stdio` (your Grok login)
+                                └─ Gemini model → `agy acp` (your Google Antigravity login)
                                                    └─ Codex's own tools, run by Codex (see below)
 ```
 
 **How it works, in short:**
 
 1. The installer adds one line to `~/.codex/config.toml`, so Codex sends its model requests to a small local service instead of straight to OpenAI.
-2. The service adds your Claude models to Codex's model list.
-3. When you send a message, the service checks its model, including on an already-open WebSocket. GPT requests go on to OpenAI. Claude requests start your `claude` CLI in the chat's project folder.
-4. Claude Code's output is translated into the events Codex already shows: replies, thinking, tool steps and plans. Claude edits the real files, so its changes appear in Codex's diff view as usual.
-5. Each Codex chat is tied to its own Claude Code session, so the next message carries on where the last one stopped.
+2. The service adds the models available through your signed-in CLIs to the Codex model list.
+3. When you send a message, the service checks its model, including on an already-open WebSocket. GPT requests go on to OpenAI. Other model requests start the corresponding provider CLI.
+4. The bridge translates provider output into Codex replies, reasoning and tool activity.
+5. Each Codex chat keeps its own provider session, so the next message carries on where the last one stopped.
 
-While Claude or Grok is working, Codex can show the activities reported by the provider directly in the conversation. These include files being read or edited, searches, commands, and context compaction when reported. Tools executed by Codex and supported web searches keep their native Codex entries.
+While Claude, Grok or Gemini is working, Codex can show the activities reported by the provider directly in the conversation. These include files being read or edited, searches, commands, and context compaction when reported. Tools executed by Codex and supported web searches keep their native Codex entries.
 
 For WebSocket follow-ups, Codex may send only the new message plus `previous_response_id`. The bridge retains the latest Claude response context on that connection and expands this reference before resuming Claude. This preserves earlier messages, the project folder, and permission instructions. The cache stays in memory, is separate for each connection, and disappears when the connection closes. An unknown reference returns `previous_response_not_found` so the client can resend full history rather than silently start an empty session.
 
@@ -25,13 +26,13 @@ If you steer an active Claude turn, the bridge resumes the same Claude Code sess
 
 Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and MCP servers. Codex is the window. The bridge, a small local service named `codex-claude-bridge`, relays Codex's OpenAI authentication headers without persisting them. For Claude it runs the official `claude` binary using its existing login. A separate private local capability authenticates access to the bridge.
 
-> Unofficial side project. Not affiliated with or endorsed by OpenAI or Anthropic. You're responsible for using each service within its terms.
+> Unofficial side project. Not affiliated with or endorsed by OpenAI, Anthropic, xAI or Google. You're responsible for using each service within its terms.
 
 ## Requirements
 
 - macOS (the installer uses a LaunchAgent; see [Other platforms](#other-platforms))
 - The **Codex** app (or Codex CLI), signed in with ChatGPT
-- At least one provider CLI installed and signed in: **Claude Code** (`claude auth login`) or **Grok Build** (`grok`). You can use Grok without installing Claude.
+- At least one provider CLI installed and signed in: **Claude Code** (`claude auth login`), **Grok Build** (`grok`) or **Google Antigravity** (`agy login`).
 - For CLI setup, **Node.js 22.15+** (Node 20+ works too; the installer then turns off Codex's request compression, which older Node can't decode)
 
 ## macOS menu bar app (Apple Silicon)
@@ -40,13 +41,13 @@ Download the Apple Silicon DMG from [GitHub Releases](https://github.com/daniele
 
 Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Point at a provider, or click it, to open its models, then use each switch to show or hide a model in the picker. Existing chats can keep using a hidden model's route. The bridge runs at login independently of the menu bar app.
 
-**Stop** asks for confirmation, stops the service and switches the managed Codex route back to ChatGPT's direct endpoint. Quit and reopen Codex to remove Grok and Claude from its picker and use OpenAI directly. The bridge stays stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Start verifies the service, then restores the bridge route; quit and reopen Codex to load its models again. Stopping or restarting can interrupt active turns.
+**Stop** asks for confirmation, stops the service and switches the managed Codex route back to ChatGPT's direct endpoint. Quit and reopen Codex to remove bridge models from its picker and use OpenAI directly. The bridge stays stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Start verifies the service, then restores the bridge route; quit and reopen Codex to load its models again. Stopping or restarting can interrupt active turns.
 
 ### Notifications
 
 Choose **Turn On** next to **Notifications** in the panel to let Codex Bridge notify you while the menu bar app is open:
 
-- **New models.** The app reads the Claude Code and Grok catalogs a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens **Models**, where you decide whether to choose **Add Models**. These checks read metadata only and change no settings.
+- **New models.** The app reads the catalogs of installed providers a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens **Models**, where you decide whether to choose **Add Models**. These checks read metadata only and change no settings.
 - **Bridge not responding.** The app checks the bridge every minute and notifies you once after two failed checks in a row. A bridge you stopped yourself is not reported.
 
 The panel shows the same information when notifications are off. Quitting the menu bar app ends these checks and leaves the bridge running.
@@ -103,15 +104,15 @@ For a release that supports in-app updates, upload the ZIP produced by `bash mac
 git clone https://github.com/danielebogo/codexbridge.git && cd codexbridge && bash ./scripts/install.sh
 ```
 
-Already cloned? Run `bash ./scripts/install.sh` once from the checkout. Setup registers `codexbridge` in `~/.local/bin`, so subsequent commands work from any directory. No model JSON editing or separate Grok setup in the bridge is needed.
+Already cloned? Run `bash ./scripts/install.sh` once from the checkout. Setup registers `codexbridge` in `~/.local/bin`, so subsequent commands work from any directory. The bridge discovers models automatically.
 
-Then **quit Codex completely (Cmd+Q) and reopen it**. Open the model picker: the detected Claude/Grok models are listed after GPT. Pick one and send a message. Provider installation and login are prerequisites; setup reports a missing or logged-out CLI and can continue with another ready provider. If neither is ready, it stops before changing the service or Codex route.
+Then **quit Codex completely (Cmd+Q) and reopen it**. Open the model picker: the detected Claude, Grok and Gemini models are listed after GPT. Pick one and send a message. Provider installation and login are prerequisites; setup reports a missing or logged-out CLI and can continue with another ready provider. If none is ready, it stops before changing the service or Codex route.
 
 The installer:
 
-1. Finds `node` and any installed Claude/Grok CLIs, including configured executable paths and common installation locations.
+1. Finds `node` and any installed provider CLIs, including configured executable paths and common installation locations.
 2. Installs the bridge's Node dependency with `npm ci`.
-3. Reads each ready CLI's model catalog without sending a prompt, then writes `~/.codex-claude-bridge/config.json`. Claude aliases are pinned to their resolved model IDs (update older CLIs that omit these); Grok uses the ACP model IDs and capabilities.
+3. Reads each ready CLI's model catalog without sending a prompt, then writes `~/.codex-claude-bridge/config.json`. Claude aliases are pinned to their resolved model IDs (update older CLIs that omit these); Grok uses the ACP model IDs and capabilities. Antigravity groups Gemini effort variants under one model.
 4. Starts a background service on `127.0.0.1:18787` that runs at login and restarts if it crashes. Logs go to `~/Library/Logs/codex-claude-bridge.log`.
 5. Backs up `~/.codex/config.toml`, then configures the selected provider. The built-in OpenAI provider gets one line at the top:
    ```toml
@@ -131,7 +132,7 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge install` | Install or reinstall the bridge, discover models, and configure Codex. Restarts the service. |
 | `codexbridge add` | Discover new supported provider CLIs and refresh their model catalogs. Keeps the service and active turns running. |
 | `codexbridge list` | Show configured bridge model IDs, providers, and picker visibility. |
-| `codexbridge remove <name>` | Hide one model ID or all models for `claude` or `grok` from the picker. Existing chats can still use those routes. |
+| `codexbridge remove <name>` | Hide one model ID or all models for `claude`, `grok` or `antigravity` from the picker. Existing chats can still use those routes. |
 | `codexbridge hide <id>` | Hide one model ID from the picker, even when it is also a provider's name. Existing chats can still use its route. |
 | `codexbridge show <id>` | Show one hidden model ID in the picker again, without contacting providers. Also ends an explicit `hidden` flag on that model. |
 | `codexbridge stop` | Stop the macOS bridge, restore Codex's direct ChatGPT route, and keep it stopped until `codexbridge start` or `codexbridge install`. Restart Codex to hide bridge models. Interrupts in-flight turns. |
@@ -148,7 +149,7 @@ Run `codexbridge doctor` to compare this checkout with the running service, veri
 
 Use `codexbridge list` to copy an exact model ID, then run `codexbridge remove grok-4.7` to hide that model or `codexbridge remove grok` to hide the whole provider. Run `codexbridge show grok-4.7` to show one model again, or `codexbridge add` to restore all hidden models the provider lists, including matching manual routes. Only `codexbridge show` changes an explicit `hidden` flag. The picker reflects changes on its next catalog refresh.
 
-After installing and signing into Claude Code or Grok, run `codexbridge add`. It also refreshes models added by an existing provider. Codex sees the changes on its next model-catalog refresh. Discovery currently supports Claude Code and Grok; another provider needs its own bridge adapter.
+After installing and signing into any supported CLI, run `codexbridge add`. It also refreshes models added by an existing provider. Codex sees the changes on its next model-catalog refresh.
 
 The first installer run registers the command even if a provider still needs login. To register only the command from an existing checkout, run `node scripts/codexbridge.js setup`. If `~/.local/bin` is absent from your PATH, add `export PATH="$HOME/.local/bin:$PATH"` to your shell startup file (usually `~/.zshrc` on macOS) and open a new terminal. The launcher uses this checkout; keep it in place, or rerun setup after moving it. With Homebrew Node, the launcher and LaunchAgent use the stable path for the selected formula so they can start after Homebrew replaces its versioned binary.
 
@@ -156,13 +157,17 @@ The first installer run registers the command even if a provider still needs log
 
 ### Provider discovery and optional configuration
 
+For **Google Antigravity**, install the [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli), then run `agy login` in Terminal. In the menu bar app choose **Models → Add Models**, or run `codexbridge add`. Check `agy models` for the Gemini models and effort levels available to your account. For example, the variants of Gemini 4 Hydrogen appear as a single model with a reasoning selector. The bridge uses your existing CLI login and does not pass shell API keys to `agy`.
+
+Antigravity runs over ACP with the Codex tools offered for the current turn. The bridge declines native permission requests and checks the session, server and tool before approving an individual Codex MCP call. Codex still applies its own permissions. A side chat gets a separate native session. Compaction requires an existing session and an advertised `compact` command. If a model or reasoning level becomes unavailable, refresh the catalog and choose an available option.
+
 The bridge can also run Grok Build through its existing Grok login. Install and sign in to the official `grok` CLI separately. No API key is required by this adapter: it requests cached-token authentication and removes `XAI_API_KEY` from the child environment. Access and usage remain governed by your Grok account; a successful login or model listing does not establish your remaining quota.
 
 Run `codexbridge add` after installing or signing into another supported provider, or to refresh the available models. Discovery also runs during installation. The add command updates configuration without restarting the running bridge. It preserves unrelated settings, custom routes, custom slugs, and explicit `hidden` flags. Routes added by discovery use `discovered: true`; when no longer listed, they remain routable for existing chats with `discoveryHidden: true`, which hides their picker entry until discovery finds them again. Each discovery changes `catalogRevision`, which keeps an older discovery still in progress from overwriting it; you never need to edit it. Retired default routes such as Fable 5.1 remain hidden.
 
 Discovery uses Claude's persistent CLI login, ignoring terminal-only authentication and routing overrides that the background service would not inherit. Discovery reads metadata only. It does not send paid model prompts or test your remaining quota. Grok's fast variant appears as a separate choice if the CLI lists it; setup never selects it automatically. Context size and reasoning levels reported by the CLI are carried into the catalog.
 
-You can still edit the `models` array in `~/.codex-claude-bridge/config.json` for manual routes. Entries without `provider` remain Claude entries and accept the legacy `claudeModel` field. Explicit entries use `provider` (`claude` or `grok`) and `model`. A custom example is:
+You can still edit the `models` array in `~/.codex-claude-bridge/config.json` for manual routes. Entries without `provider` remain Claude entries and accept the legacy `claudeModel` field. Explicit entries use `provider` (`claude`, `grok` or `antigravity`) and `model`. A custom example is:
 
 ```json
 {
@@ -175,11 +180,11 @@ You can still edit the `models` array in `~/.codex-claude-bridge/config.json` fo
 
 `models` replaces the source defaults. The installer merges discovery into the effective list without duplicating a provider/model already represented by a manual route. A slug collision with another native model stops installation instead of reassigning that route. A live slug cannot change provider; add another slug and hide the old entry instead.
 
-Use `claudePath` or `grokPath` in that config, or `CODEX_CLAUDE_BRIDGE_CLAUDE` / `CODEX_CLAUDE_BRIDGE_GROK` during installation, for executables in custom locations. Model data and executable paths hot reload for future turns; active turns retain the configuration they started with. Other service settings need an idle restart. Use `codexbridge add` to refresh models; run `codexbridge install` while chats are idle when you need to reinstall the service.
+Use `claudePath`, `grokPath` or `agyPath` in that config, or `CODEX_CLAUDE_BRIDGE_CLAUDE`, `CODEX_CLAUDE_BRIDGE_GROK` or `CODEX_CLAUDE_BRIDGE_AGY` during installation, for executables in custom locations. Model data and executable paths hot reload for future turns; active turns retain the configuration they started with. Other service settings need an idle restart. Use `codexbridge add` to refresh models; run `codexbridge install` while chats are idle when you need to reinstall the service.
 
 The internal Grok adapter speaks ACP on stdin/stdout, translates its events into the shared native-turn stream, and supplies Codex MCP tools per session. Grok's native permission decisions are handled without interactive prompts; read-only/plan, workspace and full-access requests select the corresponding Grok sandbox profile. Codex-run tools continue through Codex's own approvals. Unknown permission requests are denied. Grok authentication errors stay on the Grok route and never reroute the prompt to Claude or GPT. Housekeeping calls still use GPT.
 
-Native session markers and on-disk ownership are provider-scoped. Switching between Claude and Grok starts a new native session with the available Codex history, using the existing history limits; it never passes one provider's session ID or pending tool result to the other. Same-provider follow-ups resume their native session. Grok forks start a separate session by replaying history because the observed ACP interface does not expose native forking. Send that fork a normal Grok message before compacting it; compaction cannot mutate its parent's session. Compaction requires an existing Grok session and the native `compact` command, and failures leave Codex's history intact.
+Native session markers and on-disk ownership are provider-scoped. Switching providers starts a new native session with the available Codex history, using the existing history limits; it never passes one provider's session ID or pending tool result to another. Same-provider follow-ups resume their native session. Grok forks start a separate session by replaying history because the observed ACP interface does not expose native forking. Send that fork a normal Grok message before compacting it; compaction cannot mutate its parent's session. Compaction requires an existing Grok session and the native `compact` command, and failures leave Codex's history intact.
 
 Grok token telemetry is preserved only when reported by ACP. A total token count is not converted into an invented input/output split or a context-meter estimate. Grok's native MCP timeout can be shorter than the bridge's 24-hour outer wait; its [documented default](https://docs.x.ai/build/settings/reference) is 6,000 seconds. A 24-hour native tool wait has not been verified.
 
@@ -233,7 +238,7 @@ Each Codex request lists the tools Codex offers its own models. The bridge gives
 2. Codex runs the tool with its own executor. That covers its approvals, tool cards, task and app tools inside `exec`, and turn metadata for Computer Use.
 3. Codex sends the result in its next request. The bridge passes it to the Claude process that is still waiting, and that process carries on in the new response.
 
-On macOS, the bridge launches Claude Code and Grok Build through `/usr/bin/sandbox-exec` for catalog checks, turns and compaction. The profile denies native reads and writes in Desktop, Documents, Downloads, Pictures, Music, Movies, the Photos folder under Library, iCloud Drive, Library/CloudStorage, /Volumes and /Network. Children inherit these restrictions, including in full access mode. If macOS cannot apply the profile the bridge does not retry without it. Other sandboxes that a CLI tries to start inside this one may fail.
+On macOS, the bridge launches Claude Code, Grok Build and Antigravity through `/usr/bin/sandbox-exec` for catalog checks, turns and compaction. The profile denies native reads and writes in Desktop, Documents, Downloads, Pictures, Music, Movies, the Photos folder under Library, iCloud Drive, Library/CloudStorage, /Volumes and /Network. Children inherit these restrictions, including in full access mode. If macOS cannot apply the profile the bridge does not retry without it. Other sandboxes that a CLI tries to start inside this one may fail.
 
 You can chat in a protected project. The native CLI starts in an empty directory, while Codex keeps your original workspace. When a workspace call needs a protected folder, Codex shows the provider and folder with four choices.
 
@@ -242,7 +247,7 @@ You can chat in a protected project. The native CLI starts in an empty directory
 - **Allow for this chat** remembers the folder for the same provider and conversation across turns and restarts.
 - **Always allow** remembers the folder for that provider across conversations.
 
-Open **Folder Access** in the menu bar app to see and revoke remembered permissions. Revocation applies to subsequent calls. The bridge keeps these decisions in private files under `~/.codex-claude-bridge/folder-grants`. Claude and Grok have separate grants.
+Open **Folder Access** in the menu bar app to see and revoke remembered permissions. Revocation applies to subsequent calls. The bridge keeps these decisions in private files under `~/.codex-claude-bridge/folder-grants`. Claude Code, Grok and Google Antigravity each have separate grants.
 
 For work outside the project, use an explicit working directory. Recognized commands targeting a temporary file, including saving and opening an HTML mockup, do not request unrelated project access. The bridge checks literal protected paths but cannot identify every path computed by scripts. Ambiguous commands and the general JavaScript executor can still trigger a project confirmation.
 
@@ -252,7 +257,7 @@ The bridge never changes macOS privacy settings. Codex applies its own approvals
 
 Outside Plan mode, when Codex offers a workspace executor on macOS, the bridge removes Claude's native Bash, Glob and Grep tools. Otherwise Claude receives targeted rules for broad `find` commands. The bridge rejects common disk and home scans in structured Codex shell calls. This check cannot evaluate arbitrary scripts or JavaScript inside `exec`.
 
-Outside Plan mode, Claude and Grok prefer Codex's workspace executor for ordinary file reads, searches, and shell commands when Codex offers it. The bridge marks the workspace command to load upfront in Claude Code so it can be selected from the first request. Consecutive reads, searches, and shell commands that Claude executes itself share a live activity block, with command and search details kept in the reasoning section. For delegated operations, Codex applies its sandbox and approvals and displays the native activity entries. Available provider tools depend on the platform and the offered Codex tools. Hosted tools such as Codex's web search are left out because Claude Code has its own. When Codex offers Computer Use this way, the bridge stops starting its direct Computer Use connection. Codex's own executor supplies the right task context for it, including the in-app browser. The direct connection is now only a fallback for requests that don't include those tools.
+Outside Plan mode, Claude and Grok prefer Codex's workspace executor for ordinary file reads, searches, and shell commands when Codex offers it. The bridge marks the workspace command to load upfront in Claude Code so it can be selected from the first request. Consecutive reads, searches, and shell commands that Claude executes itself share a live activity block, with command and search details kept in the reasoning section. For delegated operations, Codex applies its sandbox and approvals and displays the native activity entries. Available provider tools depend on the platform and the offered Codex tools. Hosted tools such as Codex's web search are left out because Claude Code has its own. When Codex offers Computer Use this way, the bridge stops starting its direct Computer Use connection. Codex's own executor supplies the right task context for it, including the in-app browser. The direct connection is a fallback for Claude and Grok when those tools are missing. Antigravity only receives tools offered by Codex.
 
 Other details:
 

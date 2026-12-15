@@ -53,3 +53,5 @@
 - A protected project directory must not prevent conversation. Keep the native provider out of the folder, let Codex run approved work in its original workspace, and test that showing a question card never counts as user consent.
 - A menu bar app can stay open across releases. Refresh stale release information when the panel opens, while letting explicit checks bypass the automatic interval.
 - Check the actual file target before requesting project access. Saving a preview and launching its viewer need separate permission decisions. Test the exact command and the executor schema offered by the client.
+- Validate provider-specific ACP tool names and effort selectors against the real CLI. Verify session continuity with a new process and a value available only through the test tool.
+- Record a native fork only after the provider confirms a separate session ID. Test rejected forks and incomplete compaction before replacing any conversation marker.

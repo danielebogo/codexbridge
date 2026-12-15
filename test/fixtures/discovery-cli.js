@@ -4,6 +4,20 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 const provider = path.basename(process.argv[1]);
+// agy is deliberately launched without the installer's shell overrides.
+if (provider === 'agy') {
+  const file = path.join(path.dirname(process.argv[1]), 'agy.json');
+  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {};
+  const args = process.argv.slice(2);
+  if (data.record) fs.appendFileSync(data.record, JSON.stringify({ args, env: Object.keys(process.env) }) + '\n');
+  if (args.join(' ') === 'login --status') {
+    process.stdout.write('private-account');
+    process.exit(data.loggedIn === false ? 1 : 0);
+  }
+  if (args.join(' ') !== 'models') process.exit(2);
+  process.stdout.write(data.catalog ?? 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n');
+  process.exit(0);
+}
 const fixture = JSON.parse(process.env.DISCOVERY_FIXTURE || '{}');
 // A path configures one of several executables for the same provider.
 let data = fixture[process.argv[1]] || fixture[provider] || {};

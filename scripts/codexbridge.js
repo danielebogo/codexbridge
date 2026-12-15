@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { withConfigLock } from './config-lock.js';
 import { publishInstallation, writeModelConfig } from './discover-models.js';
-import { modelsFromConfig } from '../src/modelConfig.js';
+import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { nodeRuntime } from './node-runtime.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -17,7 +17,7 @@ const HELP = `Usage:
   codexbridge install     Install or reinstall the bridge service
   codexbridge add         Discover newly installed providers and refresh models
   codexbridge list        List bridge model IDs and picker visibility
-  codexbridge remove <name>  Hide a model ID or provider (claude or grok) from the picker
+  codexbridge remove <name>  Hide a model ID or provider (claude, grok or antigravity) from the picker
   codexbridge hide <id>   Hide one model ID from the picker
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge start       Start the bridge and restore its Codex route
@@ -28,7 +28,7 @@ const HELP = `Usage:
   codexbridge uninstall   Remove the bridge service and restore the Codex route
   codexbridge --help      Show this help
 
-Run add after installing and signing in to a supported CLI (Claude Code or Grok).
+Run add after installing and signing in to a supported CLI (Claude Code, Grok or Google Antigravity).
 It restores hidden models it rediscovers without restarting the service.
 `;
 
@@ -83,7 +83,7 @@ function manageCatalog(command, configFile, name) {
   }
 
   // A model ID can also be a provider's name, so only remove treats the name as a provider.
-  const byProvider = command === 'remove' && ['claude', 'grok'].includes(name);
+  const byProvider = command === 'remove' && Object.hasOwn(providerCommands, name);
   const matches = models.filter((model) => (byProvider ? provider(model) : model.slug) === name);
   if (!matches.length) throw new Error(`No configured model ${command === 'remove' ? 'or provider ' : ''}named ${JSON.stringify(name)}. Run codexbridge list for model IDs.`);
 

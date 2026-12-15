@@ -9,6 +9,7 @@ import { constants as bufferConstants } from 'node:buffer';
 import { EventEmitter } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { loadConfig, loadModelRoutes, BASE_PATH, BRIDGE_HOME } from './config.js';
+import { providerCommands, providerLabels } from './modelConfig.js';
 import { State } from './state.js';
 import { parseCodexRequest, buildClaudeUserMessage, sanitizeInputForOpenAI, makeMarker, isQuestionWaitItem } from './codexInput.js';
 import { ResponsesStream, usageObject, rid } from './responsesStream.js';
@@ -150,7 +151,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   const log = makeLogger(config.logLevel);
   const debugDump = config.debugDumpDir ? createDebugDumper(config.debugDumpDir) : null;
   const claudeSlugs = new Map(config.models.map((m) => [m.slug, m]));
-  let modelSnapshot = JSON.stringify({ models: config.models, claudePath: config.claudePath, grokPath: config.grokPath });
+  let modelSnapshot = JSON.stringify({ models: config.models, claudePath: config.claudePath, grokPath: config.grokPath, agyPath: config.agyPath });
   let warnedInvalidModels = false;
   function refreshModels() {
     if (initialConfig) return; // An explicitly supplied embedded/test configuration stays owned by its caller.
@@ -334,7 +335,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     parsed.threadId = threadId;
     const turnId = codexTurnId(req.headers, body);
     parsed.codexTurnId = typeof turnId === 'string' ? turnId : crypto.randomUUID();
-    parsed.fork = provider === 'claude' && Boolean(parsed.resume && differentSessionOwner);
+    parsed.fork = provider !== 'grok' && Boolean(parsed.resume && differentSessionOwner);
     const stream = new ResponsesStream(res, { model: body.model });
 
     // Codex ran tools a waiting Claude turn asked for: that same Claude process continues in this response.
@@ -375,13 +376,14 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       if (parsed.hasCompactionTrigger) {
         // Codex wants to compact a Claude thread: compact the Claude session instead.
         const sid = parsed.marker?.sid;
-        if (provider === 'grok' && !sid) {
-          stream.fail('Send a normal Grok message before compacting this conversation; no Grok session has received its history yet.');
+        if (provider !== 'claude' && !sid) {
+          const label = providerLabels[provider];
+          stream.fail(`Send a normal ${label} message before compacting this conversation; no ${label} session has received its history yet.`);
           return;
         }
         let newSid = sid;
         if (sid) {
-          stream.reasoning(`**Compacting ${provider === 'grok' ? 'Grok Build' : 'Claude Code'} context**`);
+          stream.reasoning(`**Compacting ${provider === 'grok' ? 'Grok Build' : providerLabels[provider]} context**`);
           const keep = setInterval(() => stream.keepAlive(), config.keepAliveSeconds * 1000);
           const toolOutputs = (body.input || []).slice((parsed.marker?.index ?? -1) + 1).filter((item) => !isQuestionWaitItem(item) && ['function_call_output', 'custom_tool_call_output'].includes(item?.type)); // These results may not have reached the stopped native turn; retain them even when retrying a failed compact.
           const r = await compactNativeSession({ config, sid, cwd: parsed.cwd, log, threadId, modelCfg, serviceTier: body.service_tier, toolOutputs, fork: differentSessionOwner });
@@ -974,8 +976,8 @@ if (isMain) {
   const runtime = checkoutRevision(fileURLToPath(new URL('..', import.meta.url)));
   const { server, log, config, state } = createBridge(undefined, undefined, runtime);
   for (const provider of new Set(config.models.map(providerForModel))) {
-    const key = provider === 'grok' ? 'grokPath' : 'claudePath';
-    claudeCapabilities(config[key]).then((caps) => {
+    const key = `${providerCommands[provider]}Path`;
+    claudeCapabilities(config[key], provider).then((caps) => {
       if (!caps.ok) log.error(`${provider} CLI not found at "${config[key]}" — set ${key} in ${BRIDGE_HOME}/config.json`);
       else log.info(`${provider} CLI ok (${config[key]})`);
     });

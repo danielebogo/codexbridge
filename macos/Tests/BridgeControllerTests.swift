@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 // Failure modes:
+// - A discovered provider missing from the controls after adding its models
 // - A bridge that fails again before the status after a successful action is read
 // - A failed action mistaken for a recovery
 // - A background check reported as a user action
@@ -45,6 +46,26 @@ struct BridgeControllerTests {
         await controller.stop()
 
         #expect(observed == [.unresponsive, .unresponsive])
+    }
+
+    /// Exercises the same catalog, status and picker commands used by the bundled app.
+    @Test func test_addModels_antigravity_refreshesProviderAndSupportsHiding() async throws {
+        fixture.provider = "antigravity"
+        fixture.catalog = ["gemini"]
+        let controller = await makeController()
+        let catalogs = await controller.readCatalogs()
+        fixture.pickerModels = ["antigravity-gemini"]
+
+        await controller.addModels()
+        let model = try #require(controller.providers.first?.models.first)
+        controller.setVisibility(false, of: model)
+        await controller.visibilityTask?.value
+
+        #expect(catalogs?.first?.provider == "antigravity")
+        #expect(model.providerName == "Google Antigravity")
+        #expect(fixture.commands == ["add", "hide"])
+        #expect(fixture.changedModels == ["antigravity-gemini"])
+        #expect(controller.providers.first?.models.first?.visible == false)
     }
 
     @Test func test_observer_modelChange_reportsOnlyTheStatusAfterIt() async {

@@ -233,7 +233,7 @@ for (const health of ['impostor', 'invalid-json']) test(`installer refuses ${hea
   assert.match(result.stderr, /identity|proof|start/i);
 });
 
-for (const providers of [['grok'], ['claude', 'grok']]) test(`installer discovers ${providers.join(' and ')} without manual model config`, async (t) => {
+for (const providers of [['grok'], ['claude', 'grok'], ['agy'], ['claude', 'grok', 'agy']]) test(`installer discovers ${providers.join(' and ')} without manual model config`, async (t) => {
   const installer = await isolatedInstaller(t, 'valid', providers);
 
   const result = await installer.run('install.sh');
@@ -241,7 +241,8 @@ for (const providers of [['grok'], ['claude', 'grok']]) test(`installer discover
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(fs.readFileSync(path.join(installer.home, '.codex-claude-bridge/config.json')));
   const visible = config.models.filter((model) => !model.hidden && !model.discoveryHidden);
-  assert.deepEqual([...new Set(visible.map((model) => model.provider ?? 'claude'))].sort(), providers.slice().sort());
+  const expected = providers.map((name) => name === 'agy' ? 'antigravity' : name);
+  assert.deepEqual([...new Set(visible.map((model) => model.provider ?? 'claude'))].sort(), expected.sort());
   const plist = fs.readFileSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), 'utf8');
   for (const provider of providers) assert.ok(plist.includes(path.dirname(config[`${provider}Path`])));
 });

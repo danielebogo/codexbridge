@@ -20,7 +20,13 @@ function fixture(t) {
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');
   const record = path.join(directory, 'scripts.jsonl');
-  const env = { ...process.env, CODEX_CLAUDE_BRIDGE_HOME: bridgeHome, CODEX_CLAUDE_BRIDGE_CLAUDE: path.join(directory, 'missing'), CODEX_CLAUDE_BRIDGE_GROK: path.join(bin, 'grok'), CLI_SCRIPT_RECORD: record, DISCOVERY_FIXTURE: '{}' };
+  const env = {
+    ...process.env, HOME: directory, CODEX_CLAUDE_BRIDGE_HOME: bridgeHome,
+    CODEX_CLAUDE_BRIDGE_CLAUDE: path.join(directory, 'missing'),
+    CODEX_CLAUDE_BRIDGE_GROK: path.join(bin, 'grok'),
+    CODEX_CLAUDE_BRIDGE_AGY: path.join(directory, 'missing'),
+    CLI_SCRIPT_RECORD: record, DISCOVERY_FIXTURE: '{}',
+  };
   const run = (args, extra = {}, executable = process.execPath) => new Promise((resolve, reject) => {
     const child = spawn(executable, executable === process.execPath ? [path.join(scripts, 'codexbridge.js'), ...args] : args, { env: { ...env, ...extra }, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';

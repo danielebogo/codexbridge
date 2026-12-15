@@ -73,7 +73,7 @@ struct FolderAccessSection: View {
 
     /// Shows the complete path and chat identifier in help and accessibility labels.
     private func row(_ grant: FolderGrant) -> some View {
-        let provider = grant.provider == "claude" ? "Claude Code" : "Grok"
+        let provider = BridgeProvider.names[grant.provider] ?? grant.provider
         let scope = grant.threadId.map { "Chat · \($0.prefix(8))" } ?? "Always"
         let detail = "\(provider) · \(grant.threadId ?? "Always")"
         return HStack(spacing: 8) {

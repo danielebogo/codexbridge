@@ -84,10 +84,16 @@ function bridgePort(config, env) {
   return port;
 }
 
-function checkProviders(add, statuses, loaded) {
+function checkProviders(add, statuses, loaded, configured = []) {
   let possible = 0;
   for (const [provider, label] of Object.entries(providerLabels)) {
     const status = statuses?.[provider];
+    // An older listener can still serve Claude and Grok during an app upgrade.
+    if (loaded && provider === 'antigravity' && status === undefined) {
+      const required = configured.some((model) => model.provider === provider);
+      add(required ? 'FAIL' : 'INFO', `${label}: the running service does not report this provider. Restart the bridge when chats are idle to load Google support.`);
+      continue;
+    }
     if (![true, false, null].includes(status?.executable) || !Number.isSafeInteger(status.models) || status.models < 0 ||
         !Number.isSafeInteger(status.selectable) || status.selectable < 0 || status.selectable > status.models) {
       add('FAIL', `${label}: provider status unavailable.`);
@@ -108,7 +114,7 @@ function checkProviders(add, statuses, loaded) {
       add('OK', `${label}: CLI found, ${counts}.`);
     }
   }
-  if (!possible) add('FAIL', 'No usable native provider routes found. Install and sign in to Claude Code or Grok, then run codexbridge add.');
+  if (!possible) add('FAIL', 'No usable native provider routes found. Install and sign in to Claude Code, Grok or Google Antigravity, then run codexbridge add.');
   add('INFO', 'Provider logins, quotas and responses were not tested.');
 }
 
@@ -310,7 +316,7 @@ export async function diagnose({
     if (running?.revision && running.revision !== current.revision) add('WARN', 'Running revision differs from this checkout. Restart the bridge when chats are idle if you want to load this version.');
     else if (running?.dirty || current.dirty) add('WARN', 'Local source changes prevent an exact comparison of loaded code and checkout.');
   }
-  if (health) checkProviders(add, health.providers, true);
+  if (health) checkProviders(add, health.providers, true, bridge?.models);
   else if (bridge && intentionallyStopped && routePaused) {
     add('INFO', 'Provider availability was not checked while the bridge is stopped.');
   } else if (bridge) {

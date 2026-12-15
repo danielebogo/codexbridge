@@ -49,6 +49,7 @@ async function setup(t, additionalModels = []) {
   const bridge = createBridge({ ...DEFAULTS, localAuth, logLevel: 'error', codexComputerUseMcpConfig: null,
     models: [...DEFAULTS.models, grokModel, ...additionalModels], fallbackModel: 'gpt-test',
     claudePath: new URL('./fixtures/fake-claude.js', import.meta.url).pathname,
+    agyPath: new URL('./fixtures/fake-agy.js', import.meta.url).pathname,
     grokPath: new URL('./fixtures/fake-grok.js', import.meta.url).pathname,
     upstream: `http://127.0.0.1:${upstream.address().port}/backend-api/codex`,
   }, state);
@@ -412,3 +413,69 @@ for (const protocol of ['HTTP', 'WebSocket']) {
     socket?.terminate();
   });
 }
+
+// Failure modes: an effort variant becomes a separate model, a side chat steals
+// the parent session, or an unconfirmed fork publishes the parent's marker.
+const gemini = {
+  provider: 'antigravity', model: 'gemini-4-hydrogen', slug: 'gemini-4-hydrogen',
+  displayName: 'Gemini 4 Hydrogen', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+};
+async function googleBridge(t) {
+  const bridge = await setup(t, [gemini]);
+  const environment = message(`<environment_context>\n<cwd>${bridge.directory}</cwd>\n</environment_context>`);
+  const payload = input => bridge.body([environment, ...input], { model: gemini.slug, reasoning: { effort: 'low' } });
+  return { ...bridge, payload };
+}
+
+test('Antigravity exposes one Gemini route, resumes it, and forks a separate session for a side chat', async t => {
+  const bridge = await googleBridge(t);
+  const catalog = await (await fetch(`${bridge.base}/models`)).json();
+  const entries = catalog.models.filter(m => m.slug === gemini.slug);
+  assert.equal(entries.length, 1);
+  assert.deepEqual(entries[0].supported_reasoning_levels.map(l => l.effort), gemini.reasoningEfforts);
+  assert.deepEqual(entries[0].service_tiers, []);
+  const first = completed(await bridge.request(bridge.payload([message('start')])));
+  const resumed = completed(await bridge.request(bridge.payload([...first.output, message('continue')])));
+  const side = crypto.randomUUID();
+  const fork = completed(await bridge.request(bridge.payload([...resumed.output, message('side chat')]), side));
+
+  assert.equal(marker(first).provider, 'antigravity');
+  assert.equal(marker(resumed).sid, marker(first).sid);
+  assert.doesNotMatch(JSON.stringify(resumed.output), /OLD TEXT/);
+  assert.equal(marker(fork).sid, 'agy-fork');
+  assert.equal(bridge.state.ownerThread('antigravity:agy-session'), bridge.thread);
+  assert.equal(bridge.state.ownerThread('antigravity:agy-fork'), side);
+  const records = fs.readFileSync(path.join(bridge.directory, 'record.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(records.filter(r => ['session/new', 'session/load', 'session/fork'].includes(r.method)).map(r => r.method),
+    ['session/new', 'session/load', 'session/fork']);
+  assert.ok(records.some(r => r.params?.configId === 'thought_level' && r.params.value === 'low'));
+  assert.deepEqual(records.find(r => r.method === 'session/new').params.mcpServers.map(s => s.name), ['codex']);
+});
+
+test('a rejected Antigravity fork cannot reassign its parent or invalidate the latest turn', async t => {
+  const bridge = await googleBridge(t);
+  const parent = completed(await bridge.request(bridge.payload([message('start')])));
+  const side = crypto.randomUUID();
+  const fork = completed(await bridge.request(bridge.payload([...parent.output, message('side chat')]), side));
+
+  // The fixture returns agy-fork again, which cannot represent a separate session.
+  const rejected = completed(await bridge.request(bridge.payload([...fork.output, message('another fork')]), crypto.randomUUID()));
+
+  assert.match(JSON.stringify(rejected.output), /did not create a separate fork/);
+  assert.equal(marker(rejected), null);
+  assert.equal(bridge.state.ownerThread('antigravity:agy-fork'), side);
+  assert.equal(bridge.state.isLatestTurn('antigravity:agy-fork', marker(fork).turnId), true);
+});
+
+test('a manual Antigravity route without advertised efforts leaves the CLI selector unchanged', async t => {
+  const bridge = await setup(t, [{ ...gemini, reasoningEfforts: undefined }]);
+  const environment = message(`<environment_context>\n<cwd>${bridge.directory}</cwd>\n</environment_context>`);
+
+  const result = completed(await bridge.request(bridge.body([environment, message('start')], {
+    model: gemini.slug, reasoning: { effort: 'none' },
+  })));
+
+  assert.equal(marker(result).provider, 'antigravity');
+  const records = fs.readFileSync(path.join(bridge.directory, 'record.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(records.some(r => r.params?.configId === 'thought_level'), false);
+});

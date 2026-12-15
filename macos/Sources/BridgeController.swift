@@ -11,7 +11,8 @@ struct BridgeModel: Decodable, Identifiable {
     let model: String
     let visible: Bool
 
-    var providerName: String { provider == "grok" ? "Grok" : "Claude Code" }
+    /// Keeps unrecognized providers distinct when a newer service adds a model.
+    var providerName: String { BridgeProvider.names[provider] ?? provider }
 }
 
 struct BridgeSnapshot: Decodable {

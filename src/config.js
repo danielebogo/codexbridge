@@ -75,6 +75,7 @@ export const DEFAULTS = {
   claudePath: 'claude',
   // Used only by explicitly configured Grok routes; the CLI retains its own existing OAuth login.
   grokPath: 'grok',
+  agyPath: 'agy',
   // Models added to Codex's picker. `claudeModel` is passed to `claude --model`.
   // Every displayName includes the model version (e.g. "Fable 5.2", not "Fable"), so
   // the picker always shows exactly which model a chat runs on.
@@ -117,14 +118,12 @@ export function loadConfig() {
   const config = {
     ...DEFAULTS,
     ...user,
-    models: modelsFromConfig(user),
+    ...modelRoutesFromConfig(user, process.env),
     permissionModes: { ...DEFAULTS.permissionModes, ...(user.permissionModes || {}) },
     localAuth: prepareLocalAuth(BRIDGE_HOME),
   };
   if (process.env.CODEX_CLAUDE_BRIDGE_PORT) config.port = Number(process.env.CODEX_CLAUDE_BRIDGE_PORT);
   if (process.env.CODEX_CLAUDE_BRIDGE_UPSTREAM) config.upstream = process.env.CODEX_CLAUDE_BRIDGE_UPSTREAM;
-  if (process.env.CODEX_CLAUDE_BRIDGE_CLAUDE) config.claudePath = process.env.CODEX_CLAUDE_BRIDGE_CLAUDE;
-  if (process.env.CODEX_CLAUDE_BRIDGE_GROK) config.grokPath = process.env.CODEX_CLAUDE_BRIDGE_GROK;
   config.upstream = config.upstream.replace(/\/+$/, '');
   return config;
 }

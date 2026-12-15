@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 // Failure modes:
+// - A new provider mislabeled as an existing provider
 // - A switch that shows or hides every model of the provider
 // - A second switch ignored while the first is applied
 // - A switch changed back while its first change is applied
@@ -29,12 +30,13 @@ struct ModelVisibilityTests {
     }
 
     @Test func test_providers_groupModelsInTheListedOrder() {
-        let providers = BridgeProvider.grouping([("a", "grok"), ("b", "claude"), ("c", "grok")].map {
+        let models = [("a", "grok"), ("b", "claude"), ("c", "grok"), ("d", "antigravity")]
+        let providers = BridgeProvider.grouping(models.map {
             BridgeModel(id: $0.0, name: $0.0, provider: $0.1, model: $0.0, visible: true)
         })
 
-        #expect(providers.map(\.name) == ["Grok", "Claude Code"])
-        #expect(providers.map { $0.models.map(\.id) } == [["a", "c"], ["b"]])
+        #expect(providers.map(\.name) == ["Grok", "Claude Code", "Google Antigravity"])
+        #expect(providers.map { $0.models.map(\.id) } == [["a", "c"], ["b"], ["d"]])
     }
 
     @Test func test_visibility_hiddenModel_isShownAloneAndAtOnce() async throws {

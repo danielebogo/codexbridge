@@ -86,6 +86,9 @@ for (const answer of ['Allow for this chat', 'Always allow']) {
     assert.equal(take(queue)[0].entry.name, 'exec_command');
     assert.equal(make()([command('ls')])[0].entry.name, 'exec_command');
     assert.equal(make('thread-two')([command('pwd')])[0].entry.name, answer === 'Always allow' ? 'exec_command' : card.name);
+    const google = make('thread-one', 'antigravity')([command('ls')])[0];
+    assert.equal(google.entry.name, card.name);
+    assert.match(google.args.questions[0].title, /Allow Google Antigravity to access/);
     assert.equal(make('thread-one', 'grok')([command('ls')])[0].entry.name, card.name);
     assert.equal(make('thread-one', 'claude', project + '2')([command('ls')])[0].entry.name, card.name);
     const directory = path.join(home, 'folder-grants');

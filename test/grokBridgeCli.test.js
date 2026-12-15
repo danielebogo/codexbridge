@@ -327,3 +327,106 @@ test('Grok shutdown forwards interruption and reaps native descendants', async (
   assert.ok(result.record.some((entry) => entry.signal === 'SIGINT'));
   for (const pid of [processes.native, processes.descendant]) assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });
+
+// Failure modes: agy may inherit provider keys, silently keep a stale model or
+// effort, replay history, or ask to run a native action outside Codex approvals.
+const fakeAgy = fileURLToPath(new URL('./fixtures/fake-agy.js', import.meta.url));
+const agyModel = 'gemini-4-hydrogen';
+const codexProxy = { command: process.execPath, args: [fileURLToPath(new URL('../src/codexToolsMcpProxy.js', import.meta.url))],
+  env: { CODEX_CLAUDE_BRIDGE_TOOLS_SOCKET: '/private/socket' } };
+
+function launchAgy(t, { args = [], input, tools = ['read_probe'], servers = { codex: codexProxy } } = {}) {
+  return launch(t, {
+    args: ['--model', agyModel, '--mcp-config', JSON.stringify({ mcpServers: servers }), ...args], input,
+    environment: {
+      CODEX_BRIDGE_PROVIDER: 'antigravity', CODEX_BRIDGE_AGY_PATH: fakeAgy, CODEX_BRIDGE_AGY_TOOLS: JSON.stringify(tools),
+      GOOGLE_API_KEY: 'must-not-be-used', GEMINI_API_KEY: 'must-not-be-used', GOOGLE_APPLICATION_CREDENTIALS: '/private/credentials',
+      ANTIGRAVITY_API_KEY: 'must-not-be-used', GOOGLE_GEMINI_BASE_URL: 'https://invalid.example',
+    },
+  }).done;
+}
+
+test('Antigravity starts with the cached account, scopes tools and verifies the model and thought level before prompting', async t => {
+  const result = await launchAgy(t, { args: ['--effort', 'xhigh', '--append-system-prompt', 'Bridge instructions'] });
+
+  assert.equal(result.code, 0, result.events.at(-1)?.result);
+  assert.deepEqual(result.record[0], { argv: ['acp', '--disable-telemetry', '--include-default-customizations=false'], leaks: [] });
+  assert.deepEqual(result.record.filter(e => e.method).map(e => e.method),
+    ['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt']);
+  assert.deepEqual(result.record.filter(e => e.method === 'session/set_config_option').map(e => [e.params.configId, e.params.value]),
+    [['model', agyModel], ['thought_level', 'xhigh']]);
+  assert.equal(result.record.find(e => e.method === 'session/new').params.mcpServers[0].name, 'codex');
+  const prompt = result.record.find(e => e.method === 'session/prompt').params.prompt;
+  assert.match(prompt[0].text, /Bridge instructions/);
+  assert.doesNotMatch(prompt[0].text, /Grok/);
+  assert.equal(prompt.at(-1).text, 'Hello');
+  assert.equal(result.events.at(-1).result, 'Hello world.');
+  assert.equal(result.events.at(-1).session_id, 'agy-session');
+});
+
+test('Antigravity only approves the current session’s offered Codex MCP tool once, even under bypassPermissions', async t => {
+  const result = await launchAgy(t, { input: envelope.replace('Hello', 'permissions'), args: ['--dangerously-skip-permissions'] });
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  const choices = result.record.filter(e => e.result?.outcome).map(e => e.result.outcome.optionId);
+  assert.deepEqual(choices, ['yes', ...Array(9).fill('no')]);
+  const call = result.events.find(e => e.type === 'assistant' && e.message.content[0].type === 'tool_use');
+  assert.equal(call.message.content[0].name, 'mcp__codex__read_probe');
+});
+
+test('Antigravity rejects a foreign MCP server before launching agy', async t => {
+  const result = await launchAgy(t, { servers: { codex: codexProxy, other: { command: '/bin/echo' } } });
+
+  assert.equal(result.code, 1);
+  assert.match(result.events.at(-1).result, /Codex MCP proxy/);
+  assert.deepEqual(result.record, []);
+});
+
+for (const [sid, error] of [['wrong-model', /did not confirm/], ['wrong-effort', /did not confirm/], ['wrong-load', /different session ID/], ['login', /Sign in with agy/]]) {
+  test(`Antigravity stops before prompting after ${sid}`, async t => {
+    const result = await launchAgy(t, { args: ['--resume', sid, '--effort', 'low'] });
+
+    assert.equal(result.code, 1);
+    assert.match(result.events.at(-1).result, error);
+    assert.equal(result.events.at(-1).session_id, null);
+    assert.equal(result.record.some(e => e.method === 'session/prompt'), false);
+    assert.doesNotMatch(JSON.stringify(result.events), /sensitive/);
+  });
+}
+
+test('Antigravity refuses to prompt on a fork that reuses the parent ID', async t => {
+  const result = await launchAgy(t, { args: ['--resume', 'agy-fork', '--fork-session'] });
+
+  assert.equal(result.code, 1);
+  assert.match(result.events.at(-1).result, /separate fork/);
+  assert.equal(result.events.at(-1).session_id, null);
+  assert.equal(result.record.some(e => e.method === 'session/prompt'), false);
+});
+
+test('Antigravity resumes without replaying old messages, applies plan mode and accepts inline images', async t => {
+  const input = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA=' } }] } });
+  const result = await launchAgy(t, { args: ['--resume', 'old-session', '--permission-mode', 'plan'], input });
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  assert.equal(result.events.at(-1).session_id, 'old-session');
+  assert.doesNotMatch(JSON.stringify(result.events), /OLD TEXT/);
+  assert.equal(result.record.find(e => e.method === 'session/set_config_option' && e.params.configId === 'mode').params.value, 'plan');
+  assert.deepEqual(result.record.find(e => e.method === 'session/prompt').params.prompt, [{ type: 'image', data: 'AAA=', mimeType: 'image/png' }]);
+});
+
+test('Antigravity waits for a fork’s delayed command list and compacts that fork only', async t => {
+  const result = await launchAgy(t, { args: ['--resume', 'parent', '--fork-session', '/compact', '--output-format', 'json'], input: '' });
+
+  assert.equal(result.code, 0, result.events.at(-1).result);
+  assert.equal(result.record.find(e => e.method === 'session/fork').params.sessionId, 'parent');
+  assert.equal(result.record.find(e => e.method === 'session/prompt').params.sessionId, 'agy-fork');
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0].result, 'Compacted');
+});
+
+test('Antigravity cannot acknowledge a truncated compaction', async t => {
+  const result = await launchAgy(t, { args: ['--resume', 'truncated', '/compact', '--output-format', 'json'], input: '' });
+
+  assert.equal(result.code, 1);
+  assert.match(result.events.at(-1).result, /max_tokens/);
+});

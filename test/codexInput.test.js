@@ -21,6 +21,17 @@ test('native session markers retain legacy Claude identity and identify Grok sep
   assert.throws(() => makeMarker('session', 'turn', 'unknown'), /provider/i);
 });
 
+test('Antigravity markers resume Gemini alone and stay out of OpenAI input', () => {
+  const marker = { type: 'reasoning', encrypted_content: makeMarker('native', 'turn', 'antigravity') };
+  const input = [userMessage('Previous'), marker, userMessage('Continue')];
+  const parse = (provider) => parseCodexRequest({ input }, () => true, () => [], { provider });
+
+  assert.deepEqual(parse('antigravity').resume, { sid: 'native', turnId: 'turn', provider: 'antigravity', index: 1 });
+  assert.ok(!parse('grok').resume);
+  assert.ok(!parse('claude').resume);
+  assert.deepEqual(sanitizeInputForOpenAI(input), { input: [input[0], input[2]], changed: true });
+});
+
 test('Grok resumes only its latest native marker with an unchanged native session ID', () => {
   const marker = { type: 'reasoning', encrypted_content: makeMarker('native-session', 'turn', 'grok') };
   const lookups = [];

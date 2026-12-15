@@ -9,13 +9,16 @@ final class BridgeControllerFixture {
     /// Launchd's enabled state, or nil when the status cannot read it.
     var enabled: Bool? = true
 
-    /// Configured Claude models, in the picker unless they are also in `hiddenModels`.
+    /// The provider reported by both discovery and the status script.
+    var provider = "claude"
+
+    /// Configured models, in the picker unless they are also in `hiddenModels`.
     var pickerModels: [String] = []
 
-    /// Claude models configured but hidden from the picker. Commands that show or hide a model update it.
+    /// Configured models hidden from the picker. Commands that show or hide a model update it.
     var hiddenModels: Set<String> = []
 
-    /// Claude models the provider offers.
+    /// Models the provider offers.
     var catalog: [String] = []
 
     /// The exit status of the status script.
@@ -68,7 +71,7 @@ final class BridgeControllerFixture {
     private func run(_ arguments: [String]) -> AppCommand.Result {
         if arguments.last == "catalogs" {
             let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
-            return .init(exitCode: 0, text: #"{"catalogs":[{"provider":"claude","models":[\#(models)]}]}"#)
+            return .init(exitCode: 0, text: #"{"catalogs":[{"provider":"\#(provider)","models":[\#(models)]}]}"#)
         }
         guard arguments[0].hasSuffix("app-state.js") else {
             commands.append(arguments[1])
@@ -76,7 +79,7 @@ final class BridgeControllerFixture {
             return .init(exitCode: commandExitCode, text: "")
         }
         let models = pickerModels
-            .map { #"{"id":"\#($0)","name":"\#($0)","provider":"claude","model":"\#($0)","visible":\#(!hiddenModels.contains($0))}"# }
+            .map { #"{"id":"\#($0)","name":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0))}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(

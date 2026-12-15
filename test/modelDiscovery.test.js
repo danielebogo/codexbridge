@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { discoverProvider, prepareInstallation } from '../scripts/discover-models.js';
 import { withConfigLock } from '../scripts/config-lock.js';
 import { claudeEntries } from '../src/catalog.js';
+import { modelRoutesFromConfig } from '../src/modelConfig.js';
 
 const run = promisify(execFile);
 const command = fileURLToPath(new URL('../scripts/codexbridge.js', import.meta.url));
@@ -36,6 +37,114 @@ function fixture(t, providers = ['claude', 'grok'], data = {}) {
     : run(process.execPath, [fileURLToPath(new URL('../scripts/discover-models.js', import.meta.url)), configFile, '18787', directory], { env: { ...options.env, HOME: directory } }));
   return { directory, bin, configFile, record, options, cli, configure, publish, prepare: () => prepareInstallation(configFile, 18787, options) };
 }
+
+// Failure modes: interactive login, ambient API credentials, duplicate variants,
+// incompatible catalogs, model retirement during a transient Google failure.
+test('test_discovery_agy_groupsOnlyAvailableGeminiEffortsWithoutCredentialsOrPrompts', async (t) => {
+  const f = fixture(t, ['agy']);
+  const catalog = [
+    'Fetching available models...',
+    'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+    'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
+    'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+    'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
+    'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+    'claude-opus-high\tClaude Opus (High)',
+    'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
+  ].join('\r\n');
+  fs.writeFileSync(path.join(f.bin, 'agy.json'), JSON.stringify({ catalog, record: f.record }));
+  Object.assign(f.options.env, { GOOGLE_API_KEY: 'ignored', GEMINI_API_KEY: 'ignored', AGY_TOKEN: 'ignored', GOOGLE_APPLICATION_CREDENTIALS: 'ignored' });
+
+  const { config } = await f.prepare();
+
+  const calls = fs.readFileSync(f.record, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(calls.map((call) => call.args), [['login', '--status'], ['models']]);
+  assert.ok(calls.every((call) => !call.env.some((key) => /GOOGLE|API_KEY|AGY|DISCOVERY_FIXTURE/.test(key))));
+  assert.equal(config.agyPath, path.join(f.bin, 'agy'));
+  assert.deepEqual(config.models.map((m) => [m.provider, m.slug, m.model, m.displayName, m.reasoningEfforts]), [
+    ['antigravity', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen', ['low', 'medium', 'high', 'xhigh']],
+    ['antigravity', 'gemini-4-carbon', 'gemini-4-carbon', 'Gemini 4 Carbon', ['medium']],
+  ]);
+  const entries = claudeEntries(config, { contextWindow: () => null });
+  assert.deepEqual(entries[1].supported_reasoning_levels.map((level) => level.effort), ['medium']);
+  assert.equal(entries[1].default_reasoning_level, 'medium');
+  assert.deepEqual(entries[0].service_tiers, []);
+  assert.equal(modelRoutesFromConfig(config, { CODEX_CLAUDE_BRIDGE_AGY: '/custom/agy' }).agyPath, '/custom/agy');
+});
+
+test('test_discovery_agyLoggedOut_skipsCatalogWithoutHidingKnownModels', async (t) => {
+  const f = fixture(t, ['agy', 'grok']);
+  const { config } = await f.prepare();
+  fs.writeFileSync(f.configFile, JSON.stringify(config));
+  fs.writeFileSync(path.join(f.bin, 'agy.json'), JSON.stringify({ loggedIn: false, record: f.record }));
+
+  const result = await f.prepare();
+
+  const calls = fs.readFileSync(f.record, 'utf8').trim().split('\n').map(JSON.parse).filter((call) => !call.provider);
+  assert.deepEqual(calls.map((call) => call.args), [['login', '--status']]);
+  assert.match(result.warnings.join(' '), /Google Antigravity.*agy login/);
+  assert.doesNotMatch(result.warnings.join(' '), /private-account/);
+  assert.deepEqual(result.config.models, config.models);
+});
+
+test('test_discovery_agyIncompatibleCatalog_doesNotPublishPartialResults', async (t) => {
+  const f = fixture(t, ['agy']);
+  const catalog = 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\ngemini-4-hydrogen-high';
+  fs.writeFileSync(path.join(f.bin, 'agy.json'), JSON.stringify({ catalog }));
+
+  await assert.rejects(f.prepare(), /invalid Gemini catalog/);
+
+  assert.equal(fs.existsSync(f.configFile), false);
+});
+
+test('test_discovery_agyWithoutSelectableGemini_doesNotInventRoutes', async (t) => {
+  const f = fixture(t, ['agy']);
+  const catalog = 'claude-opus-high\tClaude Opus (High)\ngemini-4-carbon-max\tGemini 4 Carbon (Max)\n';
+  fs.writeFileSync(path.join(f.bin, 'agy.json'), JSON.stringify({ catalog }));
+
+  await assert.rejects(f.prepare(), /no selectable Gemini models/);
+
+  assert.equal(fs.existsSync(f.configFile), false);
+});
+
+test('test_catalogs_agyInLocalBin_reportsOneGeminiWithoutInstalling', async (t) => {
+  const f = fixture(t, ['agy']);
+  const bin = path.join(f.directory, '.local/bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.renameSync(path.join(f.bin, 'agy'), path.join(bin, 'agy'));
+
+  const { stdout } = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { HOME: f.directory, PATH: f.bin } });
+
+  assert.deepEqual(JSON.parse(stdout), { catalogs: [{ provider: 'antigravity', models: [{ model: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] }] });
+  assert.equal(fs.existsSync(path.join(f.directory, '.codex-claude-bridge')), false);
+});
+
+test('test_add_agyOverride_updatesSavedPathAndRestoresOnlyRediscoveredModels', async (t) => {
+  const f = fixture(t, ['agy']);
+  f.options.env.CODEX_CLAUDE_BRIDGE_AGY = path.join(f.bin, 'agy');
+  f.options.env.PATH = '';
+  fs.writeFileSync(f.configFile, '{"models":[]}');
+  await f.cli('add');
+  await f.cli('remove', 'antigravity');
+  const removed = JSON.parse(fs.readFileSync(f.configFile));
+  delete f.options.env.CODEX_CLAUDE_BRIDGE_AGY;
+
+  await f.cli('add');
+
+  assert.equal(removed.models[0].discoveryHidden, true);
+  assert.equal(removed.agyPath, path.join(f.bin, 'agy'));
+  assert.match((await f.cli('list')).stdout, /gemini-4-hydrogen\tantigravity\tvisible/);
+});
+
+test('test_catalog_manualGeminiRoute_neverGuessesEffortLevels', () => {
+  const route = { provider: 'antigravity', slug: 'my-gemini', model: 'gemini-4-carbon', displayName: 'My Gemini' };
+
+  const [entry] = claudeEntries({ models: [route] }, { contextWindow: () => null });
+
+  assert.deepEqual(entry.supported_reasoning_levels, []);
+  assert.equal(entry.default_reasoning_level, 'none');
+  assert.throws(() => modelRoutesFromConfig({ models: [{ ...route, reasoningEfforts: ['max'] }] }, {}), /effort/i);
+});
 
 test('test_discovery_bothProviders_returnsPinnedModelsAndNativeCapabilitiesWithoutPrompts', async (t) => {
   const f = fixture(t);

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { protectedPath } from './providerPrivacy.js';
+import { providerCommands, providerLabels } from './modelConfig.js';
 
-export const providerLabels = Object.freeze({ claude: 'Claude Code', grok: 'Grok' });
+export { providerLabels };
 
 function hasDirectory(name, platform) {
   return name.includes('/') || (platform === 'win32' && /[\\:]/.test(name));
@@ -77,7 +78,8 @@ export function providerStatus(config, env, routes = config.models, { platform =
   // nativeEnvironment with its own executable setting and keeps the service PATH.
   const claudePath = environmentPath({ ...env, ...config.nativeEnvironment }, platform);
   const statuses = Object.fromEntries(Object.keys(providerLabels).map((provider) => {
-    const name = config[`${provider}Path`] ?? provider;
+    const command = providerCommands[provider];
+    const name = config[`${command}Path`] ?? command;
     const turnPath = provider === 'claude' ? claudePath : servicePath;
     const executable = providerExecutable(name, turnPath, platform);
     // The Claude capability probe uses the service PATH and working directory.

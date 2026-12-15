@@ -145,7 +145,7 @@ struct ServiceSection: View {
     private var caption: String? {
         let managing = bridge.installation == .bundled
         if managing && panel.confirmingStop {
-            return "Stopping can interrupt active turns. Quit and reopen Codex afterward to hide Grok and Claude and use OpenAI directly."
+            return "Stopping can interrupt active turns. Quit and reopen Codex afterward to hide bridge models and use OpenAI directly."
         }
         if bridge.installation == .previous && bridge.stoppedByUser {
             return "Start the bridge to migrate it to this app."

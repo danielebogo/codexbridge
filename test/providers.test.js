@@ -19,6 +19,19 @@ test('legacy Claude routes keep their runtime while Grok has an explicit adapter
   assert.throws(() => providerForModel({ provider: 'unknown' }), /Unsupported provider/);
 });
 
+test('Antigravity routes select the ACP adapter and only their configured executable', () => {
+  const route = { provider: 'antigravity', model: 'gemini-4-hydrogen' };
+
+  const runtime = nativeRuntime({ agyPath: '/test/agy', grokPath: '/test/grok' }, route);
+
+  assert.equal(runtime.modelCfg.claudeModel, route.model);
+  assert.match(runtime.config.claudePath, /grokBridgeCli\.js$/);
+  assert.deepEqual(runtime.config.nativeEnvironment, {
+    CODEX_BRIDGE_PROVIDER: 'antigravity',
+    CODEX_BRIDGE_AGY_PATH: '/test/agy',
+  });
+});
+
 test('the same native session ID has separate ownership and acknowledgements per provider', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-provider-state-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -26,12 +39,16 @@ test('the same native session ID has separate ownership and acknowledgements per
   t.after(() => { clearTimeout(base.timer); clearTimeout(base.catalogTimer); });
   const claude = providerState(base, 'claude');
   const grok = providerState(base, 'grok');
+  const google = providerState(base, 'antigravity');
   assert.equal(claude, base);
 
   claude.recordTurn('same-session', 'claude-turn', 'claude-thread', ['claude-message']);
   grok.recordTurn('same-session', 'grok-turn', 'grok-thread', ['grok-message']);
+  google.recordTurn('same-session', 'google-turn', 'google-thread', []);
   grok.recordAgentMessageIds('same-session', ['grok-delivery']);
 
+  assert.equal(google.ownerThread('same-session'), 'google-thread');
+  assert.equal(google.isLatestTurn('same-session', 'grok-turn'), false);
   assert.equal(claude.ownerThread('same-session'), 'claude-thread');
   assert.equal(grok.ownerThread('same-session'), 'grok-thread');
   assert.equal(claude.isLatestTurn('same-session', 'grok-turn'), false);

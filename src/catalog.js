@@ -34,9 +34,10 @@ export function claudeEntries(config, state, template, maxPriority = 0) {
     const entry = structuredClone(base);
     const isGrok = m.provider === 'grok';
     const supportsFast = Boolean(fastModelForRoute(config.models, m));
-    const efforts = m.reasoningEfforts === undefined
+    const supported = m.reasoningEfforts ?? (m.provider === 'antigravity' ? [] : undefined);
+    const efforts = supported === undefined
       ? EFFORT_LEVELS.filter((level) => !isGrok || level.effort !== 'max')
-      : EFFORT_LEVELS.filter((level) => m.reasoningEfforts.includes(level.effort));
+      : EFFORT_LEVELS.filter((level) => supported.includes(level.effort));
     const contextWindow = state.contextWindow(m.slug) || m.contextWindow || (isGrok ? 256000 : config.defaultContextWindow);
     Object.assign(entry, {
       slug: m.slug,

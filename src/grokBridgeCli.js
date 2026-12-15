@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Internal Claude-stream compatibility transport. Grok keeps its own login and
+// Internal Claude-stream compatibility transport. Each CLI keeps its own login and
 // sessions; only this turn's Codex MCP servers are supplied over ACP.
 import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
 import { defaultBufferBudget } from './resourceBudget.js';
-import { GROK_STANDARD_MODEL, GROK_FAST_MODEL } from './modelConfig.js';
+import { antigravityTools, antigravityToolName, configureAntigravity } from './antigravityAcp.js';
+import { GROK_STANDARD_MODEL, GROK_FAST_MODEL, antigravityEnvironment } from './modelConfig.js';
 
 // Leave room for UTF-8 decoding and the parsed JSON object in the adapter.
 const ACP_BUFFER_BUDGET = defaultBufferBudget();
@@ -17,10 +18,12 @@ const MAX_INPUT_BYTES = 32 * 1024 * 1024;
 const SETUP_TIMEOUT_MS = 30000;
 const EXIT_PIPE_GRACE_MS = 1200;
 const PROMPT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-const HELP = 'Internal Grok ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh --include-partial-messages --resume SESSION';
+const antigravity = process.env.CODEX_BRIDGE_PROVIDER === 'antigravity';
+const provider = antigravity ? 'Antigravity' : 'Grok';
+const HELP = `Internal ${provider} ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh --include-partial-messages --resume SESSION`;
 
 function parseArgs(args) {
-  const options = { output: 'stream-json', model: 'grok-4.7', permission: 'default' };
+  const options = { output: 'stream-json', model: antigravity ? undefined : 'grok-4.7', permission: 'default' };
   const values = {
     '--input-format': 'input', '--output-format': 'output', '--model': 'model',
     '--permission-mode': 'permission', '--permission-prompts': 'prompts', '--effort': 'effort',
@@ -32,18 +35,21 @@ function parseArgs(args) {
     if (['-p', '--verbose', '--include-partial-messages'].includes(arg)) continue;
     if (arg === '--confirm-session-model') { options.confirmModel = true; continue; }
     if (arg === '--dangerously-skip-permissions') { options.permission = 'bypassPermissions'; continue; }
+    if (arg === '--fork-session' && antigravity) { options.fork = true; continue; }
     if (arg === '--fork-session') throw new Error('Grok ACP cannot fork sessions; start a new session and replay the conversation.');
     if (arg === '/compact') { options.compact = true; continue; }
-    if (!values[arg]) throw new Error(`Unsupported Grok bridge argument: ${arg}`);
+    if (!values[arg]) throw new Error(`Unsupported ${provider} bridge argument: ${arg}`);
     if (args[index + 1] === undefined) throw new Error(`Missing value for ${arg}.`);
     options[values[arg]] = args[++index];
   }
-  if (!['stream-json', 'json'].includes(options.output)) throw new Error('Grok bridge output format must be stream-json or json.');
-  if (options.input && options.input !== 'stream-json') throw new Error('Grok bridge input format must be stream-json.');
-  if (options.prompts && options.prompts !== 'none') throw new Error('Grok bridge cannot show interactive permission prompts.');
-  if (!['default', 'dontAsk', 'plan', 'acceptEdits', 'auto', 'bypassPermissions'].includes(options.permission)) throw new Error('Unsupported Grok permission mode.');
+  if (!options.model) throw new Error('An ACP model is required.');
+  if (options.fork && !options.resume) throw new Error('Antigravity fork requires an existing session ID.');
+  if (!['stream-json', 'json'].includes(options.output)) throw new Error(`${provider} bridge output format must be stream-json or json.`);
+  if (options.input && options.input !== 'stream-json') throw new Error(`${provider} bridge input format must be stream-json.`);
+  if (options.prompts && options.prompts !== 'none') throw new Error(`${provider} bridge cannot show interactive permission prompts.`);
+  if (!['default', 'dontAsk', 'plan', 'acceptEdits', 'auto', 'bypassPermissions'].includes(options.permission)) throw new Error(`Unsupported ${provider} permission mode.`);
   if (options.effort === 'max') options.effort = 'xhigh';
-  if (options.effort && !['low', 'medium', 'high', 'xhigh'].includes(options.effort)) throw new Error('Grok reasoning effort must be low, medium, high, or xhigh.');
+  if (options.effort && !['low', 'medium', 'high', 'xhigh'].includes(options.effort)) throw new Error(`${provider} reasoning effort must be low, medium, high, or xhigh.`);
   return options;
 }
 
@@ -53,12 +59,12 @@ async function readPrompt(options) {
   const decoder = new StringDecoder('utf8');
   for await (const chunk of process.stdin) {
     bytes += chunk.length;
-    if (bytes > MAX_INPUT_BYTES) throw new Error('Grok prompt exceeds the 32 MiB bridge input limit.');
+    if (bytes > MAX_INPUT_BYTES) throw new Error(`${provider} prompt exceeds the 32 MiB bridge input limit.`);
     input += decoder.write(chunk);
   }
   input += decoder.end();
   if (options.compact || input.trimStart().startsWith('/compact')) {
-    if (!options.resume) throw new Error('Grok compaction requires an existing session ID.');
+    if (!options.resume) throw new Error(`${provider} compaction requires an existing session ID.`);
     options.compact = true;
     return [{ type: 'text', text: input.trim() || '/compact' }];
   }
@@ -68,25 +74,28 @@ async function readPrompt(options) {
   const blocks = envelope.message.content.map((block) => {
     if (block.type === 'text' && typeof block.text === 'string') return { type: 'text', text: block.text };
     if (block.type === 'image') {
-      if (block.source?.type === 'url') throw new Error('URL image input is not supported by the Grok ACP bridge; provide an inline base64 image.');
+      if (block.source?.type === 'url') throw new Error(`URL image input is not supported by the ${provider} ACP bridge; provide an inline base64 image.`);
       if (block.source?.type === 'base64' && typeof block.source.data === 'string' && typeof block.source.media_type === 'string') return { type: 'image', data: block.source.data, mimeType: block.source.media_type };
     }
-    throw new Error(`Unsupported Grok prompt content type: ${String(block.type)}.`);
+    throw new Error(`Unsupported ${provider} prompt content type: ${String(block.type)}.`);
   });
-  if (!blocks.length) throw new Error('Grok prompt content is empty.');
-  if (options.instructions) blocks.unshift({ type: 'text', text: `[Codex bridge instructions appended for this turn]\nThese instructions supplement the native Grok system instructions.\nCodex tools described as mcp__codex__NAME are exposed by Grok as codex__NAME; use that native alias when calling them.\n${options.instructions}\n[End Codex bridge instructions]` });
+  if (!blocks.length) throw new Error(`${provider} prompt content is empty.`);
+  const toolNote = antigravity
+    ? 'Use the codex MCP server for all commands, reads and edits. Call mcp__codex__NAME as NAME from that server. Never use native tools as a fallback.'
+    : 'Codex tools described as mcp__codex__NAME are exposed by Grok as codex__NAME; use that native alias when calling them.';
+  if (options.instructions) blocks.unshift({ type: 'text', text: `[Codex bridge instructions appended for this turn]\nThese instructions supplement the native ${provider} system instructions.\n${toolNote}\n${options.instructions}\n[End Codex bridge instructions]` });
   return blocks;
 }
 
 function mcpServers(options) {
   if (!options.mcp) return [];
   let config;
-  try { config = JSON.parse(options.mcp); } catch { throw new Error('Grok MCP configuration must be valid JSON.'); }
-  if (!config?.mcpServers || typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers)) throw new Error('Grok MCP configuration requires an mcpServers object.');
+  try { config = JSON.parse(options.mcp); } catch { throw new Error(`${provider} MCP configuration must be valid JSON.`); }
+  if (!config?.mcpServers || typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers)) throw new Error(`${provider} MCP configuration requires an mcpServers object.`);
   return Object.entries(config.mcpServers).map(([name, server]) => {
-    if (!server || typeof server.command !== 'string' || !server.command) throw new Error(`Grok MCP server ${name} requires a stdio command.`);
-    if (server.args !== undefined && (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== 'string'))) throw new Error(`Grok MCP server ${name} arguments must be strings.`);
-    if (server.env !== undefined && (!server.env || typeof server.env !== 'object' || Array.isArray(server.env) || Object.values(server.env).some((value) => typeof value !== 'string'))) throw new Error(`Grok MCP server ${name} environment values must be strings.`);
+    if (!server || typeof server.command !== 'string' || !server.command) throw new Error(`${provider} MCP server ${name} requires a stdio command.`);
+    if (server.args !== undefined && (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== 'string'))) throw new Error(`${provider} MCP server ${name} arguments must be strings.`);
+    if (server.env !== undefined && (!server.env || typeof server.env !== 'object' || Array.isArray(server.env) || Object.values(server.env).some((value) => typeof value !== 'string'))) throw new Error(`${provider} MCP server ${name} environment values must be strings.`);
     return { name, command: server.command, args: server.args || [], env: Object.entries(server.env || {}).map(([key, value]) => ({ name: key, value })) };
   });
 }
@@ -95,7 +104,10 @@ function nativeName(title) {
   return typeof title === 'string' && title.startsWith('codex__') ? `mcp__${title}` : title;
 }
 
-function toolDetails(call) {
+function toolDetails(call, options) {
+  if (antigravity) {
+    return { name: antigravityToolName(call, options.tools) || call.title, input: call.args?.Arguments || {} };
+  }
   // Grok exposes deferred MCP tools through use_tool; Codex displays the actual
   // offered tool itself, so unwrap only the verified Codex namespace.
   if (call.title === 'use_tool' && /^codex__[A-Za-z0-9_-]+$/.test(call.rawInput?.tool_name || '')) {
@@ -106,10 +118,12 @@ function toolDetails(call) {
 
 function permissionOutcome(params, options, sessionId) {
   const call = params?.toolCall || {};
-  const { name } = toolDetails(call);
+  const { name } = toolDetails(call, options);
   const deniedNames = new Set((options.disallowedTools || '').split(','));
-  let allowed = params?.sessionId === sessionId && !deniedNames.has(name);
-  if (allowed) {
+  let allowed = Boolean(sessionId) && params?.sessionId === sessionId && !deniedNames.has(name);
+  if (antigravity) {
+    allowed = allowed && Boolean(antigravityToolName(call, options.tools));
+  } else if (allowed) {
     const codex = /^mcp__codex__[A-Za-z0-9_-]+$/.test(name);
     const readable = ['read', 'search'].includes(call.kind);
     const editable = options.permission === 'acceptEdits' && call.kind === 'edit';
@@ -215,7 +229,7 @@ class AcpConnection {
       waitingForDrain = false;
       readAvailable();
     };
-    const failAfterExit = () => this.fail(new Error('Grok ACP exited before completing the request.'));
+    const failAfterExit = () => this.fail(new Error(`${provider} ACP exited before completing the request.`));
     const readAvailable = () => {
       if (this.failure || waitingForDrain) return;
       while (!this.failure) {
@@ -242,7 +256,7 @@ class AcpConnection {
           chunk = child.stdout.read();
           offset = 0;
           if (!chunk) {
-            if (outputClosed) this.fail(new Error('Grok ACP output closed before completing the request.'));
+            if (outputClosed) this.fail(new Error(`${provider} ACP output closed before completing the request.`));
             return;
           }
         }
@@ -253,7 +267,7 @@ class AcpConnection {
         const frameCapacity = Math.min(MAX_ACP_MESSAGE_BYTES, availableBytes);
         if (wireBytes > frameCapacity) {
           frame = Buffer.alloc(0);
-          return this.fail(new Error(`Grok ACP message exceeds this process's buffering capacity (${frameCapacity} bytes available).`));
+          return this.fail(new Error(`${provider} ACP message exceeds this process's buffering capacity (${frameCapacity} bytes available).`));
         }
 
         // Coalesce partial reads without retaining a Buffer object per fragment.
@@ -281,11 +295,11 @@ class AcpConnection {
         offset = newline + 1;
         if (!line.trim()) continue;
         if (estimateAcpMessageBytes(line, wireBytes, availableBytes) === null) {
-          return this.fail(new Error(`Grok ACP message structure exceeds this process's buffering capacity (${availableBytes} bytes available).`));
+          return this.fail(new Error(`${provider} ACP message structure exceeds this process's buffering capacity (${availableBytes} bytes available).`));
         }
         let message;
-        try { message = JSON.parse(line); } catch { return this.fail(new Error('Grok ACP returned malformed JSON.')); }
-        if (!message || message.jsonrpc !== '2.0') return this.fail(new Error('Grok ACP returned an invalid JSON-RPC message.'));
+        try { message = JSON.parse(line); } catch { return this.fail(new Error(`${provider} ACP returned malformed JSON.`)); }
+        if (!message || message.jsonrpc !== '2.0') return this.fail(new Error(`${provider} ACP returned an invalid JSON-RPC message.`));
         if (message.method && message.id !== undefined) {
           try { this.send({ id: message.id, ...onRequest(message) }); } catch (error) { this.fail(error); }
         } else if (message.method === 'session/update') {
@@ -296,9 +310,16 @@ class AcpConnection {
           this.pending.delete(message.id);
           clearTimeout(pending.timer);
           if (message.error) {
+            if (antigravity) {
+              const hint = message.error.code === -32000 || /auth|login|sign[ -]?in/i.test(message.error.message)
+                ? 'Sign in with agy in Terminal, then retry.'
+                : 'Check your agy account, model access and CLI version.';
+              pending.reject(new Error(`Antigravity ${pending.method} failed (ACP ${message.error.code}). ${hint}`));
+              continue;
+            }
             const detail = pending.method === 'authenticate' ? 'Cached Grok login could not be used. Sign in with the Grok CLI separately, then retry.' : String(message.error.message || 'Native request rejected').slice(0, 2000);
-            pending.reject(new Error(`Grok ${pending.method} failed: ${detail}`));
-          } else if (!Object.hasOwn(message, 'result')) pending.reject(new Error(`Grok ${pending.method} returned no result.`));
+            pending.reject(new Error(`${provider} ${pending.method} failed: ${detail}`));
+          } else if (!Object.hasOwn(message, 'result')) pending.reject(new Error(`${provider} ${pending.method} returned no result.`));
           else pending.resolve(message.result);
         }
       }
@@ -319,8 +340,8 @@ class AcpConnection {
     child.stdout.once('close', closeOutput);
     child.stdout.once('error', closeOutput);
     child.once('exit', readAvailable);
-    child.on('error', () => this.fail(new Error('Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
-    child.stdin.on('error', () => this.fail(new Error('Grok ACP input pipe closed before the request completed.')));
+    child.on('error', () => this.fail(new Error(antigravity ? 'Could not start Antigravity. Check the installed agy path.' : 'Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
+    child.stdin.on('error', () => this.fail(new Error(`${provider} ACP input pipe closed before the request completed.`)));
     // Drain a bounded tail for process hygiene; native stderr is never emitted because it may contain login metadata.
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8192); });
@@ -335,7 +356,7 @@ class AcpConnection {
     if (this.failure) return Promise.reject(this.failure);
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.fail(new Error(`Grok ${method} timed out after ${timeoutMs / 1000} seconds.`)), timeoutMs);
+      const timer = setTimeout(() => this.fail(new Error(`${provider} ${method} timed out after ${timeoutMs / 1000} seconds.`)), timeoutMs);
       this.pending.set(id, { method, resolve, reject, timer });
       try { this.send({ id, method, params }); } catch (error) { this.fail(error); }
     });
@@ -389,13 +410,15 @@ class ClaudeEvents {
 
   update(params) {
     if (params?.update?.sessionUpdate === 'available_commands_update') {
+      this.compactSessionId = params.sessionId;
       this.compactAvailable = params.update.availableCommands?.some((command) => command.name === 'compact');
+      this.commandsReady?.(params.sessionId);
       return;
     }
     if (!this.active || params?.sessionId !== this.sessionId) return;
     const update = params.update || {};
     if (['agent_message_chunk', 'agent_thought_chunk'].includes(update.sessionUpdate)) {
-      if (update.content?.type !== 'text' || typeof update.content.text !== 'string') throw new Error('Grok returned unsupported non-text assistant content.');
+      if (update.content?.type !== 'text' || typeof update.content.text !== 'string') throw new Error(`${provider} returned unsupported non-text assistant content.`);
       this.chunk(update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking', update.content.text);
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       const { toolCallId } = update;
@@ -416,7 +439,7 @@ class ClaudeEvents {
       this.toolCalls.delete(toolCallId);
       this.tools.add(toolCallId);
       this.retainedBytes += idBytes;
-      const tool = toolDetails({ title, rawInput });
+      const tool = toolDetails(antigravity ? update : { title, rawInput }, this.options);
       this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
       const usage = observedUsage(update.usage || update);
@@ -443,6 +466,45 @@ class ClaudeEvents {
   }
 }
 
+function launchOptions(options) {
+  if (antigravity) {
+    const args = ['acp', '--disable-telemetry', '--include-default-customizations=false'];
+    return { command: providerCommand(process.env.CODEX_BRIDGE_AGY_PATH || 'agy', args), env: antigravityEnvironment(process.env) };
+  }
+  const args = ['agent', '--no-leader', '-m', options.model];
+  if (options.effort) args.push('--reasoning-effort', options.effort);
+  args.push('stdio');
+  const env = {
+    ...process.env,
+    GROK_DISABLE_AUTOUPDATER: '1',
+    GROK_SANDBOX_AUTO_ALLOW_BASH: '0',
+    GROK_SANDBOX: options.permission === 'bypassPermissions' ? 'off' : options.permission === 'acceptEdits' ? 'workspace' : 'read-only',
+  };
+  delete env.XAI_API_KEY;
+  return { command: providerCommand(process.env.CODEX_BRIDGE_GROK_PATH || 'grok', args), env };
+}
+
+async function configureGrok(rpc, sessionId, session, options) {
+  let configOptions = session?.configOptions;
+  // The loaded model can differ from -m even if the Fast route became hidden
+  // after the previous turn or the user chose the standalone Fast model.
+  const modelOption = configOptions?.find((option) => option.category === 'model' || option.id === 'model');
+  const currentModel = modelOption?.currentValue ?? session?.models?.currentModelId;
+  const speedModels = [GROK_STANDARD_MODEL, GROK_FAST_MODEL];
+  const switchingSpeedModel = speedModels.includes(options.model) && speedModels.includes(currentModel);
+  if (currentModel !== options.model && (options.confirmModel || switchingSpeedModel)) {
+    if (!modelOption) throw new Error('Grok did not expose a session model selector. Update Grok Build to use the speed toggle.');
+    const selected = await rpc.request('session/set_config_option', {
+      sessionId, configId: modelOption.id, value: options.model,
+    });
+    configOptions = selected?.configOptions;
+    if (configOptions?.find((option) => option.id === modelOption.id)?.currentValue !== options.model) {
+      throw new Error('Grok did not confirm the requested model for this speed.');
+    }
+  }
+  if (options.effort && configOptions?.some((option) => option.id === 'reasoning_effort')) await rpc.request('session/set_config_option', { sessionId, configId: 'reasoning_effort', value: options.effort });
+}
+
 async function run() {
   if (process.argv.slice(2).includes('--help')) { process.stdout.write(`${HELP}\n`); return; }
   let options = { output: process.argv.includes('json') ? 'json' : 'stream-json' };
@@ -453,7 +515,7 @@ async function run() {
   let interrupted = null;
   const interrupt = (signal) => {
     interrupted = signal;
-    rpc?.fail(new Error(`Grok turn interrupted by ${signal}.`));
+    rpc?.fail(new Error(`${provider} turn interrupted by ${signal}.`));
     void stopper?.stop();
   };
   process.on('SIGINT', interrupt);
@@ -463,67 +525,61 @@ async function run() {
     events = new ClaudeEvents(options);
     const prompt = await readPrompt(options);
     const servers = mcpServers(options);
-    if (interrupted) throw new Error(`Grok turn interrupted by ${interrupted}.`);
-    const args = ['agent', '--no-leader', '-m', options.model];
-    if (options.effort) args.push('--reasoning-effort', options.effort);
-    args.push('stdio');
-    const env = {
-      ...process.env,
-      GROK_DISABLE_AUTOUPDATER: '1',
-      GROK_SANDBOX_AUTO_ALLOW_BASH: '0',
-      GROK_SANDBOX: options.permission === 'bypassPermissions' ? 'off' : options.permission === 'acceptEdits' ? 'workspace' : 'read-only',
-    };
-    delete env.XAI_API_KEY;
-    const command = providerCommand(process.env.CODEX_BRIDGE_GROK_PATH || 'grok', args);
+    if (interrupted) throw new Error(`${provider} turn interrupted by ${interrupted}.`);
+    if (antigravity) options.tools = antigravityTools(servers);
+    const { command, env } = launchOptions(options);
     child = spawn(...command, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
     stopper = createProcessStopper(child, { graceMs: 500, killGraceMs: 500 });
     rpc = new AcpConnection(child, events, (message) => message.method === 'session/request_permission'
-      ? { result: permissionOutcome(message.params, options, events.sessionId) }
-      : { error: { code: -32601, message: 'Codex Grok bridge does not provide this ACP client method.' } });
-    const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-grok-bridge', version: '1' } });
-    if (init?.protocolVersion !== 1) throw new Error('Grok returned an unsupported ACP protocol version.');
-    if (!init.authMethods?.some((method) => method.id === 'cached_token')) throw new Error('Grok has no cached-token authentication method. Sign in with the Grok CLI separately, then retry.');
-    await rpc.request('authenticate', { methodId: 'cached_token', _meta: { headless: true } });
-    if (options.resume && !init.agentCapabilities?.loadSession) throw new Error('Installed Grok does not support ACP session/load.');
-    if (prompt.some((block) => block.type === 'image') && !init.agentCapabilities?.promptCapabilities?.image) throw new Error('Installed Grok does not support ACP image prompts.');
-    const session = await rpc.request(options.resume ? 'session/load' : 'session/new', { ...(options.resume ? { sessionId: options.resume } : {}), cwd: process.cwd(), mcpServers: servers });
-    events.sessionId = options.resume || session?.sessionId;
-    if (typeof events.sessionId !== 'string' || !events.sessionId) throw new Error('Grok session/new returned no session ID.');
-    if (options.resume && session?.sessionId && session.sessionId !== options.resume) throw new Error('Grok session/load returned a different session ID.');
-    if (options.compact && !events.compactAvailable) throw new Error('Installed Grok did not advertise the native /compact command; compaction cannot be confirmed.');
-    let configOptions = session?.configOptions;
-    // The loaded model can differ from -m even if the Fast route became hidden
-    // after the previous turn or the user chose the standalone Fast model.
-    const modelOption = configOptions?.find((option) => option.category === 'model' || option.id === 'model');
-    const currentModel = modelOption?.currentValue ?? session?.models?.currentModelId;
-    const speedModels = [GROK_STANDARD_MODEL, GROK_FAST_MODEL];
-    const switchingSpeedModel = speedModels.includes(options.model) && speedModels.includes(currentModel);
-    if (currentModel !== options.model && (options.confirmModel || switchingSpeedModel)) {
-      if (!modelOption) throw new Error('Grok did not expose a session model selector. Update Grok Build to use the speed toggle.');
-      const selected = await rpc.request('session/set_config_option', {
-        sessionId: events.sessionId, configId: modelOption.id, value: options.model,
-      });
-      configOptions = selected?.configOptions;
-      if (configOptions?.find((option) => option.id === modelOption.id)?.currentValue !== options.model) {
-        throw new Error('Grok did not confirm the requested model for this speed.');
-      }
+      ? { result: permissionOutcome(message.params, options, events.active ? events.sessionId : null) }
+      : { error: { code: -32601, message: `Codex ${provider} bridge does not provide this ACP client method.` } });
+    const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: antigravity ? 'codex-antigravity-bridge' : 'codex-grok-bridge', version: '1' } });
+    if (init?.protocolVersion !== 1) throw new Error(`${provider} returned an unsupported ACP protocol version.`);
+    if (!antigravity) {
+      if (!init.authMethods?.some((method) => method.id === 'cached_token')) throw new Error('Grok has no cached-token authentication method. Sign in with the Grok CLI separately, then retry.');
+      await rpc.request('authenticate', { methodId: 'cached_token', _meta: { headless: true } });
     }
-    if (options.effort && configOptions?.some((option) => option.id === 'reasoning_effort')) await rpc.request('session/set_config_option', { sessionId: events.sessionId, configId: 'reasoning_effort', value: options.effort });
+    if (options.fork && !init.agentCapabilities?.sessionCapabilities?.fork) throw new Error('Installed agy does not support ACP session/fork.');
+    if (options.resume && !init.agentCapabilities?.loadSession) throw new Error(`Installed ${provider} does not support ACP session/load.`);
+    if (prompt.some((block) => block.type === 'image') && !init.agentCapabilities?.promptCapabilities?.image) throw new Error(`Installed ${provider} does not support ACP image prompts.`);
+    const method = options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new';
+    const session = await rpc.request(method, { ...(options.resume ? { sessionId: options.resume } : {}), cwd: process.cwd(), mcpServers: servers });
+    const sessionId = options.fork ? session?.sessionId : options.resume || session?.sessionId;
+    if (options.fork && sessionId === options.resume) throw new Error('Antigravity did not create a separate fork.');
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${provider} ${method} returned no session ID.`);
+    if (!options.fork && options.resume && session?.sessionId && session.sessionId !== options.resume) throw new Error(`${provider} session/load returned a different session ID.`);
+    // agy publishes commands asynchronously, after session/load or session/fork.
+    if (antigravity && options.compact && events.compactSessionId !== sessionId) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 3000);
+        events.commandsReady = id => {
+          if (id === sessionId) { clearTimeout(timer); resolve(); }
+        };
+      });
+      if (events.compactSessionId !== sessionId) throw new Error('Antigravity did not publish session commands. Retry compaction.');
+    }
+    if (options.compact && !events.compactAvailable) throw new Error(`Installed ${provider} did not advertise the native /compact command; compaction cannot be confirmed.`);
+    if (antigravity) await configureAntigravity(rpc, sessionId, session, options);
+    else await configureGrok(rpc, sessionId, session, options);
+    // Only publish session ownership once all pre-prompt checks have passed.
+    events.sessionId = sessionId;
     events.emit({ type: 'system', subtype: 'init', session_id: events.sessionId, model: options.model });
     events.active = true;
     const result = await rpc.request('session/prompt', { sessionId: events.sessionId, prompt }, PROMPT_TIMEOUT_MS);
     events.active = false;
     const usage = events.finish(result);
-    if (!result?.stopReason || ['cancelled', 'refusal'].includes(result.stopReason)) throw new Error(`Grok prompt did not complete (${result?.stopReason || 'missing stop reason'}).`);
+    const stop = result?.stopReason;
+    const complete = antigravity ? stop === 'end_turn' : stop && !['cancelled', 'refusal'].includes(stop);
+    if (!complete) throw new Error(`${provider} prompt did not complete (${stop || 'missing stop reason'}).`);
     events.result(null, usage);
   } catch (error) {
     process.exitCode = interrupted === 'SIGTERM' ? 143 : interrupted ? 130 : 1;
     events.result(error);
   } finally {
-    rpc?.fail(new Error('Grok ACP transport closed.'));
+    rpc?.fail(new Error(`${provider} ACP transport closed.`));
     if (stopper) {
       await stopper.stop();
-      // Keep escalation timers alive even if Grok exits before its MCP children.
+      // Keep escalation timers alive even if the CLI exits before its MCP children.
       const deadline = Date.now() + 5000;
       while (hasPendingProcessCleanup() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
       child.stdin?.destroy();

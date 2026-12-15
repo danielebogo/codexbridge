@@ -13,14 +13,32 @@ struct FolderGrantStoreTests {
     /// Writes a private fixture with the same field names used by the bridge.
     private func fixture(
         _ name: String,
+        provider: String = "claude",
         thread: String = "null"
     ) throws -> URL {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = root.appendingPathComponent(String(repeating: name, count: 64) + ".json")
-        let json = #"{"provider":"claude","folder":"/Volumes/Example","threadId":\#(thread)}"#
+        let json = #"{"provider":"\#(provider)","folder":"/Volumes/Example","threadId":\#(thread)}"#
         try Data(json.utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         return file
+    }
+
+    /// Checks that revoking Antigravity for a folder leaves other providers' decisions intact.
+    @Test func test_revoke_antigravity_keepsOtherProvidersAndIgnoresUnknownGrants() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = FolderGrantStore(directory: root)
+        _ = try fixture("a", provider: "antigravity")
+        _ = try fixture("b", provider: "claude")
+        _ = try fixture("c", provider: "grok")
+        _ = try fixture("d", provider: "unknown")
+        let grants = try await store.grants()
+        let selected = try #require(grants.first { $0.provider == "antigravity" })
+
+        try await store.revoke(selected)
+        let remaining = try await store.grants()
+
+        #expect(remaining.map(\.provider) == ["claude", "grok"])
     }
 
     @Test func test_revoke_keepsOtherGrants() async throws {
