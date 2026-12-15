@@ -1,5 +1,7 @@
 # Security boundary lessons
 
+- macOS can attribute a child tool's file access to Codex Bridge. Correlate the TCC accessing process and prompt time with the actual tool invocation. Reproduce broad searches as inert strings and verify that structured handoffs reject them before execution.
+- Apply macOS filesystem restrictions at the provider executable, including discovery and compaction. Check links before parent-side probes and keep process supervision outside the sandbox so cleanup can inspect descendants.
 - Loopback, Host and Origin checks do not authenticate local processes. Authenticate HTTP and WebSocket requests before reading prompts, opening upstream connections or launching native tools; message roles are input, not caller identity.
 - Bound encoded bodies, decompressed output, receive time, concurrent work and aggregate WebSocket queues. A rejected local decode must not fall through to upstream forwarding.
 - A disconnect cannot release capacity while decompression is still running. Release input-processing capacity after decoding settles, while allowing completed tool handoffs and their continuations to make progress at the capacity limit.

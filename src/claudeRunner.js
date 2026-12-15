@@ -8,6 +8,8 @@ import { rid, usageObject } from './responsesStream.js';
 import { buildClaudeUserMessage, makeMarker, QUESTION_WAIT_CALL_PREFIX } from './codexInput.js';
 import { describeToolUse, describeToolError } from './toolDisplay.js';
 import { diagnostics, logLifecycle } from './diagnostics.js';
+import { nativeSearchDenials } from './searchScope.js';
+import { protectedPath, protectedProjectMessage, providerCommand } from './providerPrivacy.js';
 import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
 import {
   CODEX_TOOLS_SERVER,
@@ -64,10 +66,16 @@ const EFFORT = {
 };
 
 let capabilityCache = null;
+// The Grok adapter owns process cleanup (including ps) and confines the
+// actual Grok CLI itself. A second sandbox cannot be applied inside the first.
+function turnCommand(config, args) {
+  return config.nativeProvider === 'grok' ? [config.claudePath, args] : providerCommand(config.claudePath, args);
+}
+
 export async function claudeCapabilities(claudePath) {
   if (capabilityCache?.claudePath === claudePath) return capabilityCache.capabilities;
   const help = await new Promise((resolve) => {
-    execFile(claudePath, ['--help'], { timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
+    execFile(...providerCommand(claudePath, ['--help']), { timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
       resolve(err ? '' : `${stdout}\n${stderr}`.trim()),
     );
   });
@@ -143,6 +151,12 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
   const provider = config.nativeProvider ?? 'claude';
   const label = provider === 'grok' ? 'Grok Build' : 'Claude Code';
   const providerNote = (text) => provider === 'grok' ? text.replaceAll('Claude Code', 'Grok Build').replaceAll('Claude', 'Grok') : text;
+  if (protectedPath(parsed.cwd)) {
+    stream.textDelta(protectedProjectMessage);
+    stream.closeOpen('final_answer');
+    stream.complete(usageObject());
+    return;
+  }
   const caps = await claudeCapabilities(config.claudePath);
   if (!caps.ok) {
     stream.textDelta(
@@ -207,6 +221,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     const inPlanMode = permissionMode === 'plan';
     const catalog = codexToolCatalog(codexTools, { workspaceAlias: !inPlanMode });
     const workspaceTool = inPlanMode ? undefined : codexWorkspaceTool(catalog);
+    const macClaude = process.platform === 'darwin' && provider === 'claude';
     if (provider === 'claude' && workspaceTool) {
       // Claude Code can defer MCP tools even when they are connected. Load the
       // workspace command's schema up front so Claude can choose it on its first request.
@@ -216,7 +231,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       ? [
           `Use \`mcp__${CODEX_TOOLS_SERVER}__${workspaceTool}\` for ordinary file reads, workspace searches, and shell commands.`,
           'For example, use sed -n to read a line range, rg -n to search contents, and rg --files to find files. Use separate calls for independent operations so Codex can label them.',
-          'Use provider tools when needed for specialized reads or a provider-specific working directory, shell environment, or background job. Honor the active permissions on either path. Do not retry an operation with another tool to get around a denial.',
+          macClaude
+            ? 'Run all shell commands and recursive searches through Codex. Never retry a denied operation with a different tool.'
+            : 'Use provider tools when needed for specialized reads or a provider-specific working directory, shell environment, or background job. Honor the active permissions on either path. Do not retry an operation with another tool to get around a denial.',
           'If a Codex shell command returns a session ID, use Codex write_stdin when offered, or the write_stdin tool inside Codex exec, to continue it.',
           catalog.get(workspaceTool).prepareArgs
             ? 'For executor options beyond cmd and workdir, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
@@ -228,9 +245,23 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       tool.tools.some((nested) => nested?.type === 'function' && nested.name === 'sleep'));
     const questionTool = catalog.get('request_user_input_async') ?? catalog.get('request_user_input'); // The desktop's async card works in every mode; the CLI's request_user_input is Plan-mode only.
     // Claude Code's own question tool has nowhere to appear in Codex, so Codex's question card replaces it.
-    if (questionTool) args.push('--disallowedTools', 'AskUserQuestion');
+    const denied = questionTool ? ['AskUserQuestion'] : [];
+    // macOS attributes native child processes to the bridge. Keep searches under
+    // Codex approvals when possible, and restrict broad find calls on older clients.
+    if (macClaude) {
+      if (workspaceTool) denied.push('Bash', 'Glob', 'Grep');
+      else denied.push(...nativeSearchDenials());
+    }
+    if (denied.length) args.push('--disallowedTools', ...denied);
     const questionsNote = questionTool ? codexQuestionsNote(questionTool) : PLAIN_TEXT_QUESTIONS_NOTE;
-    const system = [providerNote(BRIDGE_NOTE), providerNote(questionsNote), catalog.size ? providerNote(CODEX_TOOLS_NOTE) : '', workspaceNote, config.extraSystemPrompt, ...parsed.agentsMd, skills, parsed.codexMemory]
+    const searchNote = process.platform === 'darwin'
+      ? [
+          'Limit searches to the project. Never scan the whole disk, home directory, user profiles, or mounted volumes. Locate dependencies using project manifests and package resolution.',
+          'Native processes cannot access Desktop, Documents, Downloads, Pictures, Music, Movies, cloud storage or mounted volumes. If a protected file is essential, explain why, name the exact file and operation, ask the user to attach it or approve that specific operation through Codex, and wait for their reply before accessing it.',
+          'Consent in chat does not change system permissions. Respect any refusal. Never seek broad access or retry a denied operation through another tool.',
+        ].join(' ')
+      : '';
+    const system = [providerNote(BRIDGE_NOTE), providerNote(questionsNote), catalog.size ? providerNote(CODEX_TOOLS_NOTE) : '', workspaceNote, searchNote, config.extraSystemPrompt, ...parsed.agentsMd, skills, parsed.codexMemory]
       .filter(Boolean)
       .join('\n\n');
     args.push('--append-system-prompt', system);
@@ -287,7 +318,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
 
     const nativeTurnId = rid('turn_'); // Correlates this native process's lifecycle lines and /health entry; never derived from prompt content.
     const session = parsed.resume ? (parsed.fork ? 'fork' : 'resume') : 'new';
-    const child = spawn(config.claudePath, args, {
+    const child = spawn(...turnCommand(config, args), {
       cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -703,10 +734,11 @@ export function handleEvent(ev, ctx, stream) {
 
 /** Runs Claude Code's /compact on a session (used when Codex asks to compact a Claude thread). */
 export async function compactSession({ config, sid, cwd, log, threadId, modelCfg, toolOutputs = [], fork = false }) {
+  if (protectedPath(cwd)) return { ok: false, sessionId: null, error: protectedProjectMessage };
   const args = ['-p', '--resume', sid, ...(fork ? ['--fork-session'] : []), '--model', modelCfg.claudeModel, ...(modelCfg.speedArgs ?? []), '--output-format', 'json', ...(toolOutputs.length ? [] : ['/compact'])]; // Side chats can compact before their first ordinary turn; fork here too or the parent session is changed and reassigned.
   return new Promise((resolve) => {
     // stdin must be closed: `claude -p` waits for piped stdin otherwise.
-    const child = spawn(config.claudePath, args, {
+    const child = spawn(...turnCommand(config, args), {
       cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(),
       env: { ...claudeEnvironment(threadId), ...config.nativeEnvironment },
       stdio: [toolOutputs.length ? 'pipe' : 'ignore', 'pipe', 'pipe'],

@@ -1385,9 +1385,50 @@ test('a Claude workspace command goes through the native Codex executor and retu
   assert.equal(offeredTools.find((tool) => tool.name === 'exec_command')._meta?.['anthropic/alwaysLoad'], true);
   assert.equal(offeredTools.find((tool) => tool.name === 'exec')._meta?.['anthropic/alwaysLoad'], undefined);
   const { args } = readClaudeLog()[0];
+  if (process.platform === 'darwin') {
+    assert.deepEqual(args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--append-system-prompt')), ['Bash', 'Glob', 'Grep']);
+  }
   const prompt = args[args.indexOf('--append-system-prompt') + 1];
   assert.match(prompt, /Use `mcp__codex__exec_command` for ordinary file reads, workspace searches, and shell commands/);
   assert.match(prompt, /tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec/);
+});
+
+test('macOS rejects protected working directories without starting a provider in a different project', { skip: process.platform !== 'darwin' }, async () => {
+  fs.rmSync(claudeLog, { force: true });
+  const input = [perms, envContext('/Volumes/fixture/project'), userMsg('Review the source.')];
+
+  const result = await request('/backend-api/codex/responses', {
+    headers: { 'content-type': 'application/json', 'thread-id': 'protected-workspace' },
+    body: responsesBody('claude-opus-5-5', input),
+  });
+
+  assert.match(result.data, /protected macOS folder/);
+  assert.equal(fs.existsSync(claudeLog), false);
+});
+
+test('macOS rejects an embedded whole-disk find before handing a command to Codex', { skip: process.platform !== 'darwin' }, async (t) => {
+  fs.rmSync(claudeLog, { force: true });
+  process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
+  process.env.FAKE_CODEX_TOOL = 'exec_command';
+  process.env.FAKE_CODEX_TOOL_ARGS = JSON.stringify({ cmd: 'cat board.css; find / -type d -path "*node_modules/playwright" -maxdepth 9 2>/dev/null | head; node -v' });
+  t.after(() => {
+    delete process.env.FAKE_CLAUDE_SCENARIO;
+    delete process.env.FAKE_CODEX_TOOL;
+    delete process.env.FAKE_CODEX_TOOL_ARGS;
+  });
+
+  const result = await request('/backend-api/codex/responses', {
+    headers: { 'content-type': 'application/json', 'thread-id': 'reject-disk-search' },
+    body: responsesBody('claude-opus-5-5', [perms, envContext(workdir), userMsg('Locate Playwright.')], { tools: [codexCodeMode, ...codexTools.filter(tool => tool.name === 'request_user_input')] }),
+  });
+
+  assert.equal(doneItems(result.data).some(item => item.type === 'custom_tool_call'), false);
+  assert.match(result.data, /Limit the search to the project/);
+  const { args } = readClaudeLog()[0];
+  assert.ok(args.includes('AskUserQuestion') && args.includes('Bash'));
+  const prompt = args[args.indexOf('--append-system-prompt') + 1];
+  assert.match(prompt, /name the exact file and operation.*wait for their reply/);
+  assert.match(prompt, /mcp__codex__request_user_input/);
 });
 
 test('Plan mode keeps built-in file and search tools and omits the synthetic shell tool', async (t) => {
@@ -1412,6 +1453,10 @@ test('Plan mode keeps built-in file and search tools and omits the synthetic she
   const { args } = readClaudeLog()[0];
   const prompt = args[args.indexOf('--append-system-prompt') + 1];
   assert.match(prompt, /Use your built-in tools for ordinary file reads, workspace searches/);
+  if (process.platform === 'darwin') {
+    assert.ok(args.includes('Bash(find / *)'));
+    assert.ok(!args.includes('Bash'));
+  }
   assert.doesNotMatch(prompt, /Use `mcp__codex__exec_command` for ordinary file reads/);
   assert.ok(!args.includes('--allowedTools'));
   assert.deepEqual(codexToolsLog()[0].tools.map((tool) => tool.name), ['exec']);
@@ -1833,7 +1878,8 @@ test('without Codex\'s question tool, Claude is told to ask in plain text and ke
   await request('/backend-api/codex/responses', { headers: { 'content-type': 'application/json' }, body: responsesBody('claude-opus-5-5', [perms, envContext(workdir), userMsg('hi')]) });
   const args = readClaudeLog()[0].args;
   assert.match(args[args.indexOf('--append-system-prompt') + 1], /ask in plain text and end your turn/);
-  assert.ok(!args.includes('--disallowedTools'));
+  assert.ok(!args.includes('AskUserQuestion'));
+  if (process.platform === 'darwin') assert.ok(args.includes('Bash'));
 });
 
 test('GPT requests keep bridge-made Codex tool calls, without their bridge ids', async () => {

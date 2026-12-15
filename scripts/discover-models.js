@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { modelsFromConfig } from '../src/modelConfig.js';
+import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
 import { withConfigLock } from './config-lock.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -61,7 +62,7 @@ async function probe(executable, args, options, onMessage, initial) {
       for (const key of Object.keys(env)) {
         if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_') || ['CLAUDE_CONFIG_DIR', 'CLAUDECODE'].includes(key)) delete env[key];
       }
-      try { child = spawn(executable, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      try { child = spawn(...providerCommand(executable, args), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { return reject(new Error(unavailable)); }
       if (!child.pid) {
         // Nothing was launched, and Node may not have created its streams either.
@@ -105,6 +106,8 @@ async function probe(executable, args, options, onMessage, initial) {
       });
       child.on('close', (code) => {
         if (settled) return;
+        // sandbox-exec reports a failed exec via EX_OSERR rather than Node's spawn error.
+        if (process.platform === 'darwin' && code === 71) return finish(new Error(unavailable));
         if (!onMessage && code === 0) {
           try { finish(null, JSON.parse(buffer)); }
           catch { finish(new Error('CLI returned invalid discovery JSON.')); }
@@ -182,7 +185,7 @@ function findExecutable(provider, config, options) {
   const home = options.home ?? os.homedir();
   const candidates = override ? [override] : [config[`${provider}Path`], ...(env.PATH ?? '').split(path.delimiter).filter(Boolean).map((directory) => path.join(directory, provider)), path.join(home, provider === 'grok' ? '.grok/bin/grok' : '.local/bin/claude')];
   for (const candidate of candidates) {
-    if (!candidate) continue;
+    if (!candidate || protectedPath(candidate)) continue;
     try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return path.resolve(candidate); } catch { /* Try the next known location. */ }
   }
   return null;

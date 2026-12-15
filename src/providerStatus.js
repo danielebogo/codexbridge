@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { protectedPath } from './providerPrivacy.js';
 
 export const providerLabels = Object.freeze({ claude: 'Claude Code', grok: 'Grok' });
 
@@ -26,6 +27,7 @@ export function findOnPath(name, searchPath, platform = process.platform) {
     ...(path.extname(file) ? [file] : []), file + '.com', file + '.exe',
   ]) : bases;
   return candidates.find((file) => {
+    if (protectedPath(file)) return false;
     try {
       fs.accessSync(file, fs.constants.X_OK);
       return fs.statSync(file).isFile();

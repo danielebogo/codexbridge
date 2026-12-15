@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { rid } from './responsesStream.js';
+import { isBroadSearch } from './searchScope.js';
 import { classifyUserText, normalizeAgentMessageForClaude, isPromptMessage } from './codexInput.js';
 
 // Claude sees each tool as mcp__codex__<name>.
@@ -163,6 +164,11 @@ export class CodexToolServer {
           return;
         }
         const rawArgs = params.arguments || {};
+        if (process.platform === 'darwin' && !entry.namespace &&
+            ['exec_command', 'shell_command', 'shell'].includes(params.name) && isBroadSearch(rawArgs)) {
+          send({ id, result: { content: [{ type: 'text', text: 'Limit the search to the project or a specific relevant directory. Do not retry this scan through another tool.' }], isError: true } });
+          return;
+        }
         const args = entry.prepareArgs ? entry.prepareArgs(rawArgs) : rawArgs;
         if (args === null) {
           send({ id, result: { content: [{ type: 'text', text: 'Provide a non-empty cmd string and, optionally, a valid workdir string. For additional executor options, use Codex exec with tools.exec_command.' }], isError: true } });

@@ -3,6 +3,7 @@
 // sessions; only this turn's Codex MCP servers are supplied over ACP.
 import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
+import { providerCommand } from './providerPrivacy.js';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
@@ -473,7 +474,8 @@ async function run() {
       GROK_SANDBOX: options.permission === 'bypassPermissions' ? 'off' : options.permission === 'acceptEdits' ? 'workspace' : 'read-only',
     };
     delete env.XAI_API_KEY;
-    child = spawn(process.env.CODEX_BRIDGE_GROK_PATH || 'grok', args, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const command = providerCommand(process.env.CODEX_BRIDGE_GROK_PATH || 'grok', args);
+    child = spawn(...command, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
     stopper = createProcessStopper(child, { graceMs: 500, killGraceMs: 500 });
     rpc = new AcpConnection(child, events, (message) => message.method === 'session/request_permission'
       ? { result: permissionOutcome(message.params, options, events.sessionId) }
