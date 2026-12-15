@@ -93,6 +93,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showPopover() {
         guard let button = statusItem.button else { return }
         panel.confirmingStop = false
+        panel.opening += 1
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         Task { await updates.check(.panelOpened) }
         Task {

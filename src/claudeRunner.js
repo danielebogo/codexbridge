@@ -1,6 +1,7 @@
 // Runs native Claude turns and compaction, retaining sessions while Codex executes offered tools.
 import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { rid, usageObject } from './responsesStream.js';
@@ -234,8 +235,11 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
             ? 'Run all shell commands and recursive searches through Codex. Never retry a denied operation with a different tool.'
             : 'Use provider tools when needed for specialized reads or a provider-specific working directory, shell environment, or background job. Honor the active permissions on either path. Do not retry an operation with another tool to get around a denial.',
           'If a Codex shell command returns a session ID, use Codex write_stdin when offered, or the write_stdin tool inside Codex exec, to continue it.',
+          process.platform === 'darwin'
+            ? 'To show a local file on macOS, save it first. Then run open on its absolute path in a separate Codex command. Request sandbox_permissions "require_escalated" with a clear justification for the launch when supported. Never elevate the file creation or a compound script. For temporary work outside the project set an explicit absolute workdir.'
+            : '',
           catalog.get(workspaceTool).prepareArgs
-            ? 'For executor options beyond cmd and workdir, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
+            ? 'For executor options outside this tool’s schema, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
             : '',
         ].filter(Boolean).join('\n')
       : workspace.isolated ? '' : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
@@ -273,7 +277,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     // Calls Claude makes to Codex's tools; each waits here until Codex returns its result.
     const queuedCodexCalls = [];
     const nextCalls = process.platform === 'darwin'
-      ? folderAccess(workspace.isolated ? parsed.cwd : null, label, parsed.threadId ? questionTool : null)
+      ? folderAccess(workspace.isolated ? parsed.cwd : null, provider, parsed.threadId ? questionTool : null, {
+          threadId: parsed.threadId, home: state.file && path.dirname(state.file),
+        })
       : queue => queue.splice(0);
     let codexToolServer = null;
     if (catalog.size) {

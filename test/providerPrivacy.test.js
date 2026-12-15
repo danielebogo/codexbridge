@@ -30,7 +30,7 @@ test('macOS confines the provider and its children while allowing project work',
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const project = path.join(home, 'Developer');
   fs.mkdirSync(project);
-  const folders = ['Desktop', 'Documents', 'Downloads', 'Music', 'Movies', 'Pictures', 'Library/Mobile Documents'];
+  const folders = ['Desktop', 'Documents', 'Downloads', 'Music', 'Movies', 'Pictures', 'Library/Mobile Documents', '.codex-claude-bridge/folder-grants'];
   for (const folder of folders) {
     fs.mkdirSync(path.join(home, folder), { recursive: true });
     fs.writeFileSync(path.join(home, folder, 'file'), 'private');

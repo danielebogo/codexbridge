@@ -338,7 +338,7 @@ test('Grok waits for Codex confirmation before accessing a protected folder outs
   assert.ok(!first.some(item => item.type === 'custom_tool_call'));
   const card = JSON.parse(question.arguments).questions[0];
   assert.match(card.title, /Grok Build.*Desktop/);
-  const answer = { question: card.title, answer: 'Allow this turn' };
+  const answer = { question: card.title, answer: 'Allow once' };
   const history = [...input, ...first, { type: 'function_call_output', call_id: question.call_id, output: '{"accepted":true}' }];
   const waiting = await send(history);
   assert.deepEqual(waiting.map(item => item.name), ['sleep']);

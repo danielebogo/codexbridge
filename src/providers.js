@@ -17,6 +17,7 @@ export function providerState(state, provider) {
   if (provider !== 'grok') throw new Error(`Unsupported provider: ${provider}.`);
   const key = (sid) => sid == null ? sid : `${provider}:${sid}`;
   return {
+    file: state.file,
     isLatestTurn: (sid, turnId) => state.isLatestTurn(key(sid), turnId),
     ownerThread: (sid) => state.ownerThread(key(sid)),
     agentMessageIds: (sid) => state.agentMessageIds(key(sid)),

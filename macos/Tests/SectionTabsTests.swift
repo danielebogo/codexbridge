@@ -14,16 +14,23 @@ struct SectionTabsTests {
             newModels: 0
         ))
 
-        try window.click(CGPoint(x: 250, y: 15))
+        try window.click(CGPoint(x: 170, y: 15))
         for _ in 0..<100 where panel.section == .bridge { try await Task.sleep(for: .milliseconds(10)) }
 
         #expect(panel.section == .models)
+
+        try window.click(CGPoint(x: 280, y: 15))
+        for _ in 0..<100 where panel.section == .models { try await Task.sleep(for: .milliseconds(10)) }
+
+        #expect(panel.section == .folderAccess)
     }
 
     @Test func test_section_neighbors_stopAtEitherEnd() {
         #expect(BridgeSection.bridge.next == .models)
         #expect(BridgeSection.models.previous == .bridge)
         #expect(BridgeSection.bridge.previous == .bridge)
-        #expect(BridgeSection.models.next == .models)
+        #expect(BridgeSection.models.next == .folderAccess)
+        #expect(BridgeSection.folderAccess.previous == .models)
+        #expect(BridgeSection.folderAccess.next == .folderAccess)
     }
 }

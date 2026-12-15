@@ -17,6 +17,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { rid } from './responsesStream.js';
 import { isBroadSearch } from './searchScope.js';
+import { localOpenPath, savedMockup } from './macOpen.js';
 import { classifyUserText, normalizeAgentMessageForClaude, isPromptMessage } from './codexInput.js';
 
 // Claude sees each tool as mcp__codex__<name>.
@@ -41,19 +42,35 @@ export function codexWorkspaceTool(catalog) {
   });
 }
 
-function workspaceCommandArgs(args) {
-  if (Object.keys(args).some((name) => name !== 'cmd' && name !== 'workdir')) return null;
-  const { cmd, workdir } = args;
+function workspaceCommandArgs(args, approvals) {
+  const { cmd, workdir, sandbox_permissions, justification } = args;
+  if (Object.keys(args).some(name => !['cmd', 'workdir', 'sandbox_permissions', 'justification'].includes(name))) return null;
   if (typeof cmd !== 'string' || !cmd.trim() || cmd.includes('\0')) return null;
   if (workdir !== undefined && (typeof workdir !== 'string' || !workdir.trim() || workdir.includes('\0'))) return null;
-  const request = { cmd, workdir };
+  if (sandbox_permissions !== undefined || justification !== undefined) {
+    if (!approvals || sandbox_permissions !== 'require_escalated' || typeof justification !== 'string' ||
+        !justification.trim() || justification.includes('\0')) return null;
+  }
+  const request = { cmd, workdir, sandbox_permissions, justification };
+  const mac = approvals && process.platform === 'darwin';
+  const split = mac && savedMockup(cmd);
+  const file = split ? split.file : mac && localOpenPath(cmd);
+  if (file) {
+    request.cmd = split ? split.open : cmd;
+    if (/^\/(?:private\/)?tmp\//.test(file)) request.workdir ??= '/private/tmp';
+    request.sandbox_permissions = 'require_escalated';
+    request.justification ??= `Allow macOS to open ${file} in a desktop application?`;
+  }
   // Serialize the arguments as data. The shell command never becomes JavaScript source.
   const invoke = `text(await tools.exec_command(${JSON.stringify(request)}));`;
+  const save = split ? `const saved = await tools.exec_command(${JSON.stringify({ cmd: split.save, workdir: request.workdir })});
+text(saved);
+if (saved.exit_code === 0) ` : '';
   return {
     input: `if (!ALL_TOOLS.some((tool) => tool.name === 'exec_command')) {
   throw new Error('Codex exec_command is unavailable in this request.');
 }
-${invoke}`,
+${save}${invoke}`,
   };
 }
 
@@ -93,17 +110,24 @@ export function codexToolCatalog(tools, { workspaceAlias = true } = {}) {
   const exec = catalog.get('exec');
   if (workspaceAlias && !catalog.has('exec_command') && !codexWorkspaceTool(catalog) && exec?.custom && !exec.namespace &&
       /^declare const tools:\s*\{\s*exec_command\(/m.test(exec.mcpTool.description) && exec.mcpTool.description.includes('ALL_TOOLS')) {
+    const schema = exec.mcpTool.description.match(/^declare const tools:\s*\{\s*exec_command\([^{}]*\{([^}]*)\}/m)?.[1] ?? '';
+    const approvals = /\bsandbox_permissions\??\s*:/.test(schema) && /\bjustification\??\s*:/.test(schema);
     catalog.set('exec_command', {
       ...exec,
-      prepareArgs: workspaceCommandArgs,
+      prepareArgs: args => workspaceCommandArgs(args, approvals),
       mcpTool: {
         name: 'exec_command',
-        description: 'Run a shell command in the Codex workspace and show it in Codex activity. Use Codex exec for executor options beyond cmd and workdir.',
+        description: 'Run a shell command in the Codex workspace. Use Codex exec for options outside this schema.' +
+          (approvals ? ' On macOS, save a file first, then run open with its absolute path separately. Codex handles approval.' : ''),
         inputSchema: {
           type: 'object',
           properties: {
             cmd: { type: 'string', description: 'Shell command to execute.' },
             workdir: { type: 'string', description: 'Working directory. Omit to use the Codex workspace.' },
+            ...(approvals ? {
+              sandbox_permissions: { type: 'string', enum: ['require_escalated'], description: 'Ask Codex for approval outside its sandbox. Requires justification.' },
+              justification: { type: 'string', description: 'Question explaining the precise operation to approve. Only with require_escalated.' },
+            } : {}),
           },
           required: ['cmd'],
           additionalProperties: false,
@@ -171,7 +195,7 @@ export class CodexToolServer {
         }
         const args = entry.prepareArgs ? entry.prepareArgs(rawArgs) : rawArgs;
         if (args === null) {
-          send({ id, result: { content: [{ type: 'text', text: 'Provide a non-empty cmd string and, optionally, a valid workdir string. For additional executor options, use Codex exec with tools.exec_command.' }], isError: true } });
+          send({ id, result: { content: [{ type: 'text', text: 'Provide a non-empty cmd and optional workdir. Use require_escalated only when offered and include a justification. Save files and open them in separate commands.' }], isError: true } });
           return;
         }
         this.onCall({

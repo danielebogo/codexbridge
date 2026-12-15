@@ -39,6 +39,9 @@ struct BridgeMenuView: View {
                         newModels: newModels,
                         dismissNewModels: monitor.dismissNewModels
                     )
+                case .folderAccess:
+                    FolderAccessSection()
+                        .id(panel.opening)
                 }
                 if let issue = bridge.issue {
                     message(issue).foregroundStyle(.orange)

@@ -8,4 +8,7 @@ final class BridgePanel: ObservableObject {
 
     /// Whether Stop Bridge is waiting for confirmation.
     @Published var confirmingStop = false
+
+    /// Rechecks saved grants on each opening even when the same tab remains selected.
+    @Published var opening = 0
 }

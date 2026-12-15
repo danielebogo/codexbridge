@@ -1688,7 +1688,7 @@ const desktopQuestionTool = { type: 'function', name: 'request_user_input_async'
 const desktopClockTool = { type: 'namespace', name: 'clock', tools: [{ type: 'function', name: 'sleep', parameters: { type: 'object', properties: { duration_ms: { type: 'integer' } } } }] };
 
 // A card receipt, stale answer or denial must never execute the held command.
-for (const decision of ['Allow this turn', 'Deny', 'unrelated', 'new instruction']) {
+for (const decision of ['Allow once', 'Deny', 'unrelated', 'new instruction']) {
   test(`protected Codex workspace waits for a matching answer: ${decision}`, { skip: process.platform !== 'darwin' }, async (t) => {
     t.mock.method(os, 'tmpdir', () => tmp);
     process.env.FAKE_CLAUDE_SCENARIO = 'codex-tools';
@@ -1717,15 +1717,16 @@ for (const decision of ['Allow this turn', 'Deny', 'unrelated', 'new instruction
     assert.ok(!first.some(item => item.type === 'custom_tool_call'));
     const card = JSON.parse(question.arguments).questions[0];
     assert.match(card.title, /\/Volumes\/fixture\/project/);
+    assert.deepEqual(card.options, ['Deny', 'Allow once', 'Allow for this chat', 'Always allow']);
     const wait = await send({ type: 'function_call_output', call_id: question.call_id, output: '{"accepted":true}' });
     assert.deepEqual(wait.map(item => item.name), ['sleep']);
-    const answer = { question: decision === 'unrelated' ? 'Different folder' : card.title, answer: decision === 'Deny' ? decision : 'Allow this turn' };
+    const answer = { question: decision === 'unrelated' ? 'Different folder' : card.title, answer: decision === 'Deny' ? decision : 'Allow once' };
     const next = await send(userMsg(`<send_user_message_question_reply>\n${JSON.stringify([answer])}\n</send_user_message_question_reply>`),
       ...(decision === 'new instruction' ? [userMsg('Skip the notes and summarize the conversation.')] : []),
       { type: 'function_call_output', call_id: wait[0].call_id, output: 'Interrupted' });
 
     const command = next.find(item => item.type === 'custom_tool_call');
-    if (decision === 'Allow this turn') {
+    if (decision === 'Allow once') {
       assert.match(command.input, /cat notes.txt/);
       assert.ok(!command.input.includes('ccb-chat-'));
       const final = await send({ type: 'custom_tool_call_output', call_id: command.call_id, output: 'fixture notes' });

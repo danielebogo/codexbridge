@@ -52,3 +52,4 @@
 - A custom control drawn on the accent color must choose its label from that color. Check every system accent in light and dark.
 - A protected project directory must not prevent conversation. Keep the native provider out of the folder, let Codex run approved work in its original workspace, and test that showing a question card never counts as user consent.
 - A menu bar app can stay open across releases. Refresh stale release information when the panel opens, while letting explicit checks bypass the automatic interval.
+- Check the actual file target before requesting project access. Saving a preview and launching its viewer need separate permission decisions. Test the exact command and the executor schema offered by the client.

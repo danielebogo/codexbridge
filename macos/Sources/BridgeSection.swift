@@ -6,6 +6,9 @@ enum BridgeSection: String, CaseIterable {
     /// Configured and newly discovered models.
     case models = "Models"
 
+    /// Chat-specific and permanent folder permissions.
+    case folderAccess = "Folder Access"
+
     /// The section to the left, or this one when it is the first.
     var previous: BridgeSection {
         Self.allCases.prefix { $0 != self }.last ?? self

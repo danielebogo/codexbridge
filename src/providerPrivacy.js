@@ -93,6 +93,10 @@ export function providerWorkspace(project) {
 export function providerCommand(executable, args, home = accountHome) {
   if (process.platform !== 'darwin') return [executable, args];
   const roots = protectedRoots(home);
+  // Provider processes run as the user, but only the bridge may save approvals.
+  const bridgeHome = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(home, '.codex-claude-bridge');
+  const grants = path.resolve(bridgeHome, 'folder-grants');
+  roots.push(grants, '/System/Volumes/Data' + grants);
   const params = roots.flatMap((root, i) => ['-D', `ROOT${i}=${root}`]);
   const filters = roots.map((_, i) => `(subpath (param "ROOT${i}"))`).join('\n');
   const profile = `(version 1)(allow default)(deny file-read* file-write* ${filters})`;
