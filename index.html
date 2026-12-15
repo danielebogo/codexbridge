@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Switch between Claude, Gemini, Grok, and GPT in one Codex conversation on macOS. Use your existing Claude Code, Google Antigravity, and Grok Build logins.">
+  <title>CodexBridge — Claude, Gemini, Grok &amp; GPT in Codex</title>
+  <link rel="icon" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="release.js"></script>
+  <script defer src="page.js"></script>
+</head>
+<body id="top">
+  <svg width="0" height="0" class="symbols" aria-hidden="true">
+    <defs>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m8 0h8"/></symbol>
+    </defs>
+  </svg>
+  <header>
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="#top"><img src="assets/wave.svg" alt="">CodexBridge</a>
+      <button class="menu" aria-expanded="false" aria-controls="links" aria-label="Navigation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18M3 16h18"/></svg></button>
+      <div class="links" id="links">
+        <a href="#how">How it works</a>
+        <a href="#install">Installation</a>
+        <a href="#faq">FAQ</a>
+      </div>
+      <a class="github" href="https://github.com/danielebogo/codexbridge"><img src="assets/github.svg" alt="">GitHub<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="intro">
+        <a class="announcement" href="#how"><img src="assets/antigravity-color.svg" alt="">Gemini via Google Antigravity <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        <h1 id="title">More models <span>in Codex.</span></h1>
+        <p>Switch between Claude, Gemini, Grok, and GPT.<br> Stay in the same chat and use your existing logins.</p>
+        <div class="actions">
+          <a class="button primary" data-download href="https://github.com/danielebogo/codexbridge/releases/download/v0.2.0/Codex.Bridge-0.2.0-arm64.dmg"><img src="assets/apple.svg" alt="">Download for Mac</a>
+          <a class="button secondary" href="#install"><svg aria-hidden="true"><use href="#terminal"/></svg>Install with Homebrew</a>
+        </div>
+        <small><a data-release href="https://github.com/danielebogo/codexbridge/releases/tag/v0.2.0">v0.2.0</a> <span>·</span> macOS 13+ <span>·</span> Apple Silicon</small>
+      </div>
+      <div class="art" aria-hidden="true">
+        <canvas></canvas>
+        <div class="tiles">
+          <div class="tile claude"><img src="assets/claude-color.svg" alt=""></div>
+          <div class="tile antigravity"><img src="assets/antigravity-color.svg" alt=""></div>
+          <div class="tile bridge"><img src="assets/wave.svg" alt=""></div>
+          <div class="tile grok"><img src="assets/grok.svg" alt=""></div>
+          <div class="tile gpt"><img src="assets/openai.svg" alt=""></div>
+        </div>
+      </div>
+      <a href="#how" class="explore" aria-label="Scroll to how it works"><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </section>
+    <section id="how" class="wrap split reveal">
+      <div>
+        <span class="label">How it works</span>
+        <h2>One chat.<br>Four providers.</h2>
+        <p>Pick a model in Codex. A small service on your Mac routes each message to the right provider, so you can switch mid-conversation without copying the thread.</p>
+      </div>
+      <div class="demo">
+        <div class="window">
+          <div class="bar"><i></i><i></i><i></i>Model picker</div>
+          <div role="group" aria-label="Explore how each model connects">
+            <button aria-pressed="false"><img src="assets/claude-color.svg" alt="">Claude</button>
+            <button id="gemini" aria-pressed="true"><img src="assets/antigravity-color.svg" alt="">Gemini</button>
+            <button aria-pressed="false"><img src="assets/grok.svg" alt="">Grok</button>
+            <button aria-pressed="false"><img src="assets/openai.svg" alt="">GPT</button>
+          </div>
+          <p id="route" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+    <section id="install" class="wrap split reveal">
+      <div>
+        <span class="label">Installation</span>
+        <h2>Get started<br>on your Mac.</h2>
+        <p>Sign in to Codex with ChatGPT. Then install and sign in to at least one CLI on your Mac — Claude Code, Google Antigravity, or Grok Build.</p>
+      </div>
+      <div class="instructions">
+        <h3>Install with Homebrew</h3>
+        <div class="command">
+          <code>brew install --cask danielebogo/tap/codex-bridge</code>
+          <button aria-label="Copy Homebrew command"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg></button>
+          <span role="status"></span>
+        </div>
+        <p>Prefer a disk image? <a data-download href="https://github.com/danielebogo/codexbridge/releases/download/v0.2.0/Codex.Bridge-0.2.0-arm64.dmg">Download the DMG</a> and drag Codex Bridge to Applications.</p>
+        <h3>Connect your models</h3>
+        <p>Open Codex Bridge from Applications. Choose <strong>Install Bridge</strong> in the menu bar, then quit and reopen Codex. Your models will appear alongside GPT.</p>
+        <a class="guide" href="https://github.com/danielebogo/codexbridge#macos-menu-bar-app-apple-silicon">Read the setup guide <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </section>
+    <section id="faq" class="wrap split reveal">
+      <div>
+        <span class="label">FAQ</span>
+        <h2>Questions?</h2>
+      </div>
+      <div class="questions">
+        <details>
+          <summary>How do I add Gemini to Codex?</summary>
+          <p>Install the <a href="https://antigravity.google/docs/getting-started/?tab=cli">Google Antigravity CLI</a> and run <code>agy login</code> in Terminal. In the Codex Bridge menu bar app, choose <strong>Models → Add Models</strong>. Run <code>agy models</code> to see which Gemini models and reasoning levels your Google account supports.</p>
+        </details>
+        <details>
+          <summary>Is CodexBridge free?</summary>
+          <p>Yes. CodexBridge is open source under the MIT license. Your providers’ usual plan limits and usage charges still apply.</p>
+        </details>
+        <details>
+          <summary>Do I need an account with every provider?</summary>
+          <p>No. You only need one supported command-line tool signed in. To add another later, open Models in the menu bar app and choose Add Models.</p>
+        </details>
+        <details>
+          <summary>Where do my messages go?</summary>
+          <p>The bridge runs on your Mac. GPT requests go to OpenAI. For Claude, Gemini, and Grok, the bridge uses the selected provider’s command-line tool. Switching providers can share earlier chat context with the new provider.</p>
+        </details>
+        <details>
+          <summary>Can I go back to using just GPT?</summary>
+          <p>Yes. Finish any active turns, choose Stop in the menu bar app, then quit and reopen Codex. Choose Start Bridge and reopen Codex to bring the other models back.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="assets/wave.svg" alt="">CodexBridge</a>
+    <small>Independent project. Unaffiliated with OpenAI, Anthropic, Google, or xAI.</small>
+    <a class="guide" href="#top">Back to top <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>

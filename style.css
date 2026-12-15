@@ -1,0 +1,261 @@
+@font-face {
+  font-family: Inter;
+  src: url("assets/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --ink: #101116;
+  --text: #565c69;
+  --blue: #155bfd;
+  --line: #e4e7ee;
+  --ease: cubic-bezier(.23,1,.32,1);
+  font-family: Inter, system-ui, sans-serif;
+  color: var(--ink);
+  scroll-behavior: smooth;
+  scroll-padding-top: 72px;
+}
+* { box-sizing: border-box }
+body, p, h1, h2, h3 { margin: 0 }
+a { text-decoration: none; color: inherit }
+button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; padding: 0 }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round }
+.symbols { position: absolute; width: 0; height: 0 }
+:focus-visible { outline: 3px solid #538afe; outline-offset: 4px }
+.wrap { width: min(1160px, 87%); margin-inline: auto }
+header { position: absolute; inset: 0 0 auto; z-index: 1 }
+nav, footer, .brand, .links, .github, .actions, .button, .announcement, .guide { display: flex; align-items: center }
+nav, footer { justify-content: space-between; font-size: 14px; font-weight: 520; letter-spacing: -.025em }
+nav { height: 94px; display: grid; grid-template-columns: 1fr auto 1fr }
+.brand { gap: 8px; font-size: 22px; letter-spacing: -.055em; font-weight: 690; width: fit-content }
+.brand img { width: 44px; margin-left: -5px; filter: invert(1) }
+.menu { display: none }
+.links { gap: clamp(24px, 3vw, 50px); color: #404451 }
+.links a, .guide { transition: color .2s }
+.github { gap: 9px; justify-self: end; background: #fff9; border: 1px solid #d8dce4; height: 41px; padding: 0 16px; border-radius: 24px; font-weight: 580 }
+.github img { width: 18px }
+.github svg, .guide svg { transform: rotate(-45deg); width: 17px }
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: clamp(760px, 100svh, 1080px);
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+  background: linear-gradient(white 5%, #fbfdff 34%, #f1f7ff 63%, #fff 99%);
+}
+.intro { padding: clamp(138px, 17svh, 208px) 20px 0 }
+.announcement {
+  margin: auto;
+  width: fit-content;
+  border-radius: 30px;
+  padding: 6px 11px 6px 14px;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 530;
+  letter-spacing: -.02em;
+  background: #eff5ff;
+  color: #144fc6;
+  border: 1px solid #d6e6ff;
+}
+.announcement img { width: 16px }
+.announcement svg { width: 16px; height: 16px; transition: transform .2s var(--ease) }
+h1 { font-size: clamp(56px, 6.65vw, 108px); line-height: 1.06; letter-spacing: -.062em; font-weight: 630; margin: 25px auto 20px }
+h1 span { color: var(--blue); white-space: nowrap; background: linear-gradient(110deg, #1050ec, #408cff); background-clip: text; -webkit-text-fill-color: transparent }
+p { color: var(--text); line-height: 1.58; font-size: 18px; letter-spacing: -.022em }
+.intro p { font-size: clamp(18px, 1.45vw, 23px); line-height: 1.5; letter-spacing: -.03em }
+.actions { gap: 12px; justify-content: center; margin: 30px 0 17px }
+.button {
+  justify-content: center;
+  gap: 9px;
+  padding: 0 24px;
+  height: 54px;
+  border-radius: 32px;
+  font-size: 16px;
+  letter-spacing: -.03em;
+  font-weight: 560;
+}
+.primary { background: var(--ink); color: white; box-shadow: inset 0 1px 2px #fff4, 0 3px 6px #0e1a3514 }
+.primary img { width: 20px; filter: invert(1); margin-top: -3px }
+.secondary { border: 1px solid #d8dce4; background: #fffd; box-shadow: 0 2px 4px #15296408 }
+.secondary svg { stroke-width: 2.2 }
+small { font-size: 13px; letter-spacing: -.012em; color: #595f6e; font-weight: 440 }
+small span { margin: 0 5px }
+.art {
+  position: relative;
+  z-index: -1;
+  flex: 1;
+  min-height: 310px;
+  display: grid;
+  place-items: center;
+  margin: 0 0 28px;
+  pointer-events: none;
+}
+.art::before {
+  content: "";
+  position: absolute;
+  inset: -20% 0 0;
+  background-image: radial-gradient(#4d83cf38 .8px, transparent 1px);
+  background-size: 20px 20px;
+  mask-image: linear-gradient(transparent, black 40%, #0007 68%, transparent 100%);
+}
+canvas { position: absolute; width: 100%; height: 145%; top: -26%; left: 0 }
+.tiles { width: min(70%, 1060px); display: flex; align-items: center; justify-content: space-between; position: relative }
+.tile {
+  --size: clamp(76px, 7.35vw, 120px);
+  display: grid;
+  place-items: center;
+  width: var(--size);
+  aspect-ratio: 1;
+  border-radius: 26%;
+  background: linear-gradient(150deg, #fff 20%, #f6faff 87%);
+  box-shadow: inset 0 0 0 2px white, inset 0 -4px 7px #83aaec40, 0 3px 2px #cbdafa, 0 4px 5px #1c458e36, 0 15px 30px -9px #235ab75c, 0 40px 70px -20px #2e79ff4f;
+  transform: translateY(var(--lift, 0px)) rotate(var(--angle, 0deg));
+}
+.tile img { width: 57% }
+.claude { --angle: -11deg; --lift: 14% }
+.antigravity { --angle: -5deg; --lift: -12% }
+.grok { --angle: 5deg; --lift: -12% }
+.gpt { --angle: 11deg; --lift: 14% }
+.bridge {
+  --size: clamp(112px, 10.3vw, 170px);
+  --lift: -8%;
+  background: linear-gradient(145deg, #35373d, #0b0c10 65%, #20232b);
+  box-shadow: inset 0 1px 2px 2px #fff5, inset 0 0 0 4px #171920, inset 0 0 0 5px #ffffff1a, 0 4px 3px #0007, 0 15px 30px -9px #122d6888, 0 36px 68px -18px #2271ff85;
+}
+.bridge img { width: 83% }
+.explore { display: grid; place-items: center; margin: -42px auto 28px; width: 42px; height: 42px; border: 1px solid #d8e1ee; border-radius: 50%; background: #ffffffad; color: #434e65 }
+.explore svg { transform: rotate(90deg) }
+.split { display: grid; grid-template-columns: 4fr 5fr; align-items: center; gap: 8%; padding: clamp(80px, 9vw, 146px) 0 }
+.split + .split, footer { border-top: 1px solid var(--line) }
+.label { font-size: 15px; font-weight: 600; letter-spacing: -.02em; color: var(--blue) }
+h2 { font-size: clamp(42px, 4.35vw, 68px); line-height: 1.05; letter-spacing: -.055em; font-weight: 600; margin: 18px 0 24px }
+.demo {
+  padding: 70px 24px;
+  border-radius: 30px;
+  background: radial-gradient(#5290df44 .9px, transparent 1px) center / 16px 16px, linear-gradient(135deg,#f2f8ff,#cadfff 54%,#eaf4ff);
+}
+.window { background: #ffffffec; border: 1px solid white; border-radius: 20px; max-width: 350px; margin: auto; padding: 14px; box-shadow: 0 26px 58px -20px #254ea345, 0 4px 12px #254ea30b }
+.bar { display: flex; align-items: center; padding: 4px 6px 16px; gap: 6px; color: #54596a; font-size: 13px; font-weight: 550 }
+.bar i { width: 11px; height: 11px; border-radius: 50%; background: #ff6058 }
+.bar i:nth-child(2) { background: #ffbe31 }
+.bar i:last-child { background: #28c840; margin-right: calc(50% - 96px) }
+.window button { display: flex; gap: 13px; align-items: center; width: 100%; font-size: 15px; font-weight: 550; border-radius: 10px; padding: 12px 14px; transition: background-color .16s }
+.window button img { width: 23px }
+.window button[aria-pressed=true] { background: #e5efff }
+.window button[aria-pressed=true]::after { content: "✓" / ""; color: var(--blue); margin-left: auto }
+#route { font-size: 14px; border-top: 1px solid var(--line); margin: 12px 8px 0; padding: 14px 4px 4px; min-height: 4.5em }
+h3 { font-size: 21px; letter-spacing: -.04em; font-weight: 610; margin-bottom: 14px }
+p + h3 { margin-top: 32px }
+.instructions p, .questions p { font-size: 16px }
+p a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px }
+.command { display: flex; position: relative; align-items: center; padding: 10px 10px 10px 20px; color: white; background: #15171e; border-radius: 14px; margin-bottom: 14px; gap: 12px; justify-content: space-between }
+code { overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; user-select: all }
+.command button { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 9px; background: #ffffff12 }
+.command span:not(:empty) { position: absolute; bottom: calc(100% + 6px); right: 0; border-radius: 8px; background: var(--ink); color: white; padding: 7px 12px; font-size: 14px }
+.guide { width: fit-content; font-size: 15px; font-weight: 560; gap: 5px; margin-top: 22px; letter-spacing: -.025em }
+#faq { align-items: start }
+details { border-bottom: 1px solid var(--line) }
+summary { display: flex; list-style: none; align-items: center; justify-content: space-between; gap: 16px; padding: 24px 0; font-size: 18px; font-weight: 540; letter-spacing: -.03em; cursor: pointer }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; font-size: 23px; line-height: 1; font-weight: 400 }
+details[open] summary::after { content: "−" }
+details p { padding: 0 24px 24px 0 }
+footer { padding: 36px 0; gap: 18px }
+footer .guide { margin: 0 }
+footer .guide svg { transform: rotate(-90deg) }
+.button, .github, .explore, .command button { transition: background-color .2s, transform .18s var(--ease), box-shadow .2s }
+.button:active, .github:active, .command button:active, .explore:active { transform: scale(.97) }
+@media (hover:hover) and (pointer:fine) {
+  .links a:hover, .guide:hover, summary:hover { color: var(--blue) }
+  .announcement:hover svg { transform: translateX(3px) }
+  .intro small a:hover { text-decoration: underline }
+  .primary:hover { background: #272931 }
+  .github:hover, .secondary:hover, .explore:hover { background: white; box-shadow: 0 4px 14px #183f8012 }
+  .window button[aria-pressed=false]:hover { background: #f0f4f9 }
+  .command button:hover { background: #fff3 }
+}
+@media (max-width: 900px) {
+  .wrap { width: 90% }
+  .split { gap: 5% }
+  .tiles { width: 78% }
+  .demo { padding: 48px 18px }
+  footer { flex-wrap: wrap }
+  footer small { order: 1; width: 100% }
+}
+@media (min-width: 761px) and (max-height: 810px) {
+  nav { height: 82px }
+  .hero { min-height: max(700px, 100svh) }
+  .intro { padding-top: 14svh }
+  h1 { margin-block: 19px 16px; font-size: min(6.65vw, 11svh) }
+  .actions { margin-block: 23px 14px }
+  .art { min-height: 260px }
+  .explore { margin-bottom: 14px }
+}
+@media (max-width: 760px) {
+  nav { height: 76px; display: flex }
+  .menu { display: grid; place-items: center; width: 40px; height: 42px; margin-right: -7px; order: 1 }
+  .github { margin-left: auto; margin-right: 8px }
+  .links { display: none }
+  .menu[aria-expanded=true] + .links {
+    display: grid;
+    position: absolute;
+    top: 66px;
+    right: 5%;
+    gap: 0;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: white;
+    box-shadow: 0 10px 35px #12316222;
+  }
+  .links a { padding: 14px 24px }
+  .brand { font-size: 20px; gap: 5px }
+  .brand img { width: 39px }
+  .github { height: 38px; padding: 0 12px; gap: 6px; font-size: 13px }
+  .hero { min-height: max(740px, 100svh) }
+  .intro { padding: clamp(108px, 14svh, 145px) 16px 0 }
+  h1 { font-size: clamp(43px, 12.3vw, 76px); line-height: 1.02; margin: 22px auto 17px }
+  h1 span { display: block }
+  .intro p { font-size: 17px; max-width: 415px; margin: auto; text-wrap: balance }
+  .intro br { display: none }
+  .actions { margin: 24px auto 13px; gap: 9px }
+  .button { font-size: 14px; height: 48px; padding: 0 16px; gap: 6px }
+  .art { min-height: 240px }
+  .tiles { width: 87% }
+  .tile { --size: min(13.5vw, 80px) }
+  .bridge { --size: min(18vw, 108px) }
+  .split { grid-template-columns: 1fr; gap: 36px; padding: 70px 0 }
+  h2 { margin: 12px 0 18px }
+  .split p { font-size: 16px }
+  #faq { gap: 0 }
+  summary { font-size: 17px }
+}
+@media (max-width: 360px) {
+  .github { font-size: 0; gap: 0; padding-inline: 10px }
+  .github svg { display: none }
+}
+@media (max-width: 480px) {
+  .actions { flex-direction: column }
+  .button { width: 232px; font-size: 15px; height: 46px }
+  .intro p { font-size: 16px }
+  small { font-size: 12px }
+  .tiles { width: 92% }
+  .demo { padding: 30px 14px }
+  .explore { margin-bottom: 16px }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto }
+  * { transition: none !important }
+}
+@media (prefers-reduced-motion: no-preference) {
+  canvas { animation: drift 9s ease-in-out infinite alternate }
+  @keyframes drift { from { transform: scale(1.01, .96) rotate(-1deg) } to { transform: scale(1.08, 1.04) rotate(1deg) } }
+  .tile { animation: float 5s ease-in-out infinite alternate }
+  .antigravity { animation-delay: -1.5s }
+  .bridge { animation-delay: -3s }
+  .grok { animation-delay: -4.5s }
+  .gpt { animation-delay: -6s }
+  @keyframes float { from { translate: 0 -5px } to { translate: 0 6px } }
+}
