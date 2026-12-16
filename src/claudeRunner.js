@@ -8,6 +8,7 @@ import { rid, usageObject } from './responsesStream.js';
 import { buildClaudeUserMessage, makeMarker, QUESTION_WAIT_CALL_PREFIX } from './codexInput.js';
 import { describeToolUse, describeToolError } from './toolDisplay.js';
 import { diagnostics, logLifecycle } from './diagnostics.js';
+import { ResourceBudget } from './resourceBudget.js';
 import { nativeSearchDenials } from './searchScope.js';
 import { providerWorkspace, providerCommand } from './providerPrivacy.js';
 import { antigravityEnvironment, providerCommands, providerLabels } from './modelConfig.js';
@@ -153,7 +154,10 @@ function claudeEnvironment(threadId) {
  * Runs one Claude Code turn and streams it into Codex.
  * @returns {Promise<void>}
  */
-export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, effort, userMessage, log, req, codexTools, steerAttempt, replayWithoutResume }) {
+export async function runClaudeTurn({
+  config, state, stream, parsed, modelCfg, effort, userMessage, log, req, codexTools,
+  steerAttempt, replayWithoutResume, resources, watchTurnEnd, nativeDone,
+}) {
   const provider = config.nativeProvider ?? 'claude';
   const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
   const google = provider === 'antigravity';
@@ -358,6 +362,9 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       logLifecycle(log, 'stdio-forced-close', { turn: nativeTurnId, pid: child.pid });
     });
     child.once('close', (code, signal) => {
+      clearWait();
+      discardHeldEvents();
+      clearTimeout(handoffTimer);
       const ended = diagnostics.processEnded(nativeTurnId);
       if (!ended) return;
       const reason = ended.endReason ?? (ended.pid === null ? 'spawn-error' : code === 0 ? 'completed' : 'failed');
@@ -366,6 +373,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
 
     let finished = false;
     const stopClaude = (reason) => {
+      clearWait();
+      discardHeldEvents();
       const stopping = diagnostics.processStopping(nativeTurnId, reason);
       if (stopping) logLifecycle(log, 'stop', { turn: nativeTurnId, thread: parsed.threadId, pid: child.pid, reason, waitedMs: stopping.waitedMs });
       stopper.stop();
@@ -409,8 +418,15 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       model: modelCfg.claudeModel,
     };
 
-    // While Codex runs a tool there is no open response (`stream` is null); keep Claude's events for the next one.
+    // Keep independent UTF-8 buffers while Codex runs a tool. This avoids pinning
+    // larger stdout chunks or guessing the size of a parsed event's object graph.
     const heldEvents = [];
+    let heldLease;
+    function discardHeldEvents() {
+      heldEvents.length = 0;
+      heldLease?.release();
+      heldLease = undefined;
+    }
     let confirmedSteerSession = false;
     let toolDelivery;
     function acknowledgeAgentMessages(ids) {
@@ -424,9 +440,11 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       }
       return toolDelivery.remainingToolUseIds.size === 0;
     }
-    const handle = (ev, replayed = false) => {
-      if (!stream) {
-        heldEvents.push(ev);
+    const handleLine = (line, replayed = false) => {
+      let ev;
+      try {
+        ev = JSON.parse(line);
+      } catch {
         return;
       }
       try {
@@ -452,30 +470,60 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     const rl = readline.createInterface({ input: child.stdout });
     rl.on('line', (line) => {
       if (!line.trim()) return;
-      let ev;
+      if (stream) return handleLine(line);
+      if (!currentWait) return; // The cancelled process can still flush stdout before it exits.
       try {
-        ev = JSON.parse(line);
-      } catch {
-        return;
+        heldLease ??= (resources ?? new ResourceBudget(config.limits?.maxBufferedBytes)).acquire();
+        heldLease.grow(Buffer.byteLength(line) + 128); // Buffer object and queue entry for each line, including tiny events.
+        heldEvents.push(Buffer.from(line));
+      } catch (err) {
+        log.error(`Cannot retain provider events while waiting for Codex: ${err.message}`);
+        void turn.cancel('held-events-overflow');
       }
-      handle(ev);
     });
 
     // Handing Claude's Codex tool calls to Codex: end this response with the calls and wait for Codex's next request.
     const waiting = new Map(); // callId -> call handed to Codex
+    let currentWait;
+    let codexTurnId = parsed.codexTurnId;
+    function clearWait() {
+      const wait = currentWait;
+      currentWait = undefined;
+      forgetCodexCalls(waiting.keys());
+      waiting.clear();
+      clearTimeout(wait?.timer);
+      wait?.unwatch?.();
+    }
+    function startWait(calls) {
+      // A notification may already be queued when its watch is removed. A single
+      // process can hand off multiple times, even within the same Codex turn.
+      const wait = {};
+      currentWait = wait;
+      const cancel = (reason) => {
+        if (currentWait === wait && waiting.size && !stream) void turn.cancel(reason);
+      };
+      const question = calls.some(call => call.questionAcknowledgement);
+      const timeout = question ? QUESTION_WAIT_MS + QUESTION_WAIT_GRACE_MS
+        : Math.min(config.limits?.toolWaitTimeoutMs ?? CODEX_TOOL_TIMEOUT_MS, CODEX_TOOL_TIMEOUT_MS);
+      wait.timer = setTimeout(cancel, timeout, question ? 'question-wait-expired' : 'tool-wait-expired');
+      wait.timer.unref();
+      if (!parsed.threadId || !codexTurnId) return;
+      const unwatch = watchTurnEnd?.({ threadId: parsed.threadId, turnId: codexTurnId }, () => cancel('codex-turn-ended'));
+      if (currentWait === wait) wait.unwatch = unwatch;
+      else unwatch?.();
+    }
     const turn = {
       id: nativeTurnId,
       provider,
       threadId: parsed.threadId,
       agentMessageIds: new Set(parsed.agentMessageIds),
       // Codex sent the results: continue this same Claude process in Codex's new response.
-      resume(nextStream, { outputs, userText, userAttachments, agentMessageIds, userPromptId, handoffMarker }) {
+      resume(nextStream, { outputs, userText, userAttachments, agentMessageIds, userPromptId, handoffMarker }, nextTurnId) {
+        const calls = [...waiting.values()];
+        clearWait();
+        codexTurnId = nextTurnId; // An unidentified continuation cannot safely inherit the previous terminal signal.
         stream = nextStream;
         watchClient(stream.res);
-        const calls = [...waiting.values()];
-        clearTimeout(questionWaitTimer);
-        forgetCodexCalls(waiting.keys());
-        waiting.clear();
         const [question] = calls;
         if (parsed.threadId && hasNativeClock && calls.length === 1 && (question.accessRequest || (provider !== 'grok' && !queuedCodexCalls.length)) &&
             !question.entry.namespace && question.entry.name === 'request_user_input_async' && !userText && !userAttachments.length) {
@@ -490,9 +538,6 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
               args: { duration_ms: QUESTION_WAIT_MS },
               questionAcknowledgement: { callId: question.callId, content: acknowledgement },
             });
-            // Stop can end the Codex turn without sending another request to the bridge.
-            questionWaitTimer = setTimeout(() => { void turn.cancel('question-wait-expired'); }, QUESTION_WAIT_MS + QUESTION_WAIT_GRACE_MS);
-            questionWaitTimer.unref();
             handOffCodexCalls(handoffMarker ?? null);
             return;
           }
@@ -532,15 +577,19 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
           else call.reply(content);
         });
         if (!steerAttempt) acknowledgeAgentMessages(agentMessageIds);
-        for (const ev of heldEvents.splice(0)) handle(ev, true);
+        try {
+          for (const line of heldEvents) handleLine(line, true);
+        } finally {
+          discardHeldEvents();
+        }
         scheduleCodexHandoff();
       },
       // Stop this waiting process before a new request, a GPT switch or compaction; otherwise its MCP call can wait for up to 24 hours.
       async cancel(reason = 'new-request') {
+        if (!waiting.size) return stopper.requested ? (nativeDone ?? exited) : undefined;
         log.info(reason === 'compaction' ? 'codex requested compaction; stopping the waiting claude turn before compacting its session' : 'codex did not return tool results; stopping the waiting claude turn');
-        forgetCodexCalls(waiting.keys()); // A late result must start a normal resumed turn, not attach to this exiting process.
         stopClaude(reason);
-        await exited; // Bounded: SIGINT, then SIGTERM/SIGKILL to the tree, then forced stdio close.
+        await (nativeDone ?? exited); // A replacement needs the slot only after process and session cleanup finish.
       },
     };
     function recordSessionMarker() {
@@ -551,7 +600,6 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     }
 
     let handoffTimer = null;
-    let questionWaitTimer = null;
     function scheduleCodexHandoff() {
       if (!stream || handoffTimer || !queuedCodexCalls.length) return;
       // A short pause lets Claude's stdout (text before the call) and any parallel calls arrive first.
@@ -559,7 +607,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     }
     function handOffCodexCalls(previousMarker) {
       handoffTimer = null;
-      if (!stream || !queuedCodexCalls.length) return;
+      if (!stream || !queuedCodexCalls.length || stopper.requested) return;
       // Wait (up to a second) until the stdout event naming each call is handled, so its preceding text lands in this response.
       const unseen = queuedCodexCalls.some((call) => call.toolUseId && !ctx.tools.has(call.toolUseId));
       if (previousMarker === undefined && unseen && Date.now() - queuedCodexCalls[0].queuedAt < 1000) {
@@ -584,6 +632,7 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
       logLifecycle(log, 'handoff', { turn: nativeTurnId, thread: parsed.threadId, tools: calls.map((call) => call.entry.name).join(','), calls: calls.length });
       stream.complete(usageSoFar(ctx), { endTurn: false });
       stream = null;
+      if (waiting.size) startWait(calls);
     }
 
     const exitCode = await new Promise((resolve) => {
@@ -597,8 +646,8 @@ export async function runClaudeTurn({ config, state, stream, parsed, modelCfg, e
     finished = true;
     clearInterval(keepAlive);
     clearTimeout(handoffTimer);
-    clearTimeout(questionWaitTimer);
-    forgetCodexCalls(waiting.keys());
+    clearWait();
+    discardHeldEvents();
     codexToolServer?.close();
 
     if (!stream || stream.closed) return;

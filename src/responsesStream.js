@@ -45,8 +45,9 @@ export class ResponsesStream {
 
   send(type, payload) {
     if (this.closed || this.res.writableEnded || this.res.destroyed) return;
-    const data = JSON.stringify({ type, sequence_number: this.seq++, ...payload });
-    this.res.write(`event: ${type}\ndata: ${data}\n\n`);
+    const event = { type, sequence_number: this.seq++, ...payload };
+    if (this.res.writeEvent) this.res.writeEvent(event);
+    else this.res.write(`event: ${type}\ndata: ${JSON.stringify(event)}\n\n`);
   }
 
   keepAlive() {
@@ -265,11 +266,11 @@ export class ResponsesStream {
     this.end();
   }
 
-  // Non-retryable failure (Codex retries server errors, which would re-run Claude).
-  fail(message) {
+  // Default to non-retryable; Codex may rerun a provider after a server error.
+  fail(message, code = 'invalid_prompt') {
     this.closeOpen('commentary');
     this.send('response.failed', {
-      response: this.responseObject('failed', { error: { code: 'invalid_prompt', message } }),
+      response: this.responseObject('failed', { error: { code, message } }),
     });
     this.end();
   }

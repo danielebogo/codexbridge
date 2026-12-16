@@ -25,6 +25,8 @@ import { createDebugDumper } from './debugDumps.js';
 import { ResourceBudget, webSocketResourceCeiling, webSocketTransportBytes, withResponseLease } from './resourceBudget.js';
 import { reserveContinuation } from './continuationBudget.js';
 import { checkoutRevision } from './revision.js';
+import { NativeSlots } from './nativeSlots.js';
+import { createTurnEndMonitor } from './turnEndMonitor.js';
 import { providerStatus } from './providerStatus.js';
 
 export { decodeBody } from './requestLimits.js';
@@ -52,8 +54,7 @@ function makeLogger(level) {
   };
 }
 
-// ResponsesStream writes complete SSE events. This adapter sends the same event
-// JSON over a WebSocket for Claude turns, including model switches on an open socket.
+// Send Responses events directly, without wrapping them in SSE and parsing them back.
 class WebSocketResponse extends EventEmitter {
   constructor(socket, onCompleted, send) {
     super();
@@ -69,16 +70,11 @@ class WebSocketResponse extends EventEmitter {
 
   writeHead() {}
 
-  write(event) {
+  writeEvent(event) {
     if (this.destroyed || this.writableEnded || this.socket.readyState !== WebSocket.OPEN) return false;
-    const data = String(event).split('\n').find((line) => line.startsWith('data: '));
-    if (data) {
-      const json = data.slice(6);
-      const event = JSON.parse(json);
-      if (event.type === 'response.completed') this.onCompleted?.(event.response); // Save context before the client can send its next delta.
-      this.send(this.socket, json, false);
-    }
-    return true;
+    const json = JSON.stringify(event);
+    if (event.type === 'response.completed') this.onCompleted?.(event.response); // Save context before the client can send its next delta.
+    return this.send(this.socket, json, false);
   }
 
   destroy() {
@@ -137,6 +133,9 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     if (['maxBodyBytes', 'maxDecodedBytes', 'maxWebSocketPayloadBytes', 'maxWebSocketQueueBytes', 'maxWebSockets'].includes(name) && value == null) continue;
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Bridge limit ${name} must be a positive safe integer.`);
   }
+  if (limits.toolWaitTimeoutMs > DEFAULT_LIMITS.toolWaitTimeoutMs) throw new Error('Bridge limit toolWaitTimeoutMs cannot exceed 24 hours.');
+  const nativeSlots = new NativeSlots(limits.maxNativeProcesses);
+  const watchTurnEnd = config.monitorCodexTurnEnd === false ? undefined : createTurnEndMonitor();
   const resources = new ResourceBudget(limits.maxBufferedBytes, { onPressure: (bytes) => {
     for (const client of contextLeases.keys()) {
       if (bytes <= resources.capacity - resources.used) break;
@@ -342,7 +341,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     const results = findCodexResults(body.input, threadId, provider);
     if (results && !parsed.hasCompactionTrigger) { // A compact request may contain the just-finished tool result; resuming normal work here gives Codex zero compaction items.
       stream.begin();
-      results.turn.resume(stream, results);
+      results.turn.resume(stream, results, turnId);
       return;
     }
     const steerInfo = inspectSteer(req.headers, body, threadId, provider, parsed.hasCompactionTrigger);
@@ -386,10 +385,10 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
           stream.reasoning(`**Compacting ${provider === 'grok' ? 'Grok Build' : providerLabels[provider]} context**`);
           const keep = setInterval(() => stream.keepAlive(), config.keepAliveSeconds * 1000);
           const toolOutputs = (body.input || []).slice((parsed.marker?.index ?? -1) + 1).filter((item) => !isQuestionWaitItem(item) && ['function_call_output', 'custom_tool_call_output'].includes(item?.type)); // These results may not have reached the stopped native turn; retain them even when retrying a failed compact.
-          const r = await compactNativeSession({ config, sid, cwd: parsed.cwd, log, threadId, modelCfg, serviceTier: body.service_tier, toolOutputs, fork: differentSessionOwner });
-          clearInterval(keep);
+          const r = await compactNativeSession({ config, nativeSlots, sid, cwd: parsed.cwd, log, threadId, modelCfg, serviceTier: body.service_tier, toolOutputs, fork: differentSessionOwner })
+            .finally(() => clearInterval(keep));
           if (!r.ok) {
-            stream.fail(r.error); // A failed compaction must not replace Codex's history or claim the parent's session.
+            stream.fail(r.error, r.code); // A failed compaction must not replace Codex's history or claim the parent's session.
             return;
           }
           newSid = r.sessionId;
@@ -405,6 +404,9 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       if (config.debugDumpDir) dump('claude-prompt', { parsed: { ...parsed, images: parsed.images.length }, userMessage });
       await runNativeTurn({
         config,
+        nativeSlots,
+        resources,
+        watchTurnEnd,
         state,
         stream,
         parsed,
@@ -453,6 +455,13 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     contextLeases.delete(client);
     lastClaudeResponses.delete(client);
     diagnostics.setContextBytes(client, 0);
+  }
+
+  // Prepending history to a JSON array reuses its brackets and adds one comma
+  // only when there are items on both sides.
+  function replayPrefixBytes(previous, appendedCount) {
+    if (!previous?.input.length) return 0;
+    return previous.bytes - 2 + (appendedCount ? 1 : 0);
   }
 
   function watchClientWebSocket(client) {
@@ -522,17 +531,28 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       let body;
       try { body = isBinary ? null : JSON.parse(data.toString()); } catch { body = null; }
       const modelCfg = claudeSlugs.get(body?.model);
+      let previous;
+      const delta = body?.input || [];
       if (body?.previous_response_id && (modelCfg || body.previous_response_id.startsWith('resp_ccb_'))) {
-        const previous = lastClaudeResponses.get(client);
+        previous = lastClaudeResponses.get(client);
         if (previous?.id !== body.previous_response_id) { // Reconnects or GPT-owned parents need the client to replay its full context.
           sendWebSocket(client, JSON.stringify({ type: 'error', status: 400, error: previousResponseError(body.previous_response_id) }), false);
           return;
         }
         lease.grow(previous.bytes * 3);
-        body = { ...body, input: [...previous.input, ...(body.input || [])] };
         delete body.previous_response_id;
-        data = JSON.stringify(body); // GPT switches must also send reconstructed history, not a bridge-owned response ID.
-        if (byteLength(data) > payloadCeiling) return closeOverloadedSocket(client);
+        if (modelCfg) {
+          // Native turns consume the object directly. Measure only the new part
+          // of the request, using the exact size of the cached prefix.
+          body.input = Array.isArray(delta) ? delta : [...delta];
+          const bytes = byteLength(JSON.stringify(body)) + replayPrefixBytes(previous, body.input.length);
+          if (bytes > payloadCeiling) return closeOverloadedSocket(client);
+        }
+        body.input = [...previous.input, ...delta];
+        if (!modelCfg) {
+          data = JSON.stringify(body); // GPT switches need the whole history in place of the bridge ID.
+          if (byteLength(data) > payloadCeiling) return closeOverloadedSocket(client);
+        }
       }
       const metadata = body?.client_metadata || {};
       const frameHeaders = { ...req.headers, 'thread-id': metadata.thread_id || req.headers['thread-id'] };
@@ -558,11 +578,23 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       const generation = {};
       const onCompleted = (response) => {
         if (admission?.generation === generation) admission.turn = waitingCodexTurnsReferencedBy(response.output, threadId)[0] ?? null;
-        const contextBytes = byteLength(data) + Buffer.byteLength(JSON.stringify(response.output));
         dropContext(client);
-        if (client.readyState !== WebSocket.OPEN || contextBytes > payloadCeiling) return;
+        if (client.readyState !== WebSocket.OPEN) return;
+        // The request lease already covers temporary tools, instructions and metadata.
+        // Only the replay array lives beyond this turn, including its JSON delimiters.
+        const appended = [...delta, ...response.output];
+        let contextBytes;
+        try {
+          contextBytes = byteLength(JSON.stringify(appended)) + replayPrefixBytes(previous, appended.length);
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          log.debug('Replay exceeds JSON serialization limits; the client must resend its history.');
+          return;
+        }
+        if (contextBytes > payloadCeiling) return;
         try { contextLeases.set(client, resources.acquire(contextBytes * 2)); } catch { return; }
-        lastClaudeResponses.set(client, { id: response.id, bytes: contextBytes, input: [...(body.input || []), ...response.output] });
+        const input = previous ? previous.input.concat(appended) : appended;
+        lastClaudeResponses.set(client, { id: response.id, bytes: contextBytes, input });
         diagnostics.setContextBytes(client, contextBytes); // Bounded cache; an oversized history requires client replay.
       };
       if (body.generate === false) {

@@ -13,6 +13,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxBufferedBytes: defaultBufferBudget(),
   bodyTimeoutMs: 30000,
   maxConcurrentRequests: 32,
+  maxNativeProcesses: 32,
+  toolWaitTimeoutMs: 86400000,
   maxWebSocketQueueMessages: 64,
   maxWebSockets: null,
 });

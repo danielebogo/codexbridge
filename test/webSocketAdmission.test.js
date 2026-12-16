@@ -25,6 +25,7 @@ after(() => {
 const { createBridge } = await import('../src/server.js');
 const { DEFAULTS } = await import('../src/config.js');
 const { State } = await import('../src/state.js');
+const { diagnosticsSnapshot } = await import('../src/diagnostics.js');
 const { webSocketTransportBytes: transportBytes } = await import('../src/resourceBudget.js');
 const request = JSON.stringify({ model: 'gpt-test', input: [] });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -129,6 +130,90 @@ async function close(client) {
   await closed;
   await tick();
 }
+
+function prewarm(client, options) {
+  return new Promise((resolve, reject) => {
+    const closed = () => reject(new Error('WebSocket closed before prewarm completed.'));
+    const receive = (data) => {
+      const event = JSON.parse(data);
+      if (!['response.completed', 'error'].includes(event.type)) return;
+      client.off('message', receive);
+      client.off('close', closed);
+      resolve(event);
+    };
+    client.once('close', closed);
+    client.on('message', receive);
+    client.send(typeof options === 'string' ? options : JSON.stringify({ type: 'response.create', model: 'claude-opus-5-5', generate: false, input: [], ...options }));
+  });
+}
+
+// Failure modes: request-only tool schemas displace viable replays, real histories
+// escape admission, and eviction leaves phantom contexts on still-open sockets.
+test('large tool schemas leave room for replay and only retained UTF-8 input is counted', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t, { maxBufferedBytes: 2 * 1024 * 1024 });
+  const a = await f.open();
+  const b = await f.open();
+  const tools = [{ description: 'x'.repeat(372 * 1024) }];
+  const input = [{ role: 'user', content: 'Caffè ☕' }];
+  const first = await prewarm(a, { tools, input });
+  await prewarm(b, { tools });
+
+  const replay = await prewarm(a, { previous_response_id: first.response.id });
+
+  assert.equal(replay.type, 'response.completed');
+  const ws = diagnosticsSnapshot().websockets;
+  assert.equal(ws.cachedContexts, 2);
+  assert.equal(ws.cachedContextBytes, Buffer.byteLength(JSON.stringify(input)) + 2);
+  await close(a);
+  await close(b);
+  await eventually(() => diagnosticsSnapshot().websockets.cachedContexts === 0);
+});
+
+test('native deltas allow the exact reconstructed payload ceiling and reject a larger history', { timeout: 5000 }, async (t) => {
+  const history = [{ role: 'user', content: '☕'.repeat(200) }];
+  const delta = [{ role: 'user', content: 'Hello "world"' }];
+  const input = [...history, ...delta];
+  const packet = { type: 'response.create', model: 'claude-opus-5-5', generate: false, input };
+  const f = await fixture(t, { maxWebSocketPayloadBytes: Buffer.byteLength(JSON.stringify(packet)) });
+  const a = await f.open();
+  const first = await prewarm(a, { input: history });
+
+  const second = await prewarm(a, { input: delta, previous_response_id: first.response.id });
+  const third = await prewarm(a, { previous_response_id: second.response.id });
+
+  assert.equal(third.type, 'response.completed');
+  assert.equal(diagnosticsSnapshot().websockets.cachedContextBytes, Buffer.byteLength(JSON.stringify(input)));
+  const closed = once(a, 'close');
+  a.send(JSON.stringify({ ...packet, input: delta, previous_response_id: third.response.id }));
+  assert.equal((await closed)[0], 1009);
+});
+
+test('deep input can complete even when the runtime cannot reserialize it for replay', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const client = await f.open();
+  const deep = '['.repeat(12000) + '0' + ']'.repeat(12000);
+
+  const first = await prewarm(client, `{"model":"claude-opus-5-5","generate":false,"input":${deep}}`);
+
+  assert.equal(first.type, 'response.completed');
+  assert.equal((await prewarm(client, {})).type, 'response.completed');
+});
+
+test('under pressure a large retained history is evicted and the client can resend it', { timeout: 5000 }, async (t) => {
+  const f = await fixture(t, { maxBufferedBytes: 2 * 1024 * 1024 });
+  const a = await f.open();
+  const b = await f.open();
+  const input = [{ role: 'user', content: 'x'.repeat(372 * 1024) }];
+  const first = await prewarm(a, { input });
+  await prewarm(b, { input: [{ role: 'user', content: 'x'.repeat(410 * 1024) }] });
+
+  const miss = await prewarm(a, { previous_response_id: first.response.id });
+
+  assert.equal(miss.error.code, 'previous_response_not_found');
+  const ws = diagnosticsSnapshot().websockets;
+  assert.deepEqual([ws.cachedContexts, ws.cachedContextBytes], [0, 0]);
+  assert.equal((await prewarm(a, { input })).type, 'response.completed');
+});
 
 for (const hinted of [false, true]) {
   const style = hinted ? 'hinted' : 'unhinted';

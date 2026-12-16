@@ -3,6 +3,32 @@ import assert from 'node:assert/strict';
 import { ResponsesStream, usageObject } from '../src/responsesStream.js';
 import { sanitizeInputForOpenAI } from '../src/codexInput.js';
 
+test('a WebSocket event sink receives the same events as HTTP without SSE framing', () => {
+  const frames = [];
+  const events = [];
+  for (const sink of [{ write: (chunk) => frames.push(chunk) }, { writeEvent: (event) => events.push(JSON.stringify(event)) }]) {
+    const stream = new ResponsesStream({ ...sink, writeHead() {}, end() {} }, { model: 'claude-opus-5-5' });
+    stream.id = 'resp_ccb_test';
+    stream.createdAt = 123;
+    stream.begin();
+    stream.send('response.output_text.delta', { delta: 'è\ndata: test' });
+    stream.complete(usageObject());
+  }
+
+  assert.equal(events.length, 4);
+  assert.deepEqual(frames, events.map((json) => `event: ${JSON.parse(json).type}\ndata: ${json}\n\n`));
+});
+
+test('response failures retry only when the caller requests a retryable error code', () => {
+  const failures = [];
+  for (const code of [undefined, 'server_error']) {
+    const stream = new ResponsesStream({ write: (chunk) => failures.push(JSON.parse(chunk.split('\ndata: ')[1])), end() {} }, { model: 'test' });
+    stream.fail('test error', code);
+  }
+
+  assert.deepEqual(failures.map((event) => event.response.error.code), ['invalid_prompt', 'server_error']);
+});
+
 test('usage preserves an explicitly reported total and otherwise sums known components', () => {
   assert.equal(usageObject({ input: 100, output: 9 }).total_tokens, 109);
   assert.equal(usageObject({ total: 123 }).total_tokens, 123);

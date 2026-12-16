@@ -52,16 +52,23 @@ export function nativeRuntime(config, modelCfg, serviceTier) {
   };
 }
 
-export function runNativeTurn(args) {
+export function runNativeTurn({ nativeSlots, ...args }) {
   const runtime = nativeRuntime(args.config, args.modelCfg, args.serviceTier);
-  return runClaudeTurn({ ...args, ...runtime, state: providerState(args.state, providerForModel(args.modelCfg)) });
+  const state = providerState(args.state, runtime.config.nativeProvider);
+  return nativeSlots.run(
+    (nativeDone) => runClaudeTurn({ ...args, ...runtime, state, nativeDone }),
+    (message) => args.stream.fail(message, 'server_error'),
+  );
 }
 
-export function compactNativeSession(args) {
+export function compactNativeSession({ nativeSlots, ...args }) {
   if (providerForModel(args.modelCfg) === 'grok' && args.fork) {
     return Promise.resolve({ ok: false, sessionId: null, error: 'Grok cannot compact a fork before its first message. Send a normal Grok message to create its separate session first.' });
   }
-  return compactSession({ ...args, ...nativeRuntime(args.config, args.modelCfg, args.serviceTier) });
+  return nativeSlots.run(
+    () => compactSession({ ...args, ...nativeRuntime(args.config, args.modelCfg, args.serviceTier) }),
+    (error) => ({ ok: false, sessionId: null, error, code: 'server_error' }),
+  );
 }
 
 export const hasActiveNativeTurns = hasActiveClaudeTurns;

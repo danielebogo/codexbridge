@@ -12,8 +12,8 @@ const MAX_VALUE_LENGTH = 400; // Keeps a hostile local header or a five-turn wai
 const MAX_LISTED_TURNS = 50;
 
 const processes = new Map(); // bridge process id -> record
-const sockets = new Map(); // WebSocket -> { kind, openedAt }
-const contexts = new Map(); // client WebSocket -> approximate cached context bytes
+const sockets = new Map(); // WebSocket -> { kind, unused }
+const contexts = new Map(); // client WebSocket -> serialized replay bytes
 const totals = {
   spawned: 0,
   exited: 0,
@@ -121,7 +121,9 @@ export const diagnostics = {
   /** Follows a WebSocket until it closes; bufferedAmount is read only for snapshots. */
   trackSocket(socket, kind) {
     if (sockets.has(socket)) return;
-    sockets.set(socket, { kind, openedAt: Date.now() });
+    const info = { kind, unused: kind === 'client' };
+    sockets.set(socket, info);
+    if (info.unused) socket.once('message', () => { info.unused = false; });
     socket.once('close', () => {
       sockets.delete(socket);
       contexts.delete(socket);
@@ -129,7 +131,8 @@ export const diagnostics = {
   },
 
   setContextBytes(socket, bytes) {
-    if (sockets.has(socket)) contexts.set(socket, bytes);
+    if (bytes <= 0) contexts.delete(socket);
+    else if (sockets.has(socket)) contexts.set(socket, bytes);
   },
 
   requestStarted() {
@@ -167,6 +170,7 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
     }));
   const waitingAges = turns.filter((turn) => turn.waitingSeconds !== null).map((turn) => turn.waitingSeconds);
   let clients = 0;
+  let unusedClients = 0;
   let upstreams = 0;
   let bufferedBytes = 0;
   let maxBufferedBytes = 0;
@@ -178,6 +182,7 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
     }
     if (info.kind === 'upstream') upstreams++;
     else clients++;
+    if (info.unused) unusedClients++;
     const buffered = Number(socket.bufferedAmount) || 0;
     bufferedBytes += buffered;
     maxBufferedBytes = Math.max(maxBufferedBytes, buffered);
@@ -200,7 +205,7 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
       totals: { ...totals },
     },
     turns,
-    websockets: { clients, upstreams, bufferedBytes, maxBufferedBytes, cachedContexts: contexts.size, cachedContextBytes: contextBytes },
+    websockets: { clients, unusedClients, upstreams, bufferedBytes, maxBufferedBytes, cachedContexts: contexts.size, cachedContextBytes: contextBytes },
     http: { active: httpActive },
     state: state?.stats ? state.stats() : null,
   };
@@ -228,6 +233,7 @@ export function formatResourceLine(snapshot) {
     cancelled: claude.totals.cancelled,
     escalations: claude.totals.escalations,
     wsClients: websockets.clients,
+    wsUnusedClients: websockets.unusedClients,
     wsUpstreams: websockets.upstreams,
     wsBufferedBytes: websockets.bufferedBytes,
     contexts: websockets.cachedContexts,

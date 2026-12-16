@@ -39,6 +39,35 @@ test('process counters stay correct through waiting, resume, stop and exit', () 
   assert.equal(after.totals.exited, before.totals.exited + 1);
 });
 
+test('dropping a replay leaves the socket open without counting an empty cache entry', (t) => {
+  const socket = new EventEmitter();
+  diagnostics.trackSocket(socket, 'client');
+  t.after(() => socket.emit('close'));
+  diagnostics.setContextBytes(socket, 1000);
+
+  diagnostics.setContextBytes(socket, 0);
+
+  const ws = diagnosticsSnapshot().websockets;
+  assert.deepEqual([ws.clients, ws.cachedContexts, ws.cachedContextBytes], [1, 0, 0]);
+});
+
+test('unused clients exclude upstreams and leave the count on first message or close', (t) => {
+  const [client, idle, upstream] = [new EventEmitter(), new EventEmitter(), new EventEmitter()];
+  t.after(() => { client.emit('close'); upstream.emit('close'); });
+  diagnostics.trackSocket(client, 'client');
+  diagnostics.trackSocket(idle, 'client');
+  diagnostics.trackSocket(upstream, 'upstream');
+  assert.equal(diagnosticsSnapshot().websockets.unusedClients, 2);
+
+  client.emit('message');
+  client.emit('message');
+  assert.equal(diagnosticsSnapshot().websockets.unusedClients, 1);
+  idle.emit('close');
+
+  const ws = diagnosticsSnapshot().websockets;
+  assert.deepEqual([ws.clients, ws.unusedClients], [1, 0]);
+});
+
 test('closed sockets and their cached context leave the snapshot', () => {
   const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 4096 });
   diagnostics.trackSocket(socket, 'client');

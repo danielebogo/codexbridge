@@ -55,3 +55,5 @@
 - Check the actual file target before requesting project access. Saving a preview and launching its viewer need separate permission decisions. Test the exact command and the executor schema offered by the client.
 - Validate provider-specific ACP tool names and effort selectors against the real CLI. Verify session continuity with a new process and a value available only through the test tool.
 - Record a native fork only after the provider confirms a separate session ID. Test rejected forks and incomplete compaction before replacing any conversation marker.
+- Attribute waiting CLI processes to specific terminal turn events before calling them abandoned. Measure socket traffic independently of open client counts and retain reconnection coverage when changing cancellation behavior.
+- Tie each tool wait to the current Codex turn ID. Revoke its watcher on resume and never inherit an old ID when a continuation omits it. Test capacity across transports while a tool is pending.
