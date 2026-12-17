@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { diagnostics, diagnosticsSnapshot, formatFields, logLifecycle, startResourceMonitor } from '../src/diagnostics.js';
+import { diagnostics, diagnosticsSnapshot, formatResourceLine, formatFields, logLifecycle, startResourceMonitor } from '../src/diagnostics.js';
 
 const collector = () => {
   const lines = [];
@@ -111,4 +111,161 @@ test('the resource monitor logs at start and for long waits, buffered sockets an
   const count = lines.length;
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(lines.length, count, 'stop() clears the timer');
+});
+
+// Failure modes: concurrent sends in both directions, a slow connection before
+// upstream open, repeated threshold crossings, and loss of a closing socket.
+const MiB = 1024 * 1024;
+function trackedSocket(t, kind, log) {
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, url: 'private-path' });
+  diagnostics.trackSocket(socket, kind, log);
+  t.after(() => socket.emit('close'));
+  return socket;
+}
+
+test('pressure isolates destinations and clocks crossings separately from time until drain', (t) => {
+  const { log, lines } = collector();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = trackedSocket(t, 'client', log);
+  const upstream = trackedSocket(t, 'upstream', log);
+  const another = trackedSocket(t, 'client', log);
+  const before = diagnosticsSnapshot().websockets.toClient;
+  client.bufferedAmount = 8 * MiB;
+  diagnostics.sampleSocket(client);
+  now = 100;
+  another.bufferedAmount = 3 * MiB;
+  upstream.bufferedAmount = 12 * MiB;
+  diagnostics.sampleSocket(upstream);
+  now = 400;
+  client.bufferedAmount = 2 * MiB;
+  diagnostics.sampleSocket(client);
+
+  now = 600;
+  const snapshot = diagnosticsSnapshot();
+  const { toClient, toUpstream } = snapshot.websockets;
+  assert.equal(snapshot.websockets.bufferedBytes, 17 * MiB);
+  assert.equal(snapshot.websockets.maxBufferedBytes, 12 * MiB);
+  assert.equal(toClient.bufferedBytes, 5 * MiB);
+  assert.equal(toClient.maxQueuedBytes, 3 * MiB);
+  assert.equal(toClient.activeCount, 1);
+  assert.equal(toClient.active[0].peakBytes, 8 * MiB);
+  assert.equal(toClient.active[0].durationMs, 600);
+  assert.equal(toClient.active[0].aboveThresholdMs, 400);
+  assert.equal(toUpstream.bufferedBytes, 12 * MiB);
+  assert.equal(toUpstream.active[0].aboveThresholdMs, 500);
+  assert.notEqual(toClient.active[0].socket, toUpstream.active[0].socket);
+  assert.doesNotMatch(JSON.stringify(snapshot.websockets), /private-path/);
+  assert.match(formatResourceLine(snapshot), /wsToClientBytes=5242880\b/);
+  assert.match(formatResourceLine(snapshot), /wsToUpstreamBytes=12582912\b/);
+
+  now = 800;
+  client.bufferedAmount = 10 * MiB;
+  diagnostics.sampleSocket(client);
+  now = 1700;
+  client.bufferedAmount = 0;
+  diagnostics.sampleSocket(client);
+  diagnostics.sampleSocket(client);
+  client.emit('close');
+  const after = diagnosticsSnapshot().websockets.toClient;
+  assert.equal(after.episodes, before.episodes + 1);
+  assert.equal(after.drained, before.drained + 1);
+  assert.equal(after.activeCount, 0);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /direction=toClient/);
+  assert.match(lines[0], /result=drained/);
+  assert.match(lines[0], /peakBytes=10485760/);
+  assert.match(lines[0], /durationMs=1700/);
+  assert.match(lines[0], /aboveThresholdMs=1300/);
+  assert.doesNotMatch(lines[0], /private-path/);
+});
+
+test('pending handshake bytes transfer to the send buffer without double counting and close only once', (t) => {
+  const { log, lines } = collector();
+  let now = 30;
+  t.mock.method(performance, 'now', () => now);
+  const upstream = trackedSocket(t, 'upstream', log);
+  const before = diagnosticsSnapshot().websockets.toUpstream;
+  upstream.readyState = 0;
+  diagnostics.sampleSocket(upstream, 10 * MiB);
+  now += 1200;
+  const pending = diagnosticsSnapshot();
+  assert.equal(pending.websockets.bufferedBytes, 0);
+  assert.equal(pending.websockets.toUpstream.pendingBytes, 10 * MiB);
+  assert.match(formatResourceLine(pending), /wsToUpstreamPendingBytes=10485760\b/);
+
+  upstream.readyState = 1;
+  upstream.bufferedAmount = 6 * MiB;
+  diagnostics.sampleSocket(upstream, 4 * MiB);
+  diagnostics.sampleSocket(upstream);
+  const { toUpstream } = diagnosticsSnapshot().websockets;
+  assert.equal(toUpstream.maxQueuedBytes, 10 * MiB);
+  assert.equal(toUpstream.active[0].peakBytes, 10 * MiB);
+  upstream.bufferedAmount = 10 * MiB;
+  diagnostics.sampleSocket(upstream, 0);
+  now += 500.4;
+  upstream.readyState = 3;
+  upstream.bufferedAmount = 0;
+  const after = diagnosticsSnapshot().websockets.toUpstream;
+  upstream.emit('close');
+  diagnostics.sampleSocket(upstream, 42 * MiB);
+
+  assert.equal(after.closed, before.closed + 1);
+  assert.equal(after.pendingBytes, 0);
+  assert.equal(after.activeCount, 0);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /direction=toUpstream/);
+  assert.match(lines[0], /result=closed/);
+  assert.match(lines[0], /durationMs=1700 aboveThresholdMs=1700$/);
+  assert.match(lines[0], /peakBytes=10485760/);
+});
+
+test('short bursts count even when the resource monitor never samples them, with bounded active detail', (t) => {
+  const { log, lines } = collector();
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const before = diagnosticsSnapshot().websockets.toClient;
+  const sockets = Array.from({ length: 64 }, () => trackedSocket(t, 'client', log));
+
+  for (const socket of sockets) {
+    socket.bufferedAmount = 9 * MiB;
+    diagnostics.sampleSocket(socket);
+  }
+  const active = diagnosticsSnapshot().websockets.toClient;
+  assert.equal(active.activeCount, 64);
+  assert.ok(active.active.length > 0 && active.active.length < 64);
+  now += 20;
+  for (const socket of sockets) {
+    socket.bufferedAmount = 0;
+    diagnostics.sampleSocket(socket);
+  }
+
+  const after = diagnosticsSnapshot().websockets.toClient;
+  assert.equal(after.episodes, before.episodes + 64);
+  assert.equal(after.drained, before.drained + 64);
+  assert.ok(after.peakBytes >= 9 * MiB);
+  assert.equal(after.activeCount, 0);
+  assert.equal(lines.length, 0);
+});
+
+test('a closing socket discards an outstanding send even if the transport reports zero buffered bytes', (t) => {
+  const { log, lines } = collector();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = trackedSocket(t, 'client', log);
+  const before = diagnosticsSnapshot().websockets.toClient;
+  client.bufferedAmount = 10 * MiB;
+  diagnostics.sampleSocket(client);
+
+  now = 1500;
+  client.readyState = 2;
+  client.bufferedAmount = 0;
+  diagnosticsSnapshot();
+  client.emit('close');
+  const after = diagnosticsSnapshot().websockets.toClient;
+
+  assert.equal(after.closed, before.closed + 1);
+  assert.equal(after.drained, before.drained);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /result=closed/);
 });

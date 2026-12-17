@@ -466,7 +466,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
 
   function watchClientWebSocket(client) {
     client.once('close', () => dropContext(client));
-    diagnostics.trackSocket(client, 'client');
+    diagnostics.trackSocket(client, 'client', log);
     client.on('error', (error) => {
       log.error(`client websocket failed: ${error.message}`);
       client.terminate(); // A malformed client frame emits an error; close that client rather than crashing every chat in the bridge.
@@ -487,7 +487,11 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     closeWebSocket(socket, 1009, 'WebSocket buffer limit exceeded');
   }
 
-  function sendWebSocket(socket, data, binary, { reservation = null, source = null, budget = resources } = {}) {
+  // Loopback replies do not need another deflate pass. Upstream sends still
+  // use negotiated compression, including frames held during the handshake.
+  function sendWebSocket(socket, data, binary, {
+    reservation = null, source = null, budget = resources, compress = false, pendingBytes, onSent,
+  } = {}) {
     if (socket.readyState !== WebSocket.OPEN) { reservation?.release(); return false; }
     const bytes = byteLength(data);
     if (limits.maxWebSocketQueueBytes != null && socket.bufferedAmount + bytes > limits.maxWebSocketQueueBytes) {
@@ -507,9 +511,19 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       socket.once('close', () => { for (const release of [...pending]) release(); sendCleanups.delete(socket); });
     }
     let released = false;
-    const release = () => {
+    const release = (error) => {
       if (released) return;
       released = true; lease.release(); pending.delete(release);
+      if (socket.readyState === WebSocket.OPEN) {
+        if (error) {
+          // A failed callback need not be followed by a transport close.
+          // Never leave the remaining handshake queue waiting on this write.
+          socket.terminate();
+        } else {
+          diagnostics.sampleSocket(socket);
+          onSent?.();
+        }
+      }
       if (source) {
         const remaining = (pausedSources.get(source) || 1) - 1;
         pausedSources.set(source, remaining);
@@ -517,8 +531,9 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       }
     };
     pending.add(release);
-    try { socket.send(data, { binary }, release); }
-    catch { release(); socket.terminate(); return false; }
+    try { socket.send(data, { binary, compress }, release); }
+    catch (error) { release(error); return false; }
+    diagnostics.sampleSocket(socket, pendingBytes);
     return true;
   }
 
@@ -689,7 +704,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     let transportAssigned = false;
     try {
       const upstream = new WebSocket(target, {
-        headers, perMessageDeflate: true, maxPayload: payloadCeiling, handshakeTimeout: 15000,
+        headers, maxPayload: payloadCeiling, handshakeTimeout: 15000,
+        perMessageDeflate: { zlibDeflateOptions: { level: 1 } },
         finishRequest(request) {
           request.once('socket', (transport) => {
             transportAssigned = true;
@@ -745,11 +761,28 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         let upstream;
         const pendingGpt = [];
         let pendingBytes = 0;
+        function discardPending() {
+          for (const queued of pendingGpt.splice(0)) queued.lease.release();
+          pendingBytes = 0;
+        }
+        // Avoid allocating every masked/compressed frame at once after a slow
+        // upgrade. The sender holds the source paused across successive writes.
+        function drainPending() {
+          if (client.readyState !== WebSocket.OPEN || upstream.readyState !== WebSocket.OPEN) return;
+          const queued = pendingGpt.shift();
+          if (!queued) return;
+          pendingBytes -= queued.lease.bytes();
+          sendWebSocket(upstream, queued.data, queued.isBinary, {
+            source: client, compress: true, reservation: queued.lease, pendingBytes, onSent: drainPending,
+          });
+        }
         const forwardGpt = (data, isBinary, frameModel) => {
           if (client.readyState !== WebSocket.OPEN) return;
-          if ((limits.maxWebSocketQueueBytes != null && pendingBytes + byteLength(data) > limits.maxWebSocketQueueBytes) || pendingGpt.length >= limits.maxWebSocketQueueMessages) {
-            for (const queued of pendingGpt.splice(0)) queued.lease.release();
-            pendingBytes = 0;
+          const cap = limits.maxWebSocketQueueBytes;
+          // ws can emit another already-decoded frame even while the source is paused.
+          const tooLarge = cap != null && pendingBytes + (upstream?.bufferedAmount ?? 0) + byteLength(data) > cap;
+          if (tooLarge || pendingGpt.length >= limits.maxWebSocketQueueMessages) {
+            discardPending();
             upstream?.terminate();
             return closeOverloadedSocket(client);
           }
@@ -761,11 +794,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
               if (['host', 'connection', 'upgrade', 'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-extensions'].includes(key)) delete headers[key];
             }
             upstream = openUpstreamWebSocket(target, headers);
-            diagnostics.trackSocket(upstream, 'upstream');
-            upstream.on('open', () => {
-              for (const queued of pendingGpt.splice(0)) sendWebSocket(upstream, queued.data, queued.isBinary, { reservation: queued.lease, source: client });
-              pendingBytes = 0;
-            });
+            diagnostics.trackSocket(upstream, 'upstream', log);
+            upstream.once('open', drainPending);
             upstream.on('message', (message, binary) => {
               sendWebSocket(client, message, binary, { source: upstream });
             });
@@ -773,16 +803,19 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
               log.error(`GPT websocket upstream failed: ${error.message}`);
               if (client.readyState === WebSocket.OPEN) client.close(1011, 'Upstream WebSocket failed');
             });
-            upstream.on('close', () => client.close());
+            upstream.on('close', () => { discardPending(); client.close(); });
           }
-          if (upstream.readyState === WebSocket.OPEN) sendWebSocket(upstream, data, isBinary, { source: client });
-          else if (upstream.readyState === WebSocket.CONNECTING) {
-            const queuedLease = resources.acquire(byteLength(data));
-            pendingGpt.push({ data, isBinary, lease: queuedLease }); pendingBytes += byteLength(data);
+          if (upstream.readyState === WebSocket.OPEN && !pendingGpt.length) {
+            sendWebSocket(upstream, data, isBinary, { source: client, compress: true });
+          } else if (upstream.readyState === WebSocket.CONNECTING || upstream.readyState === WebSocket.OPEN) {
+            const lease = resources.acquire(byteLength(data));
+            pendingGpt.push({ data, isBinary, lease });
+            pendingBytes += lease.bytes();
+            diagnostics.sampleSocket(upstream, pendingBytes);
           }
         };
         client.on('message', (data, isBinary) => routeWebSocketMessage(req, client, data, isBinary, forwardGpt));
-        client.on('close', () => { for (const queued of pendingGpt.splice(0)) queued.lease.release(); pendingBytes = 0; upstream?.terminate(); });
+        client.on('close', () => { discardPending(); upstream?.terminate(); });
       });
       return;
     }
@@ -811,7 +844,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     socket.on('readable', observeEnd);
     socket.once('end', abortUpgrade);
     socket.once('close', stopObservingEnd);
-    diagnostics.trackSocket(upstream, 'upstream');
+    diagnostics.trackSocket(upstream, 'upstream', log);
     let upstreamResponse;
     let client;
     upstream.on('upgrade', (response) => { upstreamResponse = response; });
@@ -832,7 +865,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         watchClientWebSocket(client);
         log.info(`proxied GPT websocket model=${model}`);
         socket.resume();
-        client.on('message', (data, isBinary) => routeWebSocketMessage(req, client, data, isBinary, (message, binary) => sendWebSocket(upstream, message, binary, { source: client })));
+        client.on('message', (data, isBinary) => routeWebSocketMessage(req, client, data, isBinary, (message, binary) => sendWebSocket(upstream, message, binary, { source: client, compress: true })));
         upstream.on('message', (data, isBinary) => {
           sendWebSocket(client, data, isBinary, { source: upstream });
         });

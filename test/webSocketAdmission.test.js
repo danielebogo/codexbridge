@@ -30,7 +30,7 @@ const { webSocketTransportBytes: transportBytes } = await import('../src/resourc
 const request = JSON.stringify({ model: 'gpt-test', input: [] });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-async function fixture(t, limits = {}, upstreamOverride) {
+async function fixture(t, limits = {}, upstreamOverride, { perMessageDeflate = false } = {}) {
   const sockets = new Set();
   const clients = new Set();
   const peers = [];
@@ -38,7 +38,7 @@ async function fixture(t, limits = {}, upstreamOverride) {
   const pending = [];
   const messages = [];
   const upstream = http.createServer((_req, res) => res.end('{}'));
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate });
   let behavior = 'accept';
   upstream.on('connection', (socket) => {
     sockets.add(socket);
@@ -89,7 +89,7 @@ async function fixture(t, limits = {}, upstreamOverride) {
   const url = `ws://127.0.0.1:${bridge.server.address().port}/${localAuth.token}/backend-api/codex/responses`;
   function connect(hinted = false, authenticated = true) {
     const client = new WebSocket(authenticated ? url : url.replace(localAuth.token, 'invalid'), {
-      headers: hinted ? { 'x-codex-routing-hint': 'model=gpt-test' } : {}, perMessageDeflate: false,
+      headers: hinted ? { 'x-codex-routing-hint': 'model=gpt-test' } : {}, perMessageDeflate,
     });
     clients.add(client);
     client.on('error', () => {});
@@ -377,4 +377,149 @@ test('hinted pending upgrade preserves an early client frame while observing dis
   f.acceptPending();
   await eventually(() => f.messages.length === 1);
   assert.equal(f.messages[0], request);
+});
+
+// Failure modes: an upgrade flush enqueues multiple large masked copies at once,
+// a later message overtakes a pending one, or a disconnect retains its lease.
+test('a deferred GPT upgrade drains one frame at a time in order', { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  f.setBehavior('pending');
+  const client = await f.open();
+  const frames = [1, 2, 3].map(id => JSON.stringify({ model: 'gpt-test', id, input: 'x'.repeat(512 * 1024) }));
+  const send = WebSocket.prototype.send;
+  const callbacks = [];
+  t.mock.method(WebSocket.prototype, 'send', function (data, options, callback) {
+    if (this !== client && this.url && this.url.endsWith('/responses')) {
+      return send.call(this, data, options, err => callbacks.push(() => callback(err)));
+    }
+    return send.call(this, data, options, callback);
+  });
+  for (const frame of frames) client.send(frame);
+  await prewarm(client, {}); // All earlier frames have reached the bridge.
+  await eventually(() => f.upgrades.length === 1);
+  f.acceptPending();
+
+  await eventually(() => callbacks.length && f.messages.length);
+  assert.equal(f.messages.length, 1);
+  assert.equal(diagnosticsSnapshot().websockets.toUpstream.pendingBytes, 2 * Buffer.byteLength(frames[0]));
+  for (let i = 0; i < frames.length; i++) {
+    await eventually(() => callbacks.length && f.messages.length === i + 1);
+    assert.equal(f.messages[i], frames[i]);
+    callbacks.shift()();
+  }
+  assert.equal(diagnosticsSnapshot().websockets.toUpstream.pendingBytes, 0);
+  await close(client);
+});
+
+test('pending upstream bytes are attributed to the provider and released on disconnect', { timeout: 10000 }, async (t) => {
+  const f = await fixture(t, { maxBufferedBytes: 2 * transportBytes + 65536 });
+  f.setBehavior('pending');
+  const client = await f.open();
+  client.send(request);
+  await eventually(() => f.upgrades.length === 1);
+  const ws = diagnosticsSnapshot().websockets;
+  assert.equal(ws.toUpstream.pendingBytes, Buffer.byteLength(request));
+  assert.equal(ws.toClient.pendingBytes, 0);
+
+  await close(client);
+  await eventually(() => diagnosticsSnapshot().websockets.upstreams === 0);
+  assert.equal(diagnosticsSnapshot().websockets.toUpstream.pendingBytes, 0);
+  f.setBehavior('accept');
+  const next = await f.open();
+  next.send(request);
+  await eventually(() => f.messages.length === 1);
+  await close(next);
+});
+
+for (const hinted of [false, true]) {
+  test(`${hinted ? 'hinted' : 'lazy'} GPT preserves negotiated compression upstream and avoids recompressing local replies`, { timeout: 10000 }, async t => {
+    const f = await fixture(t, {}, undefined, { perMessageDeflate: true });
+    const { client, outcome } = f.connect(hinted);
+    const [upgrade] = await once(client, 'upgrade');
+    const transport = upgrade.socket;
+    assert.equal(await outcome, 101);
+    assert.match(client.extensions, /permessage-deflate/);
+    const frame = JSON.stringify({ model: 'gpt-test', input: 'abc'.repeat(512 * 1024) });
+    client.send(frame);
+    await eventually(() => f.messages.length === 1);
+    assert.equal(f.messages[0] === frame, true);
+    assert.ok(f.upgrades[0].bytesRead < frame.length / 4);
+    const peer = f.peers[0];
+    assert.match(peer.extensions, /permessage-deflate/);
+    const before = transport.bytesRead;
+
+    for (const binary of [false, true]) {
+      const received = once(client, 'message');
+      peer.send(frame, { binary });
+      const [data, isBinary] = await received;
+      assert.equal(isBinary, binary);
+      assert.ok(data.equals(Buffer.from(frame)));
+    }
+
+    assert.ok(transport.bytesRead - before >= 2 * frame.length, 'loopback replies should avoid a second deflate pass');
+    await close(client);
+  });
+}
+
+test('a failed deferred send closes that relay and releases all pending reservations', { timeout: 6000 }, async t => {
+  const f = await fixture(t, { maxBufferedBytes: 2 * transportBytes + 4096 });
+  f.setBehavior('pending');
+  const client = await f.open();
+  const send = WebSocket.prototype.send;
+  let fail = true;
+  t.mock.method(WebSocket.prototype, 'send', function (data, options, callback) {
+    if (fail && this !== client && this.url?.endsWith('/responses')) {
+      fail = false;
+      return queueMicrotask(() => callback(new Error('simulated write failure')));
+    }
+    return send.call(this, data, options, callback);
+  });
+  client.send(request);
+  client.send(request);
+  await eventually(() => diagnosticsSnapshot().websockets.toUpstream.pendingBytes === Buffer.byteLength(request) * 2);
+
+  f.acceptPending();
+  await eventually(() => client.readyState === WebSocket.CLOSED);
+  await eventually(() => diagnosticsSnapshot().websockets.upstreams === 0);
+
+  assert.equal(diagnosticsSnapshot().websockets.toUpstream.pendingBytes, 0);
+  assert.equal(f.messages.length, 0);
+  f.setBehavior('accept');
+  const next = await f.open();
+  next.send(request);
+  await eventually(() => f.messages.length === 1);
+  await close(next);
+});
+
+test('the byte cap covers queued frames and transport backlog together during upgrade drain', { timeout: 6000 }, async t => {
+  const size = Buffer.byteLength(request);
+  const f = await fixture(t, { maxWebSocketQueueBytes: 2 * size });
+  f.setBehavior('pending');
+  const client = await f.open();
+  const send = WebSocket.prototype.send;
+  const pause = WebSocket.prototype.pause;
+  let blocked = false;
+  // A frame already decoded from the same TCP read can arrive after pause().
+  t.mock.method(WebSocket.prototype, 'pause', function () {
+    if (this.url !== undefined) return pause.call(this);
+  });
+  t.mock.method(WebSocket.prototype, 'send', function (data, options, callback) {
+    if (this !== client && this.url?.endsWith('/responses')) {
+      Object.defineProperty(this, 'bufferedAmount', { value: size });
+      blocked = true;
+      return;
+    }
+    return send.call(this, data, options, callback);
+  });
+  client.send(request);
+  client.send(request);
+  await eventually(() => diagnosticsSnapshot().websockets.toUpstream.pendingBytes === 2 * size);
+  f.acceptPending();
+  await eventually(() => blocked);
+
+  client.send(request);
+
+  await eventually(() => client.readyState === WebSocket.CLOSED);
+  await eventually(() => diagnosticsSnapshot().websockets.upstreams === 0);
+  assert.equal(diagnosticsSnapshot().websockets.toUpstream.pendingBytes, 0);
 });

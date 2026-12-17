@@ -57,3 +57,4 @@
 - Record a native fork only after the provider confirms a separate session ID. Test rejected forks and incomplete compaction before replacing any conversation marker.
 - Attribute waiting CLI processes to specific terminal turn events before calling them abandoned. Measure socket traffic independently of open client counts and retain reconnection coverage when changing cancellation behavior.
 - Tie each tool wait to the current Codex turn ID. Revoke its watcher on resume and never inherit an old ID when a continuation omits it. Test capacity across transports while a tool is pending.
+- When draining a WebSocket handshake queue, enforce one byte cap across pending and in-flight data. Test already-decoded frames after pause and write failures that do not emit a close event.

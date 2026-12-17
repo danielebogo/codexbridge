@@ -10,9 +10,13 @@ const MIB = 1024 * 1024;
 const SAFE_VALUE = /^[\w.:@+-]*$/;
 const MAX_VALUE_LENGTH = 400; // Keeps a hostile local header or a five-turn waiting list on one bounded line.
 const MAX_LISTED_TURNS = 50;
+const PRESSURE_BYTES = 8 * MIB;
+const MAX_LISTED_QUEUES = 10;
+const LOG_PRESSURE_MS = 1000;
 
 const processes = new Map(); // bridge process id -> record
-const sockets = new Map(); // WebSocket -> { kind, unused }
+const sockets = new Map(); // WebSocket -> local id, destination and current pressure episode
+let nextSocketId = 0;
 const contexts = new Map(); // client WebSocket -> serialized replay bytes
 const totals = {
   spawned: 0,
@@ -25,6 +29,77 @@ const totals = {
   forcedStdioClose: 0,
 };
 let httpActive = 0;
+
+function queueTotals() {
+  return { episodes: 0, drained: 0, closed: 0, peakBytes: 0, longestMs: 0, longestAboveThresholdMs: 0 };
+}
+
+const queues = { toClient: queueTotals(), toUpstream: queueTotals() };
+
+// Durations use transitions observed at sends, callbacks and snapshots. A
+// compressed frame may shrink between observations. No idle polling is needed.
+function observeQueue(info, bufferedBytes, readyState) {
+  const bytes = bufferedBytes + info.pendingBytes;
+  const totals = queues[info.direction];
+  totals.peakBytes = Math.max(totals.peakBytes, bytes);
+  const above = bytes >= PRESSURE_BYTES;
+  if (!info.episode && (!above || readyState >= 2)) return;
+  const now = performance.now();
+  if (!info.episode) {
+    totals.episodes++;
+    info.episode = { started: now, aboveSince: now, aboveMs: 0, peakBytes: bytes };
+  }
+  const episode = info.episode;
+  episode.peakBytes = Math.max(episode.peakBytes, bytes);
+  if (episode.aboveSince !== null) episode.aboveMs += now - episode.aboveSince;
+  episode.aboveSince = above ? now : null;
+  const durationMs = Math.round(now - episode.started);
+  episode.durationMs = durationMs;
+  totals.longestMs = Math.max(totals.longestMs, durationMs);
+  totals.longestAboveThresholdMs = Math.max(totals.longestAboveThresholdMs, Math.round(episode.aboveMs));
+  // A failed write can zero the transport's buffer while CLOSING. Wait for
+  // CLOSED instead of reporting a successful drain in that interval.
+  if (readyState === 2 || (readyState !== 3 && bytes > 0)) return;
+
+  const result = readyState === 3 ? 'closed' : 'drained';
+  totals[result]++;
+  info.episode = null;
+  if (durationMs >= LOG_PRESSURE_MS && info.log) {
+    info.log.info(`ws-pressure ${formatFields({
+      direction: info.direction, socket: info.id, result, peakBytes: episode.peakBytes,
+      durationMs, aboveThresholdMs: Math.round(episode.aboveMs),
+    })}`);
+  }
+}
+
+function untrackSocket(socket) {
+  const info = sockets.get(socket);
+  if (!info) return;
+  sockets.delete(socket);
+  contexts.delete(socket);
+  if (info.episode) observeQueue(info, 0, 3);
+}
+
+function queueSnapshot() {
+  return { bufferedBytes: 0, pendingBytes: 0, maxQueuedBytes: 0, activeCount: 0, active: [] };
+}
+
+function addQueueSample(queue, info, bufferedBytes) {
+  queue.bufferedBytes += bufferedBytes;
+  queue.pendingBytes += info.pendingBytes;
+  const queuedBytes = bufferedBytes + info.pendingBytes;
+  queue.maxQueuedBytes = Math.max(queue.maxQueuedBytes, queuedBytes);
+  const episode = info.episode;
+  if (!episode) return;
+  queue.activeCount++;
+  if (queue.active.length < MAX_LISTED_QUEUES) {
+    queue.active.push({
+      socket: info.id, queuedBytes, peakBytes: episode.peakBytes,
+      durationMs: episode.durationMs,
+      aboveThresholdMs: Math.round(episode.aboveMs),
+    });
+  }
+}
 
 function clean(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? String(Math.round(value * 10) / 10) : String(value);
@@ -118,16 +193,24 @@ export const diagnostics = {
     return { ...record, durationMs: Date.now() - record.startedAt };
   },
 
-  /** Follows a WebSocket until it closes; bufferedAmount is read only for snapshots. */
-  trackSocket(socket, kind) {
+  /** Follow the destination of each send without retaining request identifiers. */
+  trackSocket(socket, kind, log) {
     if (sockets.has(socket)) return;
-    const info = { kind, unused: kind === 'client' };
+    const info = {
+      id: ++nextSocketId, direction: kind === 'client' ? 'toClient' : 'toUpstream',
+      unused: kind === 'client', log, pendingBytes: 0, episode: null,
+    };
     sockets.set(socket, info);
     if (info.unused) socket.once('message', () => { info.unused = false; });
-    socket.once('close', () => {
-      sockets.delete(socket);
-      contexts.delete(socket);
-    });
+    socket.once('close', () => untrackSocket(socket));
+  },
+
+  /** Pass remaining pre-open bytes atomically when transferring a queued frame to ws. */
+  sampleSocket(socket, pendingBytes) {
+    const info = sockets.get(socket);
+    if (!info) return;
+    if (pendingBytes !== undefined) info.pendingBytes = pendingBytes;
+    observeQueue(info, Number(socket.bufferedAmount) || 0, socket.readyState);
   },
 
   setContextBytes(socket, bytes) {
@@ -174,19 +257,22 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
   let upstreams = 0;
   let bufferedBytes = 0;
   let maxBufferedBytes = 0;
+  const directions = { toClient: queueSnapshot(), toUpstream: queueSnapshot() };
   for (const [socket, info] of sockets) {
     if (socket.readyState === 3) { // CLOSED without a close event (for example an aborted handshake): never let the registry retain it.
-      sockets.delete(socket);
-      contexts.delete(socket);
+      untrackSocket(socket);
       continue;
     }
-    if (info.kind === 'upstream') upstreams++;
+    if (info.direction === 'toUpstream') upstreams++;
     else clients++;
     if (info.unused) unusedClients++;
     const buffered = Number(socket.bufferedAmount) || 0;
+    observeQueue(info, buffered, socket.readyState);
+    addQueueSample(directions[info.direction], info, buffered);
     bufferedBytes += buffered;
     maxBufferedBytes = Math.max(maxBufferedBytes, buffered);
   }
+  for (const direction of Object.keys(directions)) Object.assign(directions[direction], queues[direction]);
   let contextBytes = 0;
   for (const bytes of contexts.values()) contextBytes += bytes;
   return {
@@ -205,7 +291,7 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
       totals: { ...totals },
     },
     turns,
-    websockets: { clients, unusedClients, upstreams, bufferedBytes, maxBufferedBytes, cachedContexts: contexts.size, cachedContextBytes: contextBytes },
+    websockets: { clients, unusedClients, upstreams, bufferedBytes, maxBufferedBytes, ...directions, cachedContexts: contexts.size, cachedContextBytes: contextBytes },
     http: { active: httpActive },
     state: state?.stats ? state.stats() : null,
   };
@@ -236,6 +322,15 @@ export function formatResourceLine(snapshot) {
     wsUnusedClients: websockets.unusedClients,
     wsUpstreams: websockets.upstreams,
     wsBufferedBytes: websockets.bufferedBytes,
+    wsToClientBytes: websockets.toClient.bufferedBytes,
+    wsToUpstreamBytes: websockets.toUpstream.bufferedBytes,
+    wsToUpstreamPendingBytes: websockets.toUpstream.pendingBytes,
+    wsToClientMaxBytes: websockets.toClient.maxQueuedBytes,
+    wsToUpstreamMaxBytes: websockets.toUpstream.maxQueuedBytes,
+    wsToClientEpisodes: websockets.toClient.episodes,
+    wsToUpstreamEpisodes: websockets.toUpstream.episodes,
+    wsToClientLongestMs: websockets.toClient.longestMs,
+    wsToUpstreamLongestMs: websockets.toUpstream.longestMs,
     contexts: websockets.cachedContexts,
     contextMiB: mib(websockets.cachedContextBytes),
     http: http.active,
@@ -263,7 +358,7 @@ export function startResourceMonitor({
   heartbeatMs = 15 * 60_000,
   idleHeartbeatMs = 60 * 60_000,
   rssStepBytes = 128 * MIB,
-  bufferedWarnBytes = 8 * MIB,
+  bufferedWarnBytes = PRESSURE_BYTES,
   waitingThresholdsSeconds = [30 * 60, 2 * 60 * 60, 6 * 60 * 60, 12 * 60 * 60],
 } = {}) {
   let lastLoggedAt = 0;
@@ -286,7 +381,7 @@ export function startResourceMonitor({
       }
     }
     for (const id of waitAlerts.keys()) if (!snapshot.turns.some((turn) => turn.turn === id && turn.waitingSeconds !== null)) waitAlerts.delete(id);
-    if (snapshot.websockets.maxBufferedBytes >= bufferedWarnBytes) {
+    if (Math.max(snapshot.websockets.toClient.maxQueuedBytes, snapshot.websockets.toUpstream.maxQueuedBytes) >= bufferedWarnBytes) {
       if (!bufferedWarned) reasons.push('ws-buffered');
       bufferedWarned = true;
     } else {
