@@ -27,8 +27,8 @@ targets:
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: '0.2.1'
-        CURRENT_PROJECT_VERSION: '30'
+        MARKETING_VERSION: '0.2.2'
+        CURRENT_PROJECT_VERSION: '31'
   CodexBridgeTests:
     type: bundle.unit-test
     platform: macOS
