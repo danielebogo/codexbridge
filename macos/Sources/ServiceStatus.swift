@@ -45,7 +45,18 @@ struct ServiceStatus: Equatable {
     }
 
     /// What stopping the bridge interrupts.
-    static let stopConsequence = "Active Codex turns will be interrupted. Quit and reopen Codex afterward to hide bridge models and use OpenAI directly."
+    ///
+    /// - Parameter activeTurns: Turns running on bridge models. GPT turns also pass through the bridge but are
+    ///   not counted, so the number is a minimum.
+    static func stopConsequence(activeTurns: Int?) -> String {
+        "\(interruption(activeTurns: activeTurns)) Quit and reopen Codex afterward to hide bridge models and use OpenAI directly."
+    }
+
+    /// Which turns end when the bridge stops or restarts.
+    static func interruption(activeTurns: Int?) -> String {
+        guard let activeTurns, activeTurns > 0 else { return "Active Codex turns will be interrupted." }
+        return "At least \(activeTurns) active Codex turn\(activeTurns == 1 ? "" : "s") will be interrupted."
+    }
 
     /// How long a stop lasts.
     static let stopDuration = "The bridge stays stopped, even at login, until you start it again."

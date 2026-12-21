@@ -30,6 +30,21 @@ struct ServiceStatusTests {
         )
     }
 
+    @Test func test_interruption_reportedTurns_areAMinimum() {
+        #expect(ServiceStatus.interruption(activeTurns: nil) == "Active Codex turns will be interrupted.")
+        #expect(ServiceStatus.interruption(activeTurns: 0) == "Active Codex turns will be interrupted.")
+        #expect(ServiceStatus.interruption(activeTurns: 1) == "At least 1 active Codex turn will be interrupted.")
+        #expect(ServiceStatus.interruption(activeTurns: 2) == "At least 2 active Codex turns will be interrupted.")
+    }
+
+    @Test func test_port_onlyPlainNumbersInRange_areAccepted() {
+        for text in ["", "80", "1023", "65536", "+2000", "18 787", "18.787", "٢٠٠٠", "abc"] {
+            #expect(PortRow.port(from: text) == nil)
+        }
+        #expect(PortRow.port(from: "1024") == 1024)
+        #expect(PortRow.port(from: "65535") == 65535)
+    }
+
     @Test func test_kind_eachState_isTheApprovedOne() throws {
         #expect(try status("running").kind == .running)
         #expect(try status("unverified").kind == .notResponding)

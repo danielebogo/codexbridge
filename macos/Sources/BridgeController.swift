@@ -43,6 +43,9 @@ struct BridgeSnapshot: Decodable {
     let revision: String?
     let uptimeSeconds: Int?
 
+    /// Chats with a turn running on a bridge model, or nil when the service does not report it.
+    var activeTurns: Int?
+
     /// False after an intentional stop, or nil when launchd could not be read.
     let enabled: Bool?
 
@@ -203,6 +206,19 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Stops the bridge until the user starts it again, including across login and app updates.
     func stop() async {
         await runBridgeCommand("stop", title: "Stopping bridge", proving: .notExpected)
+    }
+
+    /// Moves the bridge and Codex's route to another local port. A running bridge restarts.
+    ///
+    /// - Returns: Whether the bridge uses the new port. After a failure it returns to the old one.
+    func changePort(to port: Int) async -> Bool {
+        await runBridgeCommand(
+            "port",
+            title: "Changing port",
+            arguments: [String(port)],
+            proving: snapshot?.state == "running" ? .responding : nil,
+            explainsFailure: true
+        )
     }
 
     /// Runs an action offered by `status`. The caller confirms a stop first.
@@ -518,7 +534,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             let result = try await execute(executable, arguments: arguments)
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
             if result.exitCode == 0 { return true }
-            let reason = explainsFailure ? result.text.split(whereSeparator: \.isNewline).last.map(String.init) : nil
+            let reason = explainsFailure ? failureReason(in: result.text) : nil
             issue = reason ?? failureMessage("Action failed", logged: logged)
         } catch {
             let logged = appendLog(title, details: error.localizedDescription)
@@ -572,6 +588,16 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         let result = try await execute(runtime, arguments: [script("app-state.js")], timeout: timeout)
         guard result.exitCode == 0 else { throw BridgeStatusError(message: result.text) }
         return try JSONDecoder().decode(BridgeSnapshot.self, from: Data(result.text.utf8))
+    }
+
+    /// Finds the message a command wrote for the user.
+    ///
+    /// Service scripts mark it with `Error:`, because they can report a recovery after it. Other commands end with it.
+    private func failureReason(in output: String) -> String? {
+        let prefix = "Error: "
+        let lines = output.split(whereSeparator: \.isNewline)
+        if let marked = lines.last(where: { $0.hasPrefix(prefix) }) { return String(marked.dropFirst(prefix.count)) }
+        return lines.last.map(String.init)
     }
 
     /// Directs the user to diagnostics when the file is available.

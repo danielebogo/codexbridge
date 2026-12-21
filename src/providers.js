@@ -1,5 +1,5 @@
 // Provider dispatch reuses native process/tool lifecycle while keeping CLI protocols and durable sessions separate.
-import { acpAdapterPath, runClaudeTurn, compactSession, hasActiveClaudeTurns } from './claudeRunner.js';
+import { acpAdapterPath, runClaudeTurn, compactSession, countActiveClaudeTurns, hasActiveClaudeTurns } from './claudeRunner.js';
 import { connectionForModel, connectionProblem } from './connections.js';
 import { fastModelForRoute } from './modelConfig.js';
 import { providerForModel, providerRegistry } from './providerRegistry.js';
@@ -82,3 +82,4 @@ export function compactNativeSession({ nativeSlots, ...args }) {
 }
 
 export const hasActiveNativeTurns = hasActiveClaudeTurns;
+export const countActiveNativeTurns = countActiveClaudeTurns;

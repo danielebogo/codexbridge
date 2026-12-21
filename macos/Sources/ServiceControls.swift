@@ -42,7 +42,7 @@ struct ServiceControls: View {
             symbol: "exclamationmark.triangle.fill",
             tint: .orange,
             title: "Stop Codex Bridge?",
-            message: "\(ServiceStatus.stopConsequence)\n\(ServiceStatus.stopDuration)"
+            message: "\(ServiceStatus.stopConsequence(activeTurns: bridge.snapshot?.activeTurns))\n\(ServiceStatus.stopDuration)"
         ) {
             HStack(spacing: 8) {
                 Button("Cancel") { panel.confirmingStop = false }

@@ -36,6 +36,19 @@ struct BridgeControllerTests {
         #expect(observed == [.responding, .unresponsive, .responding, .unresponsive, .notExpected, .unresponsive])
     }
 
+    @Test func test_changePort_failure_explainsItAndReportsTheRealState() async {
+        let controller = await makeController()
+        fixture.commandExitCode = 1
+        fixture.failureText = "Error: The bridge did not become healthy on port 2000.\nThe bridge is running again on port 18787."
+
+        let hasChanged = await controller.changePort(to: 2000)
+
+        #expect(!hasChanged)
+        #expect(controller.issue == "The bridge did not become healthy on port 2000.")
+        #expect(controller.snapshot?.port == fixture.port)
+        #expect(fixture.commands == ["port"])
+    }
+
     @Test func test_observer_failedAction_reportsOnlyTheStatusAfterIt() async {
         let controller = await makeController()
         var observed: [BridgeHealth] = []

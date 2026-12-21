@@ -15,7 +15,7 @@ import { parseCodexRequest, buildClaudeUserMessage, sanitizeInputForOpenAI, make
 import { ResponsesStream, usageObject, rid } from './responsesStream.js';
 import { ClaudeSteer } from './claudeSteer.js';
 import { claudeCapabilities } from './claudeRunner.js';
-import { runNativeTurn, compactNativeSession, hasActiveNativeTurns, providerForModel, connectionState } from './providers.js';
+import { runNativeTurn, compactNativeSession, countActiveNativeTurns, hasActiveNativeTurns, providerForModel, connectionState } from './providers.js';
 import { connectionForModel, connectionIdentity, connectionProblem, isProviderLogin, routeIdentity } from './connections.js';
 import { providerRegistry } from './providerRegistry.js';
 import { mergeCatalog, fallbackGptModel } from './catalog.js';
@@ -939,6 +939,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         ok: true,
         pid: process.pid,
         uptimeSeconds: Math.floor(process.uptime()),
+        activeTurns: countActiveNativeTurns(),
         runtime,
         providers: providerStatus(config, process.env, claudeSlugs.values(), { cwd: process.cwd() }),
       }));

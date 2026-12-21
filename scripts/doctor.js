@@ -209,7 +209,7 @@ export async function serviceStatus({
   return {
     state, port: listenerPort ?? configuredPort, pid: health?.pid,
     revision: validRevision(health?.runtime?.revision) ? health.runtime.revision : undefined,
-    uptimeSeconds: health?.uptimeSeconds, lines, exitCode: listenerPort ? 0 : 1,
+    uptimeSeconds: health?.uptimeSeconds, activeTurns: health?.activeTurns, lines, exitCode: listenerPort ? 0 : 1,
     // Consumers must not report an outage unless the service is meant to run and its identity could be checked.
     enabled: disabled === null ? null : !disabled,
     verifiable: Boolean(auth && ports.size),

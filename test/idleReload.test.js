@@ -76,6 +76,7 @@ test('test_healthSnapshot_reportsBootRevisionAndLoadedCatalogWithoutRefreshing',
   assert.notEqual(snapshot.runtime.revision, git('rev-parse', 'HEAD'));
   assert.equal(snapshot.pid, bridge.child.pid);
   assert.ok(Number.isSafeInteger(snapshot.uptimeSeconds) && snapshot.uptimeSeconds >= 0);
+  assert.equal(snapshot.activeTurns, 0);
   assert.equal(snapshot.diagnostics, undefined);
   assert.deepEqual(snapshot.providers.claude, { executable: true, models: 1, selectable: 1 });
   assert.equal(checkoutRevision(path.join(bridge.directory, 'src')), null, 'An archive inside another worktree must not inherit its revision.');
@@ -220,6 +221,8 @@ test('source reload waits for a Claude turn between Codex tool responses', { tim
   const first = await request(input);
   const call = first.output.find((item) => item.type === 'function_call');
   assert.ok(call);
+  const health = await fetch(new URL(`/${bridge.token}/health`, bridge.url), { headers: { 'x-codexbridge-health-snapshot': '1' } });
+  assert.equal((await health.json()).activeTurns, 1, 'a turn waiting for a tool result is still active');
   fs.appendFileSync(path.join(bridge.directory, 'src/toolDisplay.js'), '\n'); // Only the isolated source copy changes; the production watcher and active chats are untouched.
   await new Promise((resolve) => setTimeout(resolve, 900));
   assert.equal(bridge.child.exitCode, null, `Reload must wait for the native turn, even after its HTTP response ends: ${bridge.log()}`);

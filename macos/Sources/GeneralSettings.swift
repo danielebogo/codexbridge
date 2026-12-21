@@ -36,14 +36,10 @@ struct GeneralSettings: View {
             }
             if let port = bridge.snapshot?.port, bridge.installation != .missing {
                 Section("Connection") {
-                    LabeledContent {
-                        Text(String(port)).monospacedDigit().textSelection(.enabled)
-                    } label: {
-                        SettingsRowLabel(
-                            title: "Port",
-                            detail: "Codex connects to the bridge on this local port."
-                        )
-                    }
+                    PortRow(
+                        port: port,
+                        bridge: bridge
+                    )
                 }
             }
         }
@@ -53,7 +49,7 @@ struct GeneralSettings: View {
             Button("Stop Bridge", role: .destructive) { Task { await bridge.stop() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("\(ServiceStatus.stopConsequence)\n\n\(ServiceStatus.stopDuration)")
+            Text("\(ServiceStatus.stopConsequence(activeTurns: bridge.snapshot?.activeTurns))\n\n\(ServiceStatus.stopDuration)")
         }
     }
 

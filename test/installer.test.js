@@ -21,7 +21,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'config-lock.js', 'accounts.js', 'codexbridge.js', 'node-runtime.js']) {
+  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'port.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'config-lock.js', 'accounts.js', 'codexbridge.js', 'node-runtime.js']) {
     const source = fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
     fs.writeFileSync(path.join(scripts, name), source.replace(/\$HOME\b/g, '$TEST_INSTALLER_HOME')); // Redirect script paths in the test copy without changing HOME or touching the user's service/config.
   }
@@ -44,8 +44,8 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   await new Promise((resolve) => endpoint.listen(0, '127.0.0.1', resolve));
   t.after(() => { endpoint.closeAllConnections(); endpoint.close(); });
   const port = endpoint.address().port;
-  const run = (name, env = {}) => new Promise((resolve, reject) => {
-    const child = spawn('/bin/bash', [path.join(scripts, name)], { env: { ...process.env, CODEX_CLAUDE_BRIDGE_PORT: String(port), TEST_INSTALLER_HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, DISCOVERY_FIXTURE: JSON.stringify(discovery), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const run = (name, env = {}, args = []) => new Promise((resolve, reject) => {
+    const child = spawn('/bin/bash', [path.join(scripts, name), ...args], { env: { ...process.env, CODEX_CLAUDE_BRIDGE_PORT: String(port), TEST_INSTALLER_HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, DISCOVERY_FIXTURE: JSON.stringify(discovery), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', (data) => { stdout += data; });
     child.stderr.on('data', (data) => { stderr += data; });
@@ -405,7 +405,7 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(installer.bin, 'lsof'), '#!/bin/sh\nexit "${TEST_LSOF:-1}"\n', { mode: 0o755 });
-  const run = (name, env = {}) => installer.run(name, { LAUNCHD_STATE: state, ...env });
+  const run = (name, env = {}, args = []) => installer.run(name, { LAUNCHD_STATE: state, ...env }, args);
   fs.writeFileSync(path.join(path.dirname(installer.bin), 'src/server.js'), '');
   const installed = await run('install.sh');
   assert.equal(installed.status, 0, installed.stderr);
@@ -416,6 +416,7 @@ esac
     scripts: path.join(path.dirname(installer.bin), 'scripts'),
     agents: path.dirname(files[1]),
     paused: path.join(state, 'paused'),
+    bridge,
     failHealth: () => { healthy = false; },
     keepAnswering: () => { survives = true; },
     status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
@@ -698,4 +699,77 @@ test('the app can start a stopped bridge installed from another checkout', launc
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(service.status(), { loaded: true, disabled: false });
   assert.equal(service.route(), route);
+});
+
+/** Listens on another port as the bridge does while launchd has it loaded. */
+async function listenAsBridge(t, service) {
+  const endpoint = http.createServer((req, res) => {
+    if (!service.status().loaded) return res.end('not json');
+    const challenge = new URL(req.url, 'http://localhost').searchParams.get('challenge');
+    return res.end(JSON.stringify(healthProof(readLocalAuth(service.bridge), challenge, endpoint.address().port)));
+  });
+  await new Promise((resolve) => endpoint.listen(0, '127.0.0.1', resolve));
+  t.after(() => { endpoint.closeAllConnections(); endpoint.close(); });
+  return endpoint.address().port;
+}
+
+test('test_port_healthyOnTheNewPort_movesTheBridgeAndItsRoute', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const old = service.port();
+  const route = service.route();
+  const port = await listenAsBridge(t, service);
+
+  const result = await service.run('port.sh', {}, [String(port)]);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /reopen Codex/);
+  assert.equal(service.port(), port);
+  assert.equal(service.route(), route.replace(`:${old}/`, `:${port}/`));
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('test_port_neverHealthy_returnsToTheOldPort', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const configuration = service.configuration();
+
+  const result = await service.run('port.sh', {}, [String(service.port() === 65535 ? 65534 : service.port() + 1)]);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /did not become healthy/);
+  assert.match(result.stderr, /running again on port/);
+  assert.deepEqual(service.configuration(), configuration);
+  assert.deepEqual(service.status(), { loaded: true, disabled: false });
+});
+
+test('test_port_stoppedBridge_staysStoppedAndStartsOnTheNewPort', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+  const paused = service.route();
+  const port = await listenAsBridge(t, service);
+
+  const result = await service.run('port.sh', {}, [String(port)]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(service.status(), { loaded: false, disabled: true });
+  assert.equal(service.route(), paused);
+
+  const started = await service.run('start.sh');
+  assert.equal(started.status, 0, started.stderr);
+  assert.ok(service.route().includes(`127.0.0.1:${port}/`));
+});
+
+test('test_port_invalidOrUsed_changesNothing', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const configuration = service.configuration();
+  service.takeCalls();
+
+  for (const port of ['', '80', '70000', '1e4', '18787x']) {
+    const result = await service.run('port.sh', {}, [port]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /1024 to 65535/);
+  }
+  const used = await service.run('port.sh', { TEST_LSOF: '0' }, [String(service.port() === 65535 ? 65534 : service.port() + 1)]);
+
+  assert.match(used.stderr, /already uses port/);
+  assert.deepEqual(service.configuration(), configuration);
+  assert.doesNotMatch(service.takeCalls(), /^(bootout|bootstrap)/m);
 });

@@ -31,6 +31,7 @@ const HELP = `Usage:
   codexbridge start       Start the bridge and restore its Codex route
   codexbridge stop        Stop the bridge and restore Codex's direct ChatGPT route
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
+  codexbridge port <number>  Move the bridge and its Codex route to another local port
   codexbridge status      Show whether the installed bridge is responding
   codexbridge doctor      Inspect the bridge installation and configured providers
   codexbridge uninstall   Remove the bridge service and restore the Codex route
@@ -60,9 +61,9 @@ export function installCommand(directory = path.join(os.homedir(), '.local/bin')
   if (!(process.env.PATH || '').split(path.delimiter).includes(destination)) console.log(`Add this directory to your shell PATH:\n  export PATH=${quote(destination)}:"$PATH"`);
 }
 
-function runScript(command) {
+function runScript(command, args = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn('/bin/bash', [path.join(ROOT, 'scripts', `${command}.sh`)], { stdio: 'inherit' });
+    const child = spawn('/bin/bash', [path.join(ROOT, 'scripts', `${command}.sh`), ...args], { stdio: 'inherit' });
     child.on('error', () => reject(new Error(`Cannot start bridge ${command}; check the checkout at ${ROOT}.`)));
     child.on('close', (code) => resolve(code ?? 1));
   });
@@ -75,7 +76,7 @@ const MODEL_COMMANDS = { remove: 1, hide: 1, show: 1, rename: 2 };
 function hasValidArguments(command, args) {
   if (command === 'add') return args.length !== 1 && args.every((arg) => arg.trim());
   if (command === 'account') return Object.hasOwn(ACCOUNT_ACTIONS, args[0] ?? '') && args.length === ACCOUNT_ACTIONS[args[0]] + 1;
-  const expected = ['sign-in', 'locate'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
+  const expected = ['sign-in', 'locate', 'port'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
   return args.length === expected && (!expected || Boolean(args[0].trim()));
 }
 
@@ -153,7 +154,7 @@ async function main() {
     process.exitCode = result.exitCode;
     return;
   }
-  if (['install', 'start', 'stop', 'restart', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
+  if (['install', 'start', 'stop', 'restart', 'uninstall', 'port'].includes(command)) { process.exitCode = await runScript(command, args); return; }
   if (!['add', 'list', 'account', 'sign-in', 'locate', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');

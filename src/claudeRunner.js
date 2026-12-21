@@ -117,6 +117,11 @@ function stopperFor(child, config, log, id) {
   });
 }
 
+/** How many chats have a native turn running or waiting for a Codex tool. */
+export function countActiveClaudeTurns() {
+  return sessionLocks.size;
+}
+
 /** Whether native Claude work still needs this bridge, including waits between Codex responses. */
 export function hasActiveClaudeTurns() {
   return sessionLocks.size > 0 || activeCompactions > 0 || hasPendingProcessCleanup();
