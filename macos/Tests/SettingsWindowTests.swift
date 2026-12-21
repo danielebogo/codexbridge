@@ -28,6 +28,30 @@ struct SettingsWindowTests {
         }
     }
 
+    @Test func test_providers_openAccount_offersTheWayBackInsteadOfAdding() async throws {
+        _ = NSApplication.shared
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude"]
+        let bridge = fixture.makeController()
+        await bridge.refresh()
+        let services = AppServices.isolated(bridge: bridge)
+        let window = try #require(SettingsWindowController(services: services).window)
+        func labels() -> Set<String> { Set(window.toolbar?.items.map(\.label) ?? []) }
+
+        services.navigation.showConnection("claude")
+        #expect(window.title == "Claude Code")
+        #expect(labels().contains("Back") && !labels().contains("Add Provider"))
+
+        services.navigation.connection = nil
+        #expect(window.title == "Providers")
+        #expect(!labels().contains("Back") && labels().contains("Add Provider"))
+
+        services.navigation.showConnection("claude")
+        services.navigation.section = .general
+        #expect(services.navigation.connection == nil)
+        #expect(labels().isDisjoint(with: ["Back", "Add Provider"]))
+    }
+
     @Test func test_search_typedAndReplaced_staysInStepWithTheFilter() throws {
         let (controller, services) = try makeController()
         services.navigation.section = .models

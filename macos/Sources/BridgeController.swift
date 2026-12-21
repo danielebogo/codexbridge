@@ -82,6 +82,9 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Requested picker choices whose command has not started.
     private var pendingVisibility: [BridgeModel.ID: Bool] = [:]
 
+    /// Accounts being turned on or off, until the status confirms it.
+    @Published private var requestedAccountStates: [BridgeConnection.ID: Bool] = [:]
+
     /// Applies picker choices one at a time until none is left.
     private(set) var visibilityTask: Task<Void, Never>?
 
@@ -246,26 +249,116 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         )
     }
 
-    func readCatalogs() async -> [ModelCatalog]? {
+    func readCatalogs(of account: String?) async -> ModelCatalog.Report? {
         guard operation == nil, readInstallation() == .bundled else { return nil }
         return await discovery.run { [self] in
             do {
                 // Each provider probe already has a 30-second limit of its own.
-                let result = try await execute(runtime, arguments: [script("app-state.js"), "catalogs"], timeout: 120)
-                return try JSONDecoder().decode(ModelCatalog.Report.self, from: Data(result.text.utf8)).catalogs
+                let result = try await execute(runtime, arguments: [script("app-state.js"), "catalogs"] + [account].compactMap { $0 }, timeout: 120)
+                return try JSONDecoder().decode(ModelCatalog.Report.self, from: Data(result.text.utf8))
             } catch {
-                return []
+                return ModelCatalog.Report(catalogs: [])
             }
         }
     }
 
     /// Adds one discovered model to the picker and leaves other new or hidden models out.
     func addModel(_ model: DiscoveredModel.ID) async {
+        await addModels([model.model], from: model.account)
+    }
+
+    /// Adds only the given models of one account to the picker.
+    ///
+    /// - Returns: Whether they were added.
+    @discardableResult
+    func addModels(
+        _ models: [String],
+        from account: String
+    ) async -> Bool {
         await runBridgeCommand(
             "add",
-            title: "Adding model",
-            arguments: [model.account, model.model]
+            title: models.count == 1 ? "Adding model" : "Adding models",
+            arguments: [account] + models,
+            explainsFailure: true
         )
+    }
+
+    /// Lists the supported command-line tools, or nil when they could not be looked up.
+    func readTools() async -> [ProviderTool]? {
+        guard let result = try? await execute(runtime, arguments: [script("app-state.js"), "tools"], timeout: 60) else { return nil }
+        return try? JSONDecoder().decode(ProviderTool.Report.self, from: Data(result.text.utf8)).tools
+    }
+
+    /// Whether an account is turned on, counting a choice that is still being applied.
+    func isEnabled(_ connection: BridgeConnection) -> Bool {
+        requestedAccountStates[connection.id] ?? connection.isEnabled
+    }
+
+    /// Offers an account's models to Codex again, or takes them all out. Existing chats keep working.
+    func setEnabled(
+        _ enabled: Bool,
+        of connection: BridgeConnection
+    ) async {
+        guard operation == nil, isEnabled(connection) != enabled else { return }
+        requestedAccountStates[connection.id] = enabled
+        await runBridgeCommand(
+            "account",
+            title: enabled ? "Turning on \(connection.name)" : "Turning off \(connection.name)",
+            arguments: [enabled ? "enable" : "disable", connection.id],
+            explainsFailure: true
+        )
+        requestedAccountStates[connection.id] = nil
+    }
+
+    /// Creates an account with its own empty login.
+    ///
+    /// - Returns: The new account's identifier, or nil when it was not created.
+    func addAccount(
+        provider: String,
+        name: String
+    ) async -> String? {
+        let previous = Set(connections.map(\.id))
+        let isAdded = await runBridgeCommand(
+            "account",
+            title: "Adding account",
+            arguments: ["add", provider, name],
+            explainsFailure: true
+        )
+        return isAdded ? connections.first { !previous.contains($0.id) && $0.provider == provider }?.id : nil
+    }
+
+    /// Removes an account and its models. Its login stays in the CLI.
+    ///
+    /// - Returns: Whether it was removed.
+    func removeAccount(_ account: String) async -> Bool {
+        await runBridgeCommand(
+            "account",
+            title: "Removing account",
+            arguments: ["remove", account],
+            explainsFailure: true
+        )
+    }
+
+    /// Uses a command-line tool installed where discovery does not look.
+    ///
+    /// - Returns: Whether the bridge accepted it.
+    func locateTool(at file: URL) async -> Bool {
+        await runBridgeCommand(
+            "locate",
+            title: "Choosing command-line tool",
+            arguments: [file.path],
+            explainsFailure: true
+        )
+    }
+
+    /// The command that opens the CLI's own sign-in for an account. It needs a terminal.
+    func signInCommand(for account: String) -> (executable: URL, arguments: [String]) {
+        (runtime, [script("codexbridge.js"), "sign-in", account])
+    }
+
+    /// Returns once no operation is running. Another one can still start before the caller acts.
+    func waitUntilIdle() async {
+        while operation != nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// Changes a model's name in the picker, or restores the original one when the name is empty.
@@ -352,19 +445,24 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Runs a bundled bridge command.
     ///
     /// - Parameter health: What the command's own verification proves when it succeeds.
+    /// - Parameter explainsFailure: Whether the command's error message is meant for the user.
+    /// - Returns: Whether the command ran and succeeded.
+    @discardableResult
     private func runBridgeCommand(
         _ command: String,
         title: String,
         arguments: [String] = [],
-        proving health: BridgeHealth? = nil
-    ) async {
+        proving health: BridgeHealth? = nil,
+        explainsFailure: Bool = false
+    ) async -> Bool {
         // A bridge installed from a checkout can be started here, because its own command may predate Start.
-        guard installation == .bundled || (installation == .previous && command == "start") else { return }
-        await perform(
+        guard installation == .bundled || (installation == .previous && command == "start") else { return false }
+        return await perform(
             title: title,
             executable: runtime,
             arguments: [script("codexbridge.js"), command] + arguments,
-            proving: health
+            proving: health,
+            explainsFailure: explainsFailure
         )
     }
 
@@ -372,13 +470,17 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     ///
     /// - Parameter health: What the command's own verification proves when it succeeds. The bridge may have
     ///   changed again by the time the status is read. Nil for a command that does not change the service.
+    /// - Parameter explainsFailure: Whether the command's error message is meant for the user.
+    /// - Returns: Whether the command ran and succeeded.
+    @discardableResult
     private func perform(
         title: String,
         executable: URL,
         arguments: [String],
-        proving health: BridgeHealth?
-    ) async {
-        guard operation == nil else { return }
+        proving health: BridgeHealth?,
+        explainsFailure: Bool = false
+    ) async -> Bool {
+        guard operation == nil else { return false }
         begin(title)
         defer { operation = nil }
         if health != nil { serviceChangeObserver?() }
@@ -386,10 +488,12 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         let succeeded = await runLogged(
             title,
             executable: executable,
-            arguments: arguments
+            arguments: arguments,
+            explainsFailure: explainsFailure
         )
         if succeeded, let health { healthObserver?(health) }
         await readSnapshot()
+        return succeeded
     }
 
     /// Marks the start of an operation, which its caller ends.
@@ -401,18 +505,21 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     /// Runs a command, logs its output and reports a failure in the panel.
     ///
+    /// - Parameter explainsFailure: Whether the last line of the output tells the user what to do.
     /// - Returns: Whether the command succeeded.
     @discardableResult
     private func runLogged(
         _ title: String,
         executable: URL,
-        arguments: [String]
+        arguments: [String],
+        explainsFailure: Bool = false
     ) async -> Bool {
         do {
             let result = try await execute(executable, arguments: arguments)
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
             if result.exitCode == 0 { return true }
-            issue = failureMessage("Action failed", logged: logged)
+            let reason = explainsFailure ? result.text.split(whereSeparator: \.isNewline).last.map(String.init) : nil
+            issue = reason ?? failureMessage("Action failed", logged: logged)
         } catch {
             let logged = appendLog(title, details: error.localizedDescription)
             issue = failureMessage("Action failed", logged: logged)

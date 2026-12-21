@@ -2,18 +2,18 @@ import Testing
 
 @MainActor
 struct CatalogDiscoveryTests {
-    private let catalogs = [ModelCatalog(provider: "claude", models: [.init(model: "opus", name: "Opus")])]
+    private let report = ModelCatalog.Report(catalogs: [ModelCatalog(provider: "claude", models: [.init(model: "opus", name: "Opus")])])
 
-    @Test func test_discovery_uninterrupted_returnsItsCatalogs() async {
-        let catalogs = catalogs
+    @Test func test_discovery_uninterrupted_returnsItsReport() async {
+        let report = report
 
-        let result = await CatalogDiscovery().run { catalogs }
+        let result = await CatalogDiscovery().run { report }
 
-        #expect(result == catalogs)
+        #expect(result == report)
     }
 
     @Test func test_discovery_cancelledByAUserAction_finishesFirstAndIsDiscarded() async {
-        let catalogs = catalogs
+        let report = report
         let discovery = CatalogDiscovery()
         var events: [String] = []
         let background = Task {
@@ -23,7 +23,7 @@ struct CatalogDiscoveryTests {
                 // A cancelled command takes a moment to exit.
                 await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
                 events.append("exited")
-                return catalogs
+                return report
             }
         }
         while events.isEmpty { await Task.yield() }
@@ -36,11 +36,11 @@ struct CatalogDiscoveryTests {
     }
 
     @Test func test_discovery_cancelledBySleep_isDiscarded() async {
-        let catalogs = catalogs
+        let report = report
         let background = Task {
             await CatalogDiscovery().run {
                 try? await Task.sleep(for: .seconds(30))
-                return catalogs
+                return report
             }
         }
 

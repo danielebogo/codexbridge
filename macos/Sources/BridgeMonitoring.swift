@@ -17,8 +17,9 @@ protocol BridgeMonitoring: AnyObject {
     /// Checks the bridge without changing it or reporting routine failures or calling `healthObserver`.
     func checkHealth() async -> BridgeHealth
 
-    /// Reads the catalogs of ready providers, which is empty when none answers.
+    /// Reads the catalogs of ready accounts and why the others did not answer.
     ///
     /// Returns nil without launching a provider CLI when discovery does not apply right now.
-    func readCatalogs() async -> [ModelCatalog]?
+    /// - Parameter account: The only account to ask, or nil for every account that is turned on.
+    func readCatalogs(of account: String?) async -> ModelCatalog.Report?
 }

@@ -27,6 +27,15 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     /// Who pays for it, such as `subscription`.
     let billing: String
 
+    /// Whether its models are offered to Codex, or nil when an older service does not report it.
+    var enabled: Bool?
+
+    /// Whether the user left it turned on.
+    var isEnabled: Bool { enabled ?? true }
+
+    /// Whether it is the login the provider's own CLI uses by default.
+    var isDefaultLogin: Bool { id == provider }
+
     /// The method, or nil when this app does not know it.
     var knownMethod: Method? { Method(rawValue: method) }
 }

@@ -19,6 +19,12 @@ final class MockBridgeMonitoring: BridgeMonitoring {
     /// The result of every discovery.
     var stubbedCatalogs: [ModelCatalog]? = []
 
+    /// The accounts that do not answer in every discovery.
+    var stubbedProblems: [AccountProblem] = []
+
+    /// The account named by each discovery, or nil for all of them.
+    private(set) var receivedAccounts: [String?] = []
+
     /// Discoveries requested so far.
     private(set) var catalogCallCount = 0
 
@@ -33,9 +39,15 @@ final class MockBridgeMonitoring: BridgeMonitoring {
         return stubbedHealth
     }
 
-    func readCatalogs() async -> [ModelCatalog]? {
+    func readCatalogs(of account: String?) async -> ModelCatalog.Report? {
         catalogCallCount += 1
+        receivedAccounts.append(account)
         await duringDiscovery()
-        return stubbedCatalogs
+        return stubbedCatalogs.map {
+            ModelCatalog.Report(
+                catalogs: $0,
+                problems: stubbedProblems
+            )
+        }
     }
 }

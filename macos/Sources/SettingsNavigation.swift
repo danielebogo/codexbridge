@@ -4,7 +4,17 @@ import Combine
 @MainActor
 final class SettingsNavigation: ObservableObject {
     /// The visible section.
-    @Published var section = SettingsSection.general
+    ///
+    /// Leaving Providers also leaves the account that was open there.
+    @Published var section = SettingsSection.general {
+        didSet { if section != .providers { connection = nil } }
+    }
+
+    /// The account whose details are open in Providers, or nil for the list.
+    @Published var connection: BridgeConnection.ID?
+
+    /// Whether the steps that add a provider are open.
+    @Published var isAddingProvider = false
 
     /// The models to list. Kept while another section is visible.
     @Published var modelFilter = ModelFilter()
@@ -13,6 +23,12 @@ final class SettingsNavigation: ObservableObject {
     func showNewModels() {
         modelFilter = ModelFilter(scope: .new)
         section = .models
+    }
+
+    /// Shows the details of one connection.
+    func showConnection(_ id: BridgeConnection.ID) {
+        section = .providers
+        connection = id
     }
 
     /// Shows every model of one connection.

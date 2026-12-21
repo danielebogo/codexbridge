@@ -78,8 +78,14 @@ struct SettingsSidebar: View {
         .padding(.vertical, 2)
     }
 
-    /// New models take precedence over the number in the picker.
+    /// Warns about accounts that need a sign-in. New models take precedence over the number in the picker.
     private func badge(_ section: SettingsSection) -> Text? {
+        if section == .providers {
+            if services.signedOutAccounts.isEmpty { return nil }
+            return Text(Image(systemName: "exclamationmark.circle.fill"))
+                .foregroundColor(.orange)
+                .accessibilityLabel("Sign-in needed")
+        }
         if section != .models { return nil }
         let new = services.newModels.count
         if new > 0 { return Text("\(new) new") }

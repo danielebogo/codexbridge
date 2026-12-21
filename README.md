@@ -164,7 +164,7 @@ The first installer run registers the command even if a provider still needs log
 
 ### Provider discovery and optional configuration
 
-For **Google Antigravity**, install the [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli), then run `agy login` in Terminal. In the menu bar app open **Settings → Models → All**, refresh the list and turn on the models you want, or run `codexbridge add`. Check `agy models` for the Gemini models and effort levels available to your account. For example, the variants of Gemini 4 Hydrogen appear as a single model with a reasoning selector. The bridge uses your existing CLI login and does not pass shell API keys to `agy`.
+For **Google Antigravity**, install the [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli), then run `agy login` in Terminal. In the menu bar app choose **Settings → Providers → Add Provider**, which can also open the sign-in and add separate Claude Code or Grok accounts, or run `codexbridge add`. Check `agy models` for the Gemini models and effort levels available to your account. For example, the variants of Gemini 4 Hydrogen appear as a single model with a reasoning selector. The bridge uses your existing CLI login and does not pass shell API keys to `agy`.
 
 Antigravity runs over ACP with the Codex tools offered for the current turn. The bridge declines native permission requests and checks the session, server and tool before approving an individual Codex MCP call. Codex still applies its own permissions. A side chat gets a separate native session. Compaction requires an existing session and an advertised `compact` command. If a model or reasoning level becomes unavailable, refresh the catalog and choose an available option.
 

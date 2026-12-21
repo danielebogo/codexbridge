@@ -1,0 +1,190 @@
+import Foundation
+
+/// The steps that connect an account and choose its first models.
+///
+/// Nothing reaches Codex before the last step. An account created here is removed again if the user cancels.
+@MainActor
+final class AddProviderFlow: ObservableObject {
+    /// The steps, in order.
+    enum Step: Int, CaseIterable {
+        /// How to reach the models.
+        case method = 1
+
+        /// Which tool or account to use.
+        case connect
+
+        /// Which models to add.
+        case models
+
+        /// The name shown in the header.
+        var title: String {
+            switch self {
+            case .method: return "Method"
+            case .connect: return "Connect"
+            case .models: return "Models"
+            }
+        }
+    }
+
+    /// The visible step.
+    @Published var step = Step.method
+
+    /// The supported tools, or nil until they have been looked up.
+    @Published private(set) var tools: [ProviderTool]?
+
+    /// The provider of the chosen tool.
+    @Published private(set) var provider: String?
+
+    /// The account being connected, or nil while a new one still needs a name.
+    @Published private(set) var account: String?
+
+    /// The name of a new account.
+    @Published var accountName = ""
+
+    /// Identifiers of the models to add.
+    @Published var chosenModels: Set<String> = []
+
+    /// Why the last action failed.
+    @Published private(set) var issue: String?
+
+    /// Whether an action is running.
+    @Published private(set) var isBusy = false
+
+    /// The account created here, until its models are added.
+    private var createdAccount: String?
+
+    /// Changes the bridge configuration.
+    private let bridge: BridgeController
+
+    /// Knows whether accounts are signed in and what they offer.
+    private let monitor: BridgeMonitor
+
+    /// Opens the CLI's sign-in.
+    private let signIn: AccountSignIn
+
+    /// Starts at the first step without reading anything.
+    init(services: AppServices) {
+        bridge = services.bridge
+        monitor = services.monitor
+        signIn = services.signIn
+    }
+
+    /// The chosen tool.
+    var tool: ProviderTool? { tools?.first { $0.provider == provider } }
+
+    /// Whether the bridge already uses a provider's default login.
+    func isAdded(_ provider: String) -> Bool {
+        bridge.connections.contains { $0.id == provider }
+    }
+
+    /// Whether a tool can provide an account that is not in use yet.
+    func canChoose(_ tool: ProviderTool) -> Bool {
+        tool.path != nil && (tool.multipleAccounts || !isAdded(tool.provider))
+    }
+
+    /// Whether the account answered, so its models can be listed.
+    var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false }
+
+    /// The models the connected account offers.
+    var offeredModels: [DiscoveredModel] {
+        monitor.catalogs.first { $0.account == account }?.discoveredModels ?? []
+    }
+
+    /// Looks up the installed tools and selects the first one that is not in use.
+    func loadTools() async {
+        guard let found = await bridge.readTools() else {
+            issue = "Could not look for command-line tools. Try again."
+            tools = tools ?? []
+            return
+        }
+        tools = found
+        if provider == nil, let first = found.first(where: { $0.path != nil && !isAdded($0.provider) }) {
+            await choose(first)
+        }
+    }
+
+    /// Chooses a tool. Its default login is used unless the bridge already has it.
+    func choose(_ tool: ProviderTool) async {
+        if isBusy || !canChoose(tool) || (provider == tool.provider && createdAccount != nil) { return }
+        if let account { signIn.stop(account) }
+        await discardCreatedAccount()
+        issue = nil
+        chosenModels = []
+        provider = tool.provider
+        account = isAdded(tool.provider) ? nil : tool.provider
+        await checkAccount()
+    }
+
+    /// Asks the CLI again whether the account is signed in.
+    func checkAccount() async {
+        if let account { _ = await monitor.checkAccount(account) }
+    }
+
+    /// Creates a separate account with the entered name and opens its sign-in.
+    func createAccount() async {
+        guard let provider, account == nil, !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        issue = nil
+        await bridge.waitUntilIdle()
+        guard let created = await bridge.addAccount(provider: provider, name: accountName) else {
+            issue = bridge.issue ?? "Could not add the account."
+            return
+        }
+        createdAccount = created
+        account = created
+        signIn.start(created)
+    }
+
+    /// Opens the sign-in of the account being connected.
+    func openSignIn() {
+        if let account { signIn.start(account) }
+    }
+
+    /// Uses a tool installed in an unusual place.
+    func locateTool(at file: URL) async {
+        if isBusy { return }
+        isBusy = true
+        issue = nil
+        await bridge.waitUntilIdle()
+        let isSaved = await bridge.locateTool(at: file)
+        if !isSaved { issue = bridge.issue ?? "Could not use this tool." }
+        isBusy = false
+        if isSaved { await loadTools() }
+    }
+
+    /// Adds the chosen models to Codex.
+    ///
+    /// - Returns: The connected account, or nil when it failed and the step stays open.
+    func addModels() async -> String? {
+        guard let account, !chosenModels.isEmpty, !isBusy else { return nil }
+        isBusy = true
+        defer { isBusy = false }
+        issue = nil
+        await bridge.waitUntilIdle()
+        let models = offeredModels.map(\.id.model).filter(chosenModels.contains)
+        guard await bridge.addModels(models, from: account) else {
+            issue = bridge.issue ?? "Could not add the models."
+            return nil
+        }
+        createdAccount = nil
+        signIn.stop(account)
+        return account
+    }
+
+    /// Ends the flow and removes an account that never got a model.
+    func cancel() async {
+        if let account { signIn.stop(account) }
+        await discardCreatedAccount()
+    }
+
+    /// Removes the account created here. A login saved by the CLI stays where the CLI put it.
+    private func discardCreatedAccount() async {
+        guard let created = createdAccount else { return }
+        createdAccount = nil
+        account = nil
+        signIn.stop(created)
+        await bridge.waitUntilIdle()
+        if await bridge.removeAccount(created) { monitor.forget(created) }
+    }
+}

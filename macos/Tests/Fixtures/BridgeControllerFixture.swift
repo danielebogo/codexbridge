@@ -45,6 +45,18 @@ final class BridgeControllerFixture {
     /// Accounts reported by the status script, by identifier. Models belong to the default login.
     var connections: [String] = []
 
+    /// Accounts that are turned off. Commands that turn one on or off update it.
+    var disabledAccounts: Set<String> = []
+
+    /// Accounts whose CLI says that nobody is signed in.
+    var signedOutAccounts: Set<String> = []
+
+    /// Every command that changes an account, with its arguments.
+    private(set) var accountCommands: [[String]] = []
+
+    /// What a failed command prints.
+    var failureText = ""
+
     /// The exit status of every command that changes the bridge.
     var commandExitCode: Int32 = 0
 
@@ -81,26 +93,61 @@ final class BridgeControllerFixture {
 
     /// Answers provider discovery, the status script or a command.
     private func run(_ arguments: [String]) -> AppCommand.Result {
+        if arguments.last == "tools" {
+            return .init(exitCode: 0, text: #"{"tools":[{"provider":"claude","path":"/test/claude","version":"2.1.4","multipleAccounts":true},{"provider":"grok","multipleAccounts":true},{"provider":"antigravity","path":"/test/agy","multipleAccounts":false}]}"#)
+        }
+        if arguments.count == 3, arguments[1] == "catalogs" { return answer(of: arguments[2]) }
         if arguments.last == "catalogs" {
             let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
             return .init(exitCode: 0, text: #"{"catalogs":[{"provider":"\#(provider)","models":[\#(models)]}]}"#)
         }
         guard arguments[0].hasSuffix("app-state.js") else {
             commands.append(arguments[1])
-            changeModel(arguments)
-            return .init(exitCode: commandExitCode, text: "")
+            if arguments[1] == "account" {
+                changeAccount(Array(arguments[2...]))
+            } else {
+                changeModel(arguments)
+            }
+            return .init(exitCode: commandExitCode, text: commandExitCode == 0 ? "" : failureText)
         }
         let models = pickerModels
             .map { #"{"id":"\#($0)","name":"\#(aliases[$0] ?? $0)","originalName":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0)),"reasoning":true,"images":true,"contextWindow":256000}"# }
             .joined(separator: ",")
         let accounts = connections
-            .map { #"{"id":"\#($0)","provider":"\#($0)","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"cli","billing":"subscription"}"# }
+            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"cli","billing":"subscription","enabled":\#(!disabledAccounts.contains($0))}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
             text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"connections":[\#(accounts)],"models":[\#(models)]}"#
         )
+    }
+
+    /// The provider of an account named like `claude-work`.
+    private func owner(of account: String) -> String {
+        account.split(separator: "-").first.map(String.init) ?? account
+    }
+
+    /// Answers a check of one account with the catalog or a missing sign-in.
+    private func answer(of account: String) -> AppCommand.Result {
+        let source = #""provider":"\#(owner(of: account))"\#(owner(of: account) == account ? "" : #","connection":"\#(account)""#)"#
+        if signedOutAccounts.contains(account) {
+            return .init(exitCode: 0, text: #"{"catalogs":[],"problems":[{\#(source),"reason":"signedOut"}]}"#)
+        }
+        let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
+        return .init(exitCode: 0, text: #"{"catalogs":[{\#(source),"models":[\#(models)]}],"problems":[]}"#)
+    }
+
+    /// Records a command that changes an account, and applies it when it succeeds.
+    private func changeAccount(_ arguments: [String]) {
+        accountCommands.append(arguments)
+        if commandExitCode != 0 { return }
+        switch arguments[0] {
+        case "add": connections.append("\(arguments[1])-\(arguments[2].lowercased())")
+        case "remove": connections.removeAll { $0 == arguments[1] }
+        case "enable": disabledAccounts.remove(arguments[1])
+        default: disabledAccounts.insert(arguments[1])
+        }
     }
 
     /// Records a command that changes a model, and applies it when it succeeds.

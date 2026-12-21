@@ -53,7 +53,7 @@ struct BridgeControllerTests {
         fixture.provider = "antigravity"
         fixture.catalog = ["gemini"]
         let controller = await makeController()
-        let catalogs = await controller.readCatalogs()
+        let report = await controller.readCatalogs(of: nil)
         fixture.pickerModels = ["antigravity-gemini"]
 
         await controller.addModel(.init(provider: "antigravity", model: "gemini"))
@@ -61,7 +61,7 @@ struct BridgeControllerTests {
         controller.setVisibility(false, of: model)
         await controller.visibilityTask?.value
 
-        #expect(catalogs?.first?.provider == "antigravity")
+        #expect(report?.catalogs.first?.provider == "antigravity")
         #expect(controller.accountName(of: model.identity) == "Google Antigravity")
         #expect(fixture.commands == ["add", "hide"])
         #expect(fixture.addedModels == [["antigravity", "gemini"]])

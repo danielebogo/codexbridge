@@ -10,9 +10,12 @@ struct ModelCatalog: Decodable, Equatable {
     }
 
     /// The document printed by `app-state.js catalogs`.
-    struct Report: Decodable {
-        /// Catalogs of the providers that answered.
+    struct Report: Decodable, Equatable {
+        /// Catalogs of the accounts that answered.
         let catalogs: [ModelCatalog]
+
+        /// Accounts that did not answer, or nil when an older service does not report them.
+        var problems: [AccountProblem]?
     }
 
     /// The provider that reported the catalog.

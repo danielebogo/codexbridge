@@ -19,6 +19,9 @@ final class AppServices {
     /// Lists and revokes folder permissions.
     let folderAccess: FolderAccess
 
+    /// Opens the sign-in of a provider's CLI.
+    let signIn: AccountSignIn
+
     /// Chooses what Settings shows.
     let navigation = SettingsNavigation()
 
@@ -29,7 +32,8 @@ final class AppServices {
         notifications: BridgeNotifications,
         loginItem: LoginItem,
         folderAccess: FolderAccess,
-        monitor: BridgeMonitor
+        monitor: BridgeMonitor,
+        signIn: AccountSignIn
     ) {
         self.bridge = bridge
         self.updates = updates
@@ -37,21 +41,27 @@ final class AppServices {
         self.loginItem = loginItem
         self.folderAccess = folderAccess
         self.monitor = monitor
+        self.signIn = signIn
     }
 
     /// Creates the services that manage the current user's bridge.
     convenience init() {
         let bridge = BridgeController()
         let notifications = BridgeNotifications()
+        let monitor = BridgeMonitor(
+            bridge: bridge,
+            notifier: notifications
+        )
         self.init(
             bridge: bridge,
             updates: BridgeUpdates(),
             notifications: notifications,
             loginItem: LoginItem(),
             folderAccess: FolderAccess(),
-            monitor: BridgeMonitor(
+            monitor: monitor,
+            signIn: AccountSignIn(
                 bridge: bridge,
-                notifier: notifications
+                monitor: monitor
             )
         )
     }
@@ -59,7 +69,34 @@ final class AppServices {
     /// New models the user has not added since they were discovered.
     var newModels: [DiscoveredModel] {
         let added = bridge.addedModels
-        return monitor.newModels.filter { !added.contains($0.id) }
+        let disabled = disabledAccounts
+        return monitor.newModels.filter { !added.contains($0.id) && !disabled.contains($0.id.account) }
+    }
+
+    /// Everything the accounts that are turned on reported.
+    var offeredModels: [DiscoveredModel] {
+        let disabled = disabledAccounts
+        return monitor.catalogs.filter { !disabled.contains($0.account) }.flatMap(\.discoveredModels)
+    }
+
+    /// Accounts in use whose CLI says that nobody is signed in.
+    var signedOutAccounts: [BridgeConnection] {
+        bridge.connections.filter { bridge.isEnabled($0) && monitor.accountStates[$0.id] == .signedOut }
+    }
+
+    /// Accounts the user turned off.
+    private var disabledAccounts: Set<String> {
+        Set(bridge.connections.filter { !bridge.isEnabled($0) }.map(\.id))
+    }
+
+    /// Removes an account with everything the app remembers about it.
+    ///
+    /// - Returns: Whether it was removed.
+    func remove(_ connection: BridgeConnection) async -> Bool {
+        signIn.stop(connection.id)
+        guard await bridge.removeAccount(connection.id) else { return false }
+        monitor.forget(connection.id)
+        return true
     }
 
     /// Reads everything that can change outside the app while Settings is closed or in the background.

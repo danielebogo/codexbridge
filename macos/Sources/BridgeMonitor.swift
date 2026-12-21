@@ -23,6 +23,9 @@ final class BridgeMonitor: ObservableObject {
     /// The latest catalog of each account that answered since the app opened.
     @Published private(set) var catalogs: [ModelCatalog] = []
 
+    /// What the last check of each account found. Accounts that were not asked are missing.
+    @Published private(set) var accountStates: [String: AccountState] = [:]
+
     /// Whether provider catalogs are being read.
     @Published private(set) var isDiscovering = false
 
@@ -125,7 +128,25 @@ final class BridgeMonitor: ObservableObject {
     ///
     /// - Returns: Whether any provider answered.
     func discoverNow() async -> Bool {
-        await discoverModels(at: Date())
+        await discoverModels(at: Date()) == true
+    }
+
+    /// Asks one account whether it is signed in and what it offers.
+    ///
+    /// - Returns: What this check found, or nil when it could not run, for example during another discovery.
+    func checkAccount(_ account: String) async -> AccountState? {
+        await discoverModels(
+            at: Date(),
+            account: account
+        ) == nil ? nil : accountStates[account]
+    }
+
+    /// Drops what is known about an account the user removed.
+    func forget(_ account: String) {
+        catalogs.removeAll { $0.account == account }
+        accountStates[account] = nil
+        unannounced.removeAll { $0.id.account == account }
+        history.forget(account)
     }
 
     /// Hides models the user does not want to add.
@@ -176,15 +197,22 @@ final class BridgeMonitor: ObservableObject {
     /// Compares provider catalogs with the baseline and queues additions to be announced together.
     ///
     /// Runs one discovery at a time, because each one launches every provider CLI.
-    /// - Returns: Whether any provider answered.
+    /// - Parameter account: The only account to ask, or nil for all of them.
+    /// - Returns: Whether any account answered, or nil when the discovery did not run or was cancelled.
     @discardableResult
-    private func discoverModels(at date: Date) async -> Bool {
-        if isDiscovering { return false }
+    private func discoverModels(
+        at date: Date,
+        account: String? = nil
+    ) async -> Bool? {
+        if isDiscovering { return nil }
         isDiscovering = true
         defer { isDiscovering = false }
-        let catalogs = await bridge.readCatalogs()
-        guard let catalogs, !Task.isCancelled else { return false }
-        lastDiscovery = date
+        let report = await bridge.readCatalogs(of: account)
+        guard let report, !Task.isCancelled else { return nil }
+        let catalogs = report.catalogs
+        if account == nil { lastDiscovery = date }
+        for catalog in catalogs { accountStates[catalog.account] = .signedIn }
+        for problem in report.problems ?? [] { accountStates[problem.account] = problem.reason }
         let answered = Set(catalogs.map(\.account))
         self.catalogs = self.catalogs.filter { !answered.contains($0.account) } + catalogs
         unannounced += history.record(

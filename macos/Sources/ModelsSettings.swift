@@ -55,7 +55,7 @@ struct ModelsSettings: View {
     private var entries: [ModelListEntry] {
         ModelListEntry.entries(
             routes: bridge.snapshot?.models ?? [],
-            offered: monitor.catalogs.flatMap(\.discoveredModels),
+            offered: services.offeredModels,
             new: services.newModels
         )
     }

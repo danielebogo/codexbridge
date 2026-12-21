@@ -43,6 +43,12 @@ struct ModelHistory: Codable, Equatable {
         unseen.removeAll { added.contains($0.id) }
     }
 
+    /// Drops everything about an account, so its next catalog is a new baseline.
+    mutating func forget(_ account: String) {
+        known[account] = nil
+        unseen.removeAll { $0.id.account == account }
+    }
+
     /// Drops every announced model without adding it.
     mutating func dismissUnseen() {
         unseen = []

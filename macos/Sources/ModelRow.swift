@@ -92,9 +92,11 @@ struct ModelRow: View {
         }
     }
 
-    /// Whether the switch can act now. Adding a model cannot wait behind another change.
+    /// Whether the switch can act now. Adding a model cannot wait behind another change, and an account that is
+    /// turned off keeps all its models out.
     private var canToggle: Bool {
-        entry.route == nil ? bridge.installation == .bundled && bridge.operation == nil : bridge.canChangeVisibility
+        if let connection = bridge.connections.first(where: { $0.id == entry.identity.account }), !bridge.isEnabled(connection) { return false }
+        return entry.route == nil ? bridge.installation == .bundled && bridge.operation == nil : bridge.canChangeVisibility
     }
 
     /// How the bridge reaches the model. Only signed-in tools report catalogs before they are configured.
