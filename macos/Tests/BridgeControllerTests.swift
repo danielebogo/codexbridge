@@ -48,6 +48,23 @@ struct BridgeControllerTests {
         #expect(controller.issue == nil)
     }
 
+    @Test func test_setKeepsRunning_savedChoice_isReadFromTheLaunchAgent() async {
+        fixture.state = "running"
+        let controller = await makeController()
+        #expect(controller.keepsRunning)
+
+        #expect(await controller.setKeepsRunning(false))
+        #expect(!controller.keepsRunning)
+        #expect(controller.installation == .bundled)
+        fixture.commandExitCode = 1
+        fixture.failureText = "Error: Could not save the choice. The bridge starts as before."
+        #expect(await !controller.setKeepsRunning(true))
+
+        #expect(!controller.keepsRunning)
+        #expect(controller.issue == "Could not save the choice. The bridge starts as before.")
+        #expect(fixture.commands == ["keep-running", "keep-running"])
+    }
+
     @Test func test_changePort_failure_explainsItAndReportsTheRealState() async {
         let controller = await makeController()
         fixture.commandExitCode = 1

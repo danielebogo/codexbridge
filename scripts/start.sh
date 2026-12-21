@@ -33,7 +33,14 @@ finish() {
 
 lock_service || exit 1
 read_startable_agent "$PLIST" "$LABEL" "$BRIDGE_HOME"
-if launchctl print "$JOB" >/dev/null 2>&1; then LOADED=yes; fi
+if launchctl print "$JOB" >/dev/null 2>&1; then
+  LOADED=yes
+  # launchd keeps the service of a bridge that exited and is not restarted.
+  if ! agent_running "$JOB"; then
+    unload_agent "$JOB" || die "Could not unload the bridge LaunchAgent."
+    LOADED=no
+  fi
+fi
 if [ "$LOADED" = no ] && port_in_use "$PORT"; then
   die "Port $PORT is still in use. Check the listener before starting the bridge."
 fi

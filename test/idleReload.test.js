@@ -381,3 +381,13 @@ test('test_connections_twoAccounts_stayIsolatedThroughSwitchEditAndDeletion', { 
   assert.equal(calls().length, 6);
   assert.deepEqual(upstreamRequests, []);
 });
+
+test('test_reload_onDemandBridge_keepsRunningAfterACodeChange', { timeout: 8000 }, async (t) => {
+  const bridge = await startReloadBridge(t, 'tools', {}, { CODEX_BRIDGE_ON_DEMAND: '1' }, (directory) => fs.writeFileSync(path.join(directory, 'start-requested'), ''));
+
+  fs.appendFileSync(path.join(bridge.directory, 'src/log.js'), '\n');
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  assert.equal(bridge.child.exitCode, null);
+  assert.equal(fs.existsSync(path.join(bridge.directory, 'start-requested')), false);
+});

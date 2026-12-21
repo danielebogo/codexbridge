@@ -31,6 +31,7 @@ const HELP = `Usage:
   codexbridge start       Start the bridge and restore its Codex route
   codexbridge stop        Stop the bridge and restore Codex's direct ChatGPT route
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
+  codexbridge keep-running <on|off>  Start the bridge at login and after an error, or only when you start it
   codexbridge connect     Point Codex at the running bridge again
   codexbridge port <number>  Move the bridge and its Codex route to another local port
   codexbridge status      Show whether the installed bridge is responding
@@ -77,7 +78,7 @@ const MODEL_COMMANDS = { remove: 1, hide: 1, show: 1, rename: 2 };
 function hasValidArguments(command, args) {
   if (command === 'add') return args.length !== 1 && args.every((arg) => arg.trim());
   if (command === 'account') return Object.hasOwn(ACCOUNT_ACTIONS, args[0] ?? '') && args.length === ACCOUNT_ACTIONS[args[0]] + 1;
-  const expected = ['sign-in', 'locate', 'port'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
+  const expected = ['sign-in', 'locate', 'port', 'keep-running'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
   return args.length === expected && (!expected || Boolean(args[0].trim()));
 }
 
@@ -155,7 +156,7 @@ async function main() {
     process.exitCode = result.exitCode;
     return;
   }
-  if (['install', 'start', 'stop', 'restart', 'uninstall', 'port', 'connect'].includes(command)) { process.exitCode = await runScript(command, args); return; }
+  if (['install', 'start', 'stop', 'restart', 'uninstall', 'port', 'connect', 'keep-running'].includes(command)) { process.exitCode = await runScript(command, args); return; }
   if (!['add', 'list', 'account', 'sign-in', 'locate', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');

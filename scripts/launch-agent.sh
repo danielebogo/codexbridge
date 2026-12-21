@@ -55,11 +55,47 @@ unload_agent() {
   ! launchctl print "$job" >/dev/null 2>&1
 }
 
+# Whether launchd has a process for the service. It can stay loaded after its process exits.
+agent_running() {
+  local details
+  details="$(launchctl print "$1" 2>/dev/null)" || return 1
+  [[ "$details" == *$'\n\tpid = '* ]]
+}
+
+# Tells the service that a command, rather than a login, starts it. Callers define BRIDGE_HOME.
 load_agent() {
+  local request="$BRIDGE_HOME/start-requested"
+  : > "$request"
   # One retry covers a transient bootstrap failure just after teardown.
   if launchctl bootstrap "$1" "$2" 2>/dev/null; then return 0; fi
   sleep 1
-  launchctl bootstrap "$1" "$2"
+  if launchctl bootstrap "$1" "$2"; then return 0; fi
+  rm -f "$request"
+  return 1
+}
+
+# Whether the saved LaunchAgent starts the bridge at login and after an exit.
+keeps_running() {
+  [ "$(plutil -extract KeepAlive raw -o - "$1" 2>/dev/null)" != false ]
+}
+
+# Saves that choice for the next time launchd reads the LaunchAgent. A loaded service keeps its turns.
+save_keep_running() {
+  local plist="$1" choice="$2" draft
+  draft="$(mktemp "$plist.XXXXXXXX")" || return 1
+  if cp "$plist" "$draft" && chmod 600 "$draft" && edit_keep_running "$draft" "$choice" && plutil -lint "$draft" >/dev/null && mv -f "$draft" "$plist"; then return 0; fi
+  rm -f "$draft"
+  return 1
+}
+
+edit_keep_running() {
+  local plist="$1" key=EnvironmentVariables.CODEX_BRIDGE_ON_DEMAND
+  if [ "$2" = off ]; then
+    plutil -replace KeepAlive -bool false "$plist" && plutil -replace "$key" -string 1 "$plist"
+  else
+    plutil -replace KeepAlive -bool true "$plist" || return 1
+    if plutil -extract "$key" raw -o - "$plist" >/dev/null 2>&1; then plutil -remove "$key" "$plist"; fi
+  fi
 }
 
 wait_for_bridge() {

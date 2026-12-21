@@ -21,7 +21,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'port.sh', 'connect.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'config-lock.js', 'accounts.js', 'codexbridge.js', 'node-runtime.js']) {
+  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'port.sh', 'connect.sh', 'keep-running.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'config-lock.js', 'accounts.js', 'codexbridge.js', 'node-runtime.js']) {
     const source = fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
     fs.writeFileSync(path.join(scripts, name), source.replace(/\$HOME\b/g, '$TEST_INSTALLER_HOME')); // Redirect script paths in the test copy without changing HOME or touching the user's service/config.
   }
@@ -390,7 +390,7 @@ set -eu
 cd "$LAUNCHD_STATE"
 printf '%s\\n' "$*" >> calls
 case "$1" in
-  print) test -f loaded;;
+  print) test -f loaded; if [ ! -f idle ]; then printf 'service = {\\n\\tpid = 42\\n}\\n'; fi;;
   print-disabled) if [ -f disabled ]; then state=disabled; else state=enabled; fi
     printf 'disabled services = {\\n\\t\\t"com.example.other" => disabled\\n\\t\\t"com.codex-claude-bridge" => %s\\n}\\n' "$state";;
   disable) [ "\${LAUNCHD_FAIL:-}" = disable ] || touch disabled;;
@@ -400,7 +400,7 @@ case "$1" in
     [ "\${LAUNCHD_FAIL:-}" = bootout ] || rm loaded;;
   bootstrap)
     if [ "\${LAUNCHD_PAUSE:-}" = bootstrap ]; then touch paused; while [ -f paused ]; do /bin/sleep 0.05; done; fi
-    if [ "\${LAUNCHD_FAIL:-}" = bootstrap ] || [ -f disabled ]; then exit 5; fi; touch loaded;;
+    if [ "\${LAUNCHD_FAIL:-}" = bootstrap ] || [ -f disabled ]; then exit 5; fi; rm -f idle; touch loaded;;
   *) exit 64;;
 esac
 `, { mode: 0o755 });
@@ -417,6 +417,9 @@ esac
     agents: path.dirname(files[1]),
     paused: path.join(state, 'paused'),
     bridge,
+    agent: files[1],
+    startRequest: path.join(bridge, 'start-requested'),
+    exitProcess: () => { fs.writeFileSync(path.join(state, 'idle'), ''); },
     failHealth: () => { healthy = false; },
     keepAnswering: () => { survives = true; },
     status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
@@ -806,4 +809,76 @@ test('test_connect_customEndpointOrStoppedBridge_changesNothing', launchd, async
   const stopped = await service.run('connect.sh');
   assert.match(stopped.stderr, /The bridge is stopped/);
   assert.equal(service.route(), paused);
+});
+
+/** Reads what launchd will do with the saved LaunchAgent. */
+function savedAgent(service) {
+  const agent = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', service.agent], { encoding: 'utf8' }));
+  return { runAtLoad: agent.RunAtLoad, keepAlive: agent.KeepAlive, onDemand: agent.EnvironmentVariables.CODEX_BRIDGE_ON_DEMAND };
+}
+
+test('test_keepRunning_offAndOn_changeOnlyTheSavedAgent', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const route = service.route();
+  assert.deepEqual(savedAgent(service), { runAtLoad: true, keepAlive: true, onDemand: undefined });
+  service.takeCalls();
+
+  const off = await service.run('keep-running.sh', {}, ['off']);
+  assert.equal(off.status, 0, off.stderr);
+  // The process still starts at login, because it has to return Codex to its direct route.
+  assert.deepEqual(savedAgent(service), { runAtLoad: true, keepAlive: false, onDemand: '1' });
+  assert.equal(fs.statSync(service.agent).mode & 0o777, 0o600);
+  assert.equal((await service.run('keep-running.sh', {}, ['off'])).status, 0);
+
+  const on = await service.run('keep-running.sh', {}, ['on']);
+  assert.equal(on.status, 0, on.stderr);
+  assert.deepEqual(savedAgent(service), { runAtLoad: true, keepAlive: true, onDemand: undefined });
+  assert.equal((await service.run('keep-running.sh', {}, ['on'])).status, 0);
+  assert.equal(service.route(), route);
+  assert.equal(service.takeCalls(), '');
+});
+
+test('test_keepRunning_invalidChoice_changesNothing', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const saved = fs.readFileSync(service.agent, 'utf8');
+
+  const result = await service.run('keep-running.sh', {}, ['maybe']);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(service.agent, 'utf8'), saved);
+});
+
+test('test_install_afterKeepRunningOff_keepsTheChoice', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('keep-running.sh', {}, ['off']);
+
+  const result = await service.run('install.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(savedAgent(service), { runAtLoad: true, keepAlive: false, onDemand: '1' });
+});
+
+test('test_start_loadedServiceWithoutAProcess_loadsItAgainAsRequested', launchd, async (t) => {
+  const service = await isolatedService(t);
+  fs.rmSync(service.startRequest, { force: true });
+  service.takeCalls();
+  assert.equal((await service.run('start.sh')).status, 0);
+  assert.doesNotMatch(service.takeCalls(), /^(bootout|bootstrap)/m);
+
+  service.exitProcess();
+  const result = await service.run('start.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(service.takeCalls(), /^bootout[\s\S]*^bootstrap/m);
+  assert.ok(fs.existsSync(service.startRequest));
+});
+
+test('test_start_launchdRefusesTheService_leavesNoRequest', launchd, async (t) => {
+  const service = await isolatedService(t);
+  await service.run('stop.sh');
+
+  const result = await service.run('start.sh', { LAUNCHD_FAIL: 'bootstrap' });
+
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.existsSync(service.startRequest), false);
 });

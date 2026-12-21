@@ -30,6 +30,7 @@ import { checkoutRevision } from './revision.js';
 import { NativeSlots } from './nativeSlots.js';
 import { createTurnEndMonitor } from './turnEndMonitor.js';
 import { providerStatus } from './providerStatus.js';
+import { isOnDemand, standDown, startedByLogin } from './onDemand.js';
 
 export { decodeBody } from './requestLimits.js';
 
@@ -1062,6 +1063,13 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
 
 const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
 if (isMain) {
+  if (startedByLogin(BRIDGE_HOME)) {
+    const log = makeLogger('info');
+    if (standDown({ onError: log.error })) {
+      log.info('left stopped after login; start it from Codex Bridge or with codexbridge start');
+      process.exit(0);
+    }
+  }
   const runtime = checkoutRevision(fileURLToPath(new URL('..', import.meta.url)));
   const { server, log, config, state } = createBridge(undefined, undefined, runtime);
   for (const provider of new Set(config.models.map(providerForModel).filter((id) => Object.hasOwn(providerCommands, id)))) {
@@ -1101,9 +1109,11 @@ if (isMain) {
     });
   });
   const srcDir = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+  // Nothing would start an on-demand bridge again after a reload.
+  const ignoresChanges = isOnDemand();
   try {
     fs.watch(srcDir, { persistent: false }, (_e, file) => {
-      if (!file || !file.endsWith('.js') || reloadPending) return;
+      if (ignoresChanges || !file || !file.endsWith('.js') || reloadPending) return;
       reloadPending = true;
       log.info(`${file} changed; restarting when idle`);
       setInterval(restartIfIdle, 500); // A native turn can finish after its response closes, so retry the pending idle reload without interrupting it.

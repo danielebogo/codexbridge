@@ -83,6 +83,10 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     @Published private(set) var snapshot: BridgeSnapshot?
     @Published private(set) var installation: Installation = .missing
+
+    /// Whether launchd starts the bridge at login and after an error, as saved in the LaunchAgent.
+    @Published private(set) var keepsRunning = true
+
     @Published private(set) var operation: String?
     /// A short, actionable failure message for the menu.
     @Published private(set) var issue: String?
@@ -152,7 +156,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             installation: installation,
             snapshot: snapshot,
             isChecking: operation != nil,
-            inApplications: inApplications
+            inApplications: inApplications,
+            keepsRunning: keepsRunning
         )
     }
 
@@ -224,6 +229,19 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         await runBridgeCommand(
             "connect",
             title: "Connecting Codex",
+            explainsFailure: true
+        )
+    }
+
+    /// Chooses whether the bridge starts at login and after an error, or only when the user starts it.
+    ///
+    /// Does not interrupt a running bridge, which applies the change to errors the next time it starts.
+    /// - Returns: Whether the choice was saved.
+    func setKeepsRunning(_ isOn: Bool) async -> Bool {
+        await runBridgeCommand(
+            "keep-running",
+            title: "Saving startup choice",
+            arguments: [isOn ? "on" : "off"],
             explainsFailure: true
         )
     }
@@ -578,6 +596,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     private func readSnapshot() async {
         installation = readInstallation()
+        keepsRunning = readAgent()?["KeepAlive"] as? Bool ?? true
         do {
             let current = try await loadSnapshot()
             snapshot = current
@@ -598,16 +617,16 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         }
     }
 
+    /// Reads the saved LaunchAgent, or nil when there is none that can be read.
+    private func readAgent() -> [String: Any]? {
+        let plist = userHome.appendingPathComponent("Library/LaunchAgents/com.codex-claude-bridge.plist")
+        guard let data = try? Data(contentsOf: plist) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    }
+
     /// Compares the saved LaunchAgent with the copy of the bridge in this app.
     private func readInstallation() -> Installation {
-        let plist = userHome.appendingPathComponent("Library/LaunchAgents/com.codex-claude-bridge.plist")
-        guard
-            let data = try? Data(contentsOf: plist),
-            let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-            let args = job["ProgramArguments"] as? [String], args.count > 1
-        else {
-            return .missing
-        }
+        guard let args = readAgent()?["ProgramArguments"] as? [String], args.count > 1 else { return .missing }
         let server = URL(fileURLWithPath: args[1]).resolvingSymlinksInPath()
         let bundled = bridgeDirectory.appendingPathComponent("src/server.js").resolvingSymlinksInPath()
         return server.path == bundled.path ? .bundled : .previous

@@ -30,7 +30,8 @@ JOB="$DOMAIN/$LABEL"
 LOADED=no
 STOPPED=no
 CHANGED=no
-if launchctl print "$JOB" >/dev/null 2>&1; then LOADED=yes; fi
+# A service that is loaded without a process has nothing to restart.
+if agent_running "$JOB"; then LOADED=yes; fi
 if agent_disabled "$DOMAIN" "$LABEL"; then STOPPED=yes; fi
 
 save_port() { "$NODE" "$DIR/scripts/bridge-endpoint.js" save-port "$BRIDGE_HOME" "$1"; }

@@ -69,6 +69,8 @@ mkdir -p "$BRIDGE_HOME" "$(dirname "$PLIST")" "$(dirname "$LOG")"
 "$NODE" "$DIR/scripts/bridge-endpoint.js" prepare "$BRIDGE_HOME"
 
 # --- LaunchAgent -------------------------------------------------------------
+KEEP_RUNNING=on
+if [ -f "$PLIST" ] && ! keeps_running "$PLIST"; then KEEP_RUNNING=off; fi
 SERVICE_PATH="$(dirname "$NODE"):$PROVIDER_PATHS:$HOME/.grok/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 "$NODE" --input-type=module - "$PLIST" "$LABEL" "$NODE" "$DIR/src/server.js" "$SERVICE_PATH" "$HOME" "$LOG" <<'JS'
 import fs from 'node:fs';
@@ -90,6 +92,9 @@ fs.writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?>
 </dict></plist>
 `, { mode: 0o600 });
 JS
+if [ "$KEEP_RUNNING" = off ]; then
+  save_keep_running "$PLIST" off || die "could not keep the choice to start the bridge only on request"
+fi
 DOMAIN="gui/$(id -u)"
 unload_agent "$DOMAIN/$LABEL" || die "could not unload the previous $LABEL service; run: launchctl bootout $DOMAIN/$LABEL"
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then

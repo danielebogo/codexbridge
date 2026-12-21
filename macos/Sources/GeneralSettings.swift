@@ -115,7 +115,7 @@ struct GeneralSettings: View {
         )) {
             SettingsRowLabel(
                 title: "Open Codex Bridge at login",
-                detail: "Shows the menu bar icon after you sign in. The bridge itself starts at login unless you stopped it."
+                detail: "Shows the menu bar icon after you log in. The bridge doesn’t need it to run."
             )
         }
         if loginItem.status == .requiresApproval {
@@ -128,6 +128,7 @@ struct GeneralSettings: View {
         if let issue = loginItem.issue {
             Text(issue).foregroundStyle(.orange)
         }
+        KeepRunningRow(bridge: bridge)
     }
 
     /// When the latest release was last read.

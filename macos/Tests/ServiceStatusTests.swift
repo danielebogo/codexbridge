@@ -14,7 +14,8 @@ struct ServiceStatusTests {
         installation: BridgeController.Installation = .bundled,
         isChecking: Bool = false,
         inApplications: Bool = true,
-        connected: Bool? = nil
+        connected: Bool? = nil,
+        keepsRunning: Bool = true
     ) throws -> ServiceStatus {
         let snapshot = try state.map {
             let enabled = enabled.map { "\($0)" } ?? "null"
@@ -28,7 +29,8 @@ struct ServiceStatusTests {
             installation: installation,
             snapshot: snapshot,
             isChecking: isChecking,
-            inApplications: inApplications
+            inApplications: inApplications,
+            keepsRunning: keepsRunning
         )
     }
 
@@ -77,6 +79,13 @@ struct ServiceStatusTests {
         #expect(try status("stopped", installation: .missing).actions == [.install])
         #expect(try status("running", installation: .previous).actions == [.migrate])
         #expect(try status("stopped", enabled: false, installation: .previous).actions == [.start])
+    }
+
+    @Test func test_caption_bridgeStartedOnlyByTheUser_doesNotSayTheyStoppedIt() throws {
+        let caption = try status("stopped", enabled: false, keepsRunning: false).caption
+
+        #expect(caption == "The bridge runs only after you start it. Until then, Codex uses OpenAI directly.")
+        #expect(try status("stopped", enabled: false).caption != caption)
     }
 
     @Test func test_caption_outsideApplications_explainsWhatToDo() throws {

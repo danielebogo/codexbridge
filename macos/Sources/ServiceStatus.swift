@@ -79,11 +79,13 @@ struct ServiceStatus: Equatable {
     /// - Parameter snapshot: The last status read, or nil when there is none.
     /// - Parameter isChecking: Whether a status is being read now.
     /// - Parameter inApplications: Whether the app is where it can set up the service.
+    /// - Parameter keepsRunning: Whether launchd starts the bridge at login and after an error.
     init(
         installation: BridgeController.Installation,
         snapshot: BridgeSnapshot?,
         isChecking: Bool,
-        inApplications: Bool
+        inApplications: Bool,
+        keepsRunning: Bool
     ) {
         let isStoppedByUser = snapshot?.enabled == false
         kind = Self.kind(
@@ -106,7 +108,9 @@ struct ServiceStatus: Equatable {
         case .bundled where isStoppedByUser:
             // A bridge that still runs after a stop was requested can be stopped again.
             actions = snapshot?.state == "stopped" ? [.start] : [.start, .stop]
-            caption = "You stopped the bridge, so it won’t start at login until you start it here."
+            caption = keepsRunning
+                ? "You stopped the bridge, so it won’t start at login until you start it here."
+                : "The bridge runs only after you start it. Until then, Codex uses OpenAI directly."
         case .bundled where snapshot?.state == "stopped":
             actions = [.start, .stop]
             caption = nil

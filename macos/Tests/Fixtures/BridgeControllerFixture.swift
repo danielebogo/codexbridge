@@ -63,22 +63,33 @@ final class BridgeControllerFixture {
     /// The exit status of every command that changes the bridge.
     var commandExitCode: Int32 = 0
 
+    /// The saved LaunchAgent.
+    private let agent: URL
+
+    /// The server it runs.
+    private var server = ""
+
     /// Removed with the fixture.
     private let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     /// Writes a LaunchAgent for the requested installation, or none when it is missing.
     init(installation: BridgeController.Installation = .bundled) throws {
-        let agents = home.appendingPathComponent("Library/LaunchAgents")
-        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        agent = home.appendingPathComponent("Library/LaunchAgents/com.codex-claude-bridge.plist")
+        try FileManager.default.createDirectory(at: agent.deletingLastPathComponent(), withIntermediateDirectories: true)
         if installation == .missing { return }
         let checkout = installation == .bundled ? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/bridge") : home
-        let server = checkout.appendingPathComponent("src/server.js")
+        server = checkout.appendingPathComponent("src/server.js").path
+        try saveAgent(keepAlive: true)
+    }
+
+    /// Writes the LaunchAgent as the installer and the keep-running command do.
+    private func saveAgent(keepAlive: Bool) throws {
         let job = try PropertyListSerialization.data(
-            fromPropertyList: ["ProgramArguments": ["node", server.path]],
+            fromPropertyList: ["ProgramArguments": ["node", server], "KeepAlive": keepAlive],
             format: .xml,
             options: 0
         )
-        try job.write(to: agents.appendingPathComponent("com.codex-claude-bridge.plist"))
+        try job.write(to: agent)
     }
 
     deinit {
@@ -108,6 +119,8 @@ final class BridgeControllerFixture {
             commands.append(arguments[1])
             if arguments[1] == "account" {
                 changeAccount(Array(arguments[2...]))
+            } else if arguments[1] == "keep-running" {
+                if commandExitCode == 0 { try? saveAgent(keepAlive: arguments[2] == "on") }
             } else {
                 changeModel(arguments)
             }
