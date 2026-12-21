@@ -363,10 +363,18 @@ test('test_connections_twoAccounts_stayIsolatedThroughSwitchEditAndDeletion', { 
   await send(workModel.slug, history);
   assert.equal(calls().at(-1).configDir, '/accounts/work', 'an edited login must not take over a live connection');
 
+  const login = { id: 'claude', provider: 'claude' };
+  save({ models: [personal, workModel], connections: [connection, { ...login, removed: true }] });
+  assert.match((await send(personal.slug, [message('removed login')])).response.error.message, /Claude Code was removed/);
+  for (const state of [[{ ...login, disabled: true }], []]) {
+    save({ models: [personal, workModel], connections: [connection, ...state] });
+    assert.equal((await send(personal.slug, [message('login in use')])).type, 'response.completed', 'a login that is off or back in use keeps its chats');
+  }
+
   save({ models: [personal] });
   const refused = await send(workModel.slug, history);
   assert.equal(refused.type, 'response.failed');
   assert.match(refused.response.error.message, /Work was removed/);
-  assert.equal(calls().length, 4);
+  assert.equal(calls().length, 6);
   assert.deepEqual(upstreamRequests, []);
 });

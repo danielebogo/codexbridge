@@ -85,6 +85,9 @@ test('test_connections_invalidEntries_areRejected', () => {
     [[{ ...custom, baseUrl: 'https://models.example.test/v1?key=1' }], /baseUrl/],
     [[{ ...custom, billing: 'surprise' }], /billing/],
     [[{ ...work, removed: 'yes' }], /removed/],
+    [[{ ...work, disabled: 'yes' }], /disabled/],
+    [[{ id: 'claude', provider: 'grok' }], /reserved/],
+    [[{ id: 'openrouter', provider: 'openrouter' }], /reserved/],
   ];
 
   for (const [connections, message] of invalid) {
@@ -280,5 +283,19 @@ test('test_registry_everyProvider_declaresItsMethodBillingAndCapabilities', () =
     assert.ok(Array.isArray(provider.defaultEfforts), id);
     assert.ok(provider.inputModalities.includes('text'), id);
     assert.equal(provider.method === 'cli', typeof provider.command === 'string', id);
+  }
+});
+
+test('test_connections_providerLogin_canBeTurnedOffOrRemovedWithoutChangingItsIdentity', () => {
+  const plain = modelRoutesFromConfig({ models: [opus] }, {});
+  for (const [state, problem] of [[{ disabled: true }, null], [{ removed: true }, /was removed/]]) {
+    const routes = modelRoutesFromConfig({ connections: [{ id: 'claude', provider: 'claude', ...state }], models: [opus] }, {});
+
+    assert.equal(isModelSelectable(routes, opus), false);
+    assert.equal(routeIdentity(routes, opus), routeIdentity(plain, opus));
+    assert.equal(connectionForModel(routes, opus).name, 'Claude Code');
+    // Turning a connection off only empties the picker: its chats keep working.
+    const found = connectionProblem(connectionForModel(routes, opus));
+    if (problem) assert.match(found, problem); else assert.equal(found, null);
   }
 });

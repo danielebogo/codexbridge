@@ -7,8 +7,14 @@ import path from 'node:path';
 import { BILLING_TYPES, providerForModel, providerRegistry } from './providerRegistry.js';
 
 const CONNECTION_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'billing', 'removed']);
+const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'billing', 'disabled', 'removed']);
+const LOGIN_SETTINGS = new Set(['id', 'provider', 'disabled', 'removed']);
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/** Whether a connection is a provider's own login, which every CLI provider has without listing it. */
+export function isProviderLogin({ id, provider }) {
+  return id === provider;
+}
 
 export function isConnectionId(value) {
   return typeof value === 'string' && CONNECTION_ID.test(value);
@@ -40,27 +46,30 @@ function parseConnection(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error('Each connection must be an object.');
   if (!isConnectionId(entry.id)) throw new Error('Each connection needs an id with lowercase letters, numbers and hyphens (48 at most).');
   const fail = (reason) => { throw new Error(`Connection ${entry.id}: ${reason}.`); };
-  if (Object.hasOwn(providerRegistry, entry.id)) fail('this id is reserved for the built-in provider');
+  // A provider's own login can be turned off or removed, but its account is not ours to redefine.
+  const isLogin = isProviderLogin(entry) && providerRegistry[entry.id]?.method === 'cli' && Object.keys(entry).every((key) => LOGIN_SETTINGS.has(key));
+  if (Object.hasOwn(providerRegistry, entry.id) && !isLogin) fail('this id is reserved for the built-in provider');
   // Names only: a value here may be a credential pasted into the wrong file.
   for (const key of Object.keys(entry)) if (!SETTINGS.has(key)) fail(`unsupported setting ${key}. Credentials belong in the Keychain, not in config.json`);
   if (typeof entry.provider !== 'string' || !Object.hasOwn(providerRegistry, entry.provider)) fail('unsupported provider');
-  if (typeof entry.name !== 'string' || !entry.name.trim()) fail('a name is required');
+  if (!isLogin && (typeof entry.name !== 'string' || !entry.name.trim())) fail('a name is required');
   if (entry.billing !== undefined && !BILLING_TYPES.includes(entry.billing)) fail(`billing must be one of ${BILLING_TYPES.join(', ')}`);
-  if (entry.removed !== undefined && typeof entry.removed !== 'boolean') fail('removed must be a boolean');
+  for (const key of ['disabled', 'removed']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') fail(`${key} must be a boolean`);
   const provider = providerRegistry[entry.provider];
   return Object.freeze({
     id: entry.id,
     provider: entry.provider,
-    name: entry.name,
+    name: isLogin ? provider.label : entry.name,
     method: provider.method,
     billing: entry.billing ?? provider.billing,
-    configDir: accountDirectory(entry, provider, fail),
+    configDir: isLogin ? undefined : accountDirectory(entry, provider, fail),
     baseUrl: endpoint(entry, provider, fail),
+    disabled: entry.disabled ?? false,
     removed: entry.removed ?? false,
   });
 }
 
-/** Validates the named connections in config.json. Built-in CLI connections are not listed there. */
+/** Validates the connections in config.json. A provider's own login is listed only once it is turned off or removed. */
 export function connectionsFromConfig(user) {
   const entries = user.connections ?? [];
   if (!Array.isArray(entries)) throw new Error('Expected a list of connections.');
@@ -84,14 +93,22 @@ export function connectionsFromConfig(user) {
 export function connectionForModel({ connections = [] }, model) {
   const provider = providerForModel(model);
   const id = model.connection ?? provider;
-  if (id === provider && providerRegistry[provider].method === 'cli') {
-    const { label, method, billing } = providerRegistry[provider];
-    return { id, provider, name: label, method, billing, removed: false };
-  }
   const connection = connections.find((entry) => entry.id === id);
+  if (!connection && id === provider && providerRegistry[provider].method === 'cli') {
+    const { label, method, billing } = providerRegistry[provider];
+    return { id, provider, name: label, method, billing, disabled: false, removed: false };
+  }
   if (!connection) throw new Error(`Connection ${id} is not configured. Add it in Codex Bridge or choose another model.`);
   if (connection.provider !== provider) throw new Error(`Connection ${id} belongs to ${connection.provider}, not ${provider}.`);
   return connection;
+}
+
+/** Saves whether a connection is turned off or removed. A provider's own login is listed only while it is. */
+export function withConnectionState(entries = [], { id, provider }, { disabled = false, removed = false } = {}) {
+  const { disabled: _disabled, removed: _removed, ...settings } = entries.find((entry) => entry.id === id) ?? { id, provider };
+  const updated = { ...settings, ...(disabled ? { disabled } : {}), ...(removed ? { removed } : {}) };
+  const others = entries.filter((entry) => entry.id !== id);
+  return isProviderLogin(updated) && !disabled && !removed ? others : [...others, updated];
 }
 
 /** Explains why a connection cannot run a turn, or returns null when it can. */

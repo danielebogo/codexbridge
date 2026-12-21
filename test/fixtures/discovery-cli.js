@@ -36,6 +36,8 @@ if (data.overtake) {
   const config = JSON.parse(fs.readFileSync(data.overtake, 'utf8'));
   fs.writeFileSync(data.overtake, JSON.stringify({ ...config, overtaken: (config.overtaken ?? 0) + 1 }));
 }
+if (process.argv[2] === '--version') { process.stdout.write(data.version ?? ''); process.exit(0); }
+if (process.argv[2] === 'login') process.exit(0);
 if (data.hang) { setInterval(() => {}, 1000); }
 else if (process.argv[2] === 'auth') {
   process.stdout.write(JSON.stringify({ loggedIn, authMethod: 'claude.ai' }));
@@ -50,7 +52,7 @@ else if (process.argv[2] === 'auth') {
       process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { models: data.models ?? [{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', supportedEffortLevels: ['high', 'max'] }] } } }) + '\n');
     } else {
       const result = message.method === 'initialize'
-        ? { protocolVersion: 1, authMethods: [{ id: 'cached_token' }], _meta: { modelState: { availableModels: data.models ?? [{ modelId: 'grok-4.7', name: 'Grok 4.7', _meta: { totalContextTokens: 256000, reasoningEfforts: [{ value: 'low' }, { value: 'high' }] } }] } } }
+        ? { protocolVersion: 1, authMethods: data.authMethods ?? [{ id: 'cached_token' }], _meta: { modelState: { availableModels: data.models ?? [{ modelId: 'grok-4.7', name: 'Grok 4.7', _meta: { totalContextTokens: 256000, reasoningEfforts: [{ value: 'low' }, { value: 'high' }] } }] } } }
         : {};
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...(message.method === 'authenticate' && data.loggedIn === false ? { error: { code: -1, message: 'private-token-do-not-print' } } : { result }) }) + '\n');
     }

@@ -115,7 +115,7 @@ test('test_catalogs_agyInLocalBin_reportsOneGeminiWithoutInstalling', async (t) 
 
   const { stdout } = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { HOME: f.directory, PATH: f.bin } });
 
-  assert.deepEqual(JSON.parse(stdout), { catalogs: [{ provider: 'antigravity', models: [{ model: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] }] });
+  assert.deepEqual(JSON.parse(stdout).catalogs, [{ provider: 'antigravity', models: [{ model: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] }]);
   assert.equal(fs.existsSync(path.join(f.directory, '.codex-claude-bridge')), false);
 });
 
@@ -685,7 +685,7 @@ test('test_catalogs_readyProvider_reportsModelsWithoutChangingConfiguration', as
 
   const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
 
-  assert.deepEqual(JSON.parse(result.stdout), { catalogs: [{ provider: 'claude', models: [{ model: 'claude-opus-5-5', name: 'Opus 5.5' }] }] });
+  assert.deepEqual(JSON.parse(result.stdout).catalogs, [{ provider: 'claude', models: [{ model: 'claude-opus-5-5', name: 'Opus 5.5' }] }]);
   assert.equal(result.stderr, '');
   assert.equal(fs.readFileSync(config, 'utf8'), '{"models":[]}');
   assert.deepEqual(fs.readdirSync(bridge), ['config.json']);
@@ -696,7 +696,7 @@ test('test_catalogs_noReadyProvider_reportsAnEmptyList', async (t) => {
 
   const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
 
-  assert.deepEqual(JSON.parse(result.stdout), { catalogs: [] });
+  assert.deepEqual(JSON.parse(result.stdout).catalogs, []);
 });
 
 function isRunning(pid) {
@@ -834,8 +834,55 @@ test('test_catalogs_namedAccount_identifiesItsConnection', async (t) => {
   const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
 
   const models = [{ model: 'claude-opus-5-5', name: 'Opus 5.5' }];
-  assert.deepEqual(JSON.parse(result.stdout), { catalogs: [
+  assert.deepEqual(JSON.parse(result.stdout).catalogs, [
     { provider: 'claude', models },
     { provider: 'claude', connection: 'claude-work', models },
-  ] });
+  ]);
+});
+
+// Failure modes of reporting accounts to the app:
+// - A slow or offline provider is presented as an expired sign-in
+// - Provider output or a login directory reaches the app
+// - An account that was turned off or removed is asked anyway
+test('test_catalogs_accountsThatDoNotAnswer_sayWhetherSigningInHelps', async (t) => {
+  const f = fixture(t, ['claude', 'grok']);
+  const bridge = path.join(f.directory, '.codex-claude-bridge');
+  fs.mkdirSync(bridge);
+  fs.writeFileSync(path.join(bridge, 'config.json'), JSON.stringify({ models: [], connections: [work, { id: 'claude-off', provider: 'claude', name: 'Off', configDir: '/accounts/off', disabled: true }] }));
+  f.configure({ claude: { loggedIn: false }, [work.configDir]: { fail: true }, grok: { loggedIn: false } });
+  const read = async (...args) => JSON.parse((await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs', ...args], { env: { ...f.options.env, HOME: f.directory } })).stdout);
+
+  const report = await read();
+
+  assert.deepEqual(report.catalogs, []);
+  assert.deepEqual(report.problems, [
+    { provider: 'claude', reason: 'signedOut' },
+    { provider: 'grok', reason: 'signedOut' },
+    { provider: 'antigravity', reason: 'notInstalled' },
+    { provider: 'claude', connection: 'claude-work', reason: 'failed' },
+  ]);
+  assert.deepEqual((await read('claude-work')).problems, [{ provider: 'claude', connection: 'claude-work', reason: 'failed' }]);
+});
+
+test('test_discovery_grokWithoutASavedLogin_isSignedOut', async (t) => {
+  const f = fixture(t, ['grok']);
+  f.configure({ grok: { authMethods: [{ id: 'grok.com' }] } });
+
+  await assert.rejects(discoverProvider('grok', path.join(f.bin, 'grok'), f.options), (error) => {
+    assert.equal(error.signedOut, true);
+    return true;
+  });
+});
+
+test('test_tools_installedCommands_haveTheirPathAndVersion', async (t) => {
+  const f = fixture(t, ['claude', 'grok']);
+  f.configure({ claude: { version: '2.1.348 (Claude Code)' }, grok: { fail: true } });
+
+  const { stdout } = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'tools'], { env: { ...f.options.env, HOME: f.directory } });
+
+  assert.deepEqual(JSON.parse(stdout).tools, [
+    { provider: 'claude', path: path.join(f.bin, 'claude'), version: '2.1.348', multipleAccounts: true },
+    { provider: 'grok', path: path.join(f.bin, 'grok'), multipleAccounts: true },
+    { provider: 'antigravity', multipleAccounts: false },
+  ]);
 });

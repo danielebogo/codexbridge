@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverProviders } from './discover-models.js';
+import { discoverProviders, findTools } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
 import { connectionForModel, connectionsFromConfig } from '../src/connections.js';
@@ -24,12 +24,12 @@ function readConfig() {
   }
 }
 
-/** Lists the provider logins some model uses, then every named connection. Login directories stay out. */
-function describeConnections(named, models) {
-  const used = models.map((model) => connectionForModel({ connections: named }, model));
-  const all = new Map([...used, ...named].map((connection) => [connection.id, connection]));
+/** Lists the provider logins some model uses, then every saved connection. Login directories stay out. */
+function describeConnections(saved, models) {
+  const used = models.map((model) => connectionForModel({ connections: saved }, model));
+  const all = new Map([...used, ...saved].map((connection) => [connection.id, connection]));
   return [...all.values()].filter((connection) => !connection.removed)
-    .map(({ id, provider, name, method, billing }) => ({ id, provider, name, method, billing }));
+    .map(({ id, provider, name, method, billing, disabled }) => ({ id, provider, name, method, billing, enabled: !disabled }));
 }
 
 /** Describes a route and what it supports, using the same defaults as the catalog Codex reads. */
@@ -60,14 +60,19 @@ try {
     if (port !== Number(process.argv[3])) throw new Error('Codex points to a different bridge port. Run codexbridge doctor before migrating.');
   } else if (process.argv[2] === 'catalogs') {
     // Metadata only, and never written back: new models stay out of the picker until the user adds them.
-    const results = await discoverProviders(readConfig() ?? {}, { home });
+    const account = process.argv[3];
+    const results = await discoverProviders(readConfig() ?? {}, { home, ...(account ? { only: { account } } : {}) });
     console.log(JSON.stringify({
       catalogs: results.filter((result) => result.models).map(({ provider, connection, models }) => ({
         provider,
         connection: connection?.id, // Omitted for the provider's own login.
         models: models.map(({ model, displayName }) => ({ model, name: displayName })),
       })),
+      // Only the kind of problem: a CLI's own message can contain account details.
+      problems: results.filter((result) => result.reason).map(({ provider, connection, reason }) => ({ provider, connection: connection?.id, reason })),
     }));
+  } else if (process.argv[2] === 'tools') {
+    console.log(JSON.stringify({ tools: await findTools(readConfig() ?? {}, { home }) }));
   } else {
     const service = await serviceStatus();
     let models = [];
@@ -76,10 +81,11 @@ try {
     // A broken catalog must not hide the health of the service from the app's monitor.
     try {
       const config = readConfig() ?? { models: [] };
-      const named = connectionsFromConfig(config);
+      const saved = connectionsFromConfig(config);
       const configured = modelsFromConfig(config);
-      connections = describeConnections(named, configured);
-      models = configured.map((model) => describeModel(named, model));
+      connections = describeConnections(saved, configured);
+      // A removed account's routes only explain themselves to older chats.
+      models = configured.filter((model) => !connectionForModel({ connections: saved }, model).removed).map((model) => describeModel(saved, model));
     } catch (error) { modelsError = error.message; }
     console.log(JSON.stringify({ ...service, connections, models, modelsError }));
   }

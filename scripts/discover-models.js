@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { connectionForModel, connectionsFromConfig, routeSlug } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, withConnectionState } from '../src/connections.js';
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
@@ -36,6 +36,17 @@ function endProbes(signal) {
 function trackProbe(end) {
   if (!process.listeners(SIGNALS[0]).includes(endProbes)) for (const name of SIGNALS) process.on(name, endProbes);
   activeProbes.add(end);
+}
+
+/** An error that signing in to the CLI resolves, unlike a slow, offline or incompatible one. */
+function signedOutError(message = 'CLI is not logged in.') {
+  return Object.assign(new Error(message), { signedOut: true });
+}
+
+/** Whether a failed login check says that nobody is signed in, instead of just failing. */
+function reportsSignedOut(output, options) {
+  if (options.agy) return true; // agy documents exit status 1 for this and prints no other sign.
+  try { return JSON.parse(output).loggedIn === false; } catch { return false; }
 }
 
 // Each probe owns its process group, output budget, deadline and empty working
@@ -113,10 +124,11 @@ async function probe(executable, args, options, onMessage, initial) {
         // sandbox-exec reports a failed exec via EX_OSERR rather than Node's spawn error.
         if (process.platform === 'darwin' && code === 71) return finish(new Error(unavailable));
         if (!onMessage && code === 0) {
-          if (options.agy) return finish(null, buffer);
+          if (options.agy || options.text) return finish(null, buffer);
           try { finish(null, JSON.parse(buffer)); }
           catch { finish(new Error('CLI returned invalid discovery JSON.')); }
-        } else finish(new Error('CLI discovery failed; update the CLI and check its login.'));
+        } else if (options.loginCheck && code === 1 && reportsSignedOut(buffer, options)) finish(signedOutError());
+        else finish(new Error('CLI discovery failed; update the CLI and check its login.'));
       });
       if (options.agy) child.stdin.end();
       if (initial) send(initial);
@@ -179,8 +191,8 @@ function antigravityModels(output) {
 export async function discoverProvider(provider, executable, options = {}) {
   try {
     if (provider === 'claude') {
-      const auth = await probe(executable, ['auth', 'status'], options);
-      if (auth?.loggedIn !== true) throw new Error('CLI is not logged in.');
+      const auth = await probe(executable, ['auth', 'status'], { ...options, loginCheck: true });
+      if (auth?.loggedIn !== true) throw signedOutError();
       const models = await probe(executable, ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', '{"disableAllHooks":true}', '--setting-sources', 'user'], options, (message, _send, finish) => {
         if (message.type !== 'control_response' || message.response?.request_id !== 'catalog') return;
         if (message.response.subtype !== 'success') return finish(new Error('CLI model initialization failed.'));
@@ -190,26 +202,44 @@ export async function discoverProvider(provider, executable, options = {}) {
     }
     if (provider === 'antigravity') {
       const agy = { ...options, agy: true };
-      await probe(executable, ['login', '--status'], agy);
+      await probe(executable, ['login', '--status'], { ...agy, loginCheck: true });
       return antigravityModels(await probe(executable, ['models'], agy));
     }
     if (provider !== 'grok') throw new Error('Unsupported provider.');
     let models;
     return await probe(executable, ['agent', '--no-leader', 'stdio'], options, (message, send, finish) => {
       if (message.id !== 1 && message.id !== 2) return;
-      if (message.error) return finish(new Error('CLI cached login failed.'));
+      if (message.error) return finish(message.id === 2 ? signedOutError('CLI cached login failed.') : new Error('CLI model initialization failed.'));
       if (message.id === 1) {
-        if (message.result?.protocolVersion !== 1 || !message.result.authMethods?.some((method) => method.id === 'cached_token')) return finish(new Error('CLI does not support cached-login discovery.'));
+        if (message.result?.protocolVersion !== 1 || !Array.isArray(message.result.authMethods)) return finish(new Error('CLI does not support cached-login discovery.'));
+        // Grok offers its cached login only while one is saved.
+        if (!message.result.authMethods.some((method) => method.id === 'cached_token')) return finish(signedOutError());
         models = normalizeModels(provider, message.result._meta?.modelState?.availableModels);
         send({ jsonrpc: '2.0', id: 2, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } });
       } else finish(null, models);
     }, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-bridge-model-discovery', version: '1' } } });
   } catch (error) {
-    throw new Error(`${LABELS[provider] ?? 'Provider'}: ${error.message} ${LOGIN[provider] ?? ''}`);
+    throw Object.assign(new Error(`${LABELS[provider] ?? 'Provider'}: ${error.message} ${LOGIN[provider] ?? ''}`), { signedOut: error.signedOut === true });
   }
 }
 
-function findExecutable(provider, config, options) {
+/** Reads the version a CLI reports, or undefined when it does not answer. */
+async function readVersion(executable, options) {
+  try { return /\d+\.\d+[\w.-]*/.exec(await probe(executable, ['--version'], { ...options, text: true }))?.[0]; }
+  catch { return undefined; }
+}
+
+/** Lists the supported CLIs on this Mac without checking their logins. A missing one has no path. */
+export async function findTools(config, options = {}) {
+  return Promise.all(Object.keys(providerCommands).map(async (provider) => {
+    const executable = findExecutable(provider, config, options);
+    const found = executable ? { path: executable, version: await readVersion(executable, options) } : {};
+    return { provider, ...found, multipleAccounts: Boolean(providerRegistry[provider].accountVariable) };
+  }));
+}
+
+/** Finds a provider's command in the saved path, on PATH, or where its installer puts it. */
+export function findExecutable(provider, config, options = {}) {
   const env = options.env ?? process.env;
   const command = providerCommands[provider];
   const override = env[`CODEX_CLAUDE_BRIDGE_${command.toUpperCase()}`];
@@ -233,20 +263,25 @@ function modelsForConnection({ id, name }, models) {
 
 /**
  * Reads the catalog of each provider's own login, then of each named CLI account.
- * One that is not ready reports a warning instead of models. Names stay as the CLI reports them.
- * With `options.only`, asks just the account that offers the wanted model.
+ * One that is not ready reports a warning and a reason instead of models. Names stay as the CLI
+ * reports them. An account that is turned off or removed is not asked, unless `options.only` names it.
  */
 export async function discoverProviders(config, options = {}) {
-  const accounts = connectionsFromConfig(config).filter((connection) => connection.method === 'cli' && !connection.removed);
+  const saved = connectionsFromConfig(config).filter((connection) => connection.method === 'cli');
+  const accounts = saved.filter((connection) => !isProviderLogin(connection) && !connection.removed);
+  const isOff = (id) => saved.some((connection) => connection.id === id && (connection.disabled || connection.removed));
   const targets = [...Object.keys(providerCommands).map((provider) => ({ provider })), ...accounts.map((connection) => ({ provider: connection.provider, connection }))]
-    .filter(({ provider, connection }) => !options.only || options.only.account === (connection?.id ?? provider));
+    .filter(({ provider, connection }) => {
+      const id = connection?.id ?? provider;
+      return options.only ? options.only.account === id : !isOff(id);
+    });
   return Promise.all(targets.map(async ({ provider, connection }) => {
     const source = { provider, ...(connection ? { connection } : {}) };
     const account = connection ? ` (${connection.name})` : '';
     const executable = findExecutable(provider, config, options);
-    if (!executable) return { ...source, warning: `${LABELS[provider]}${account} CLI not found; skipped.` };
+    if (!executable) return { ...source, warning: `${LABELS[provider]}${account} CLI not found; skipped.`, reason: 'notInstalled' };
     try { return { ...source, executable, models: await discoverProvider(provider, executable, { ...options, connection }) }; }
-    catch (error) { return { ...source, warning: `${error.message}${account}` }; }
+    catch (error) { return { ...source, warning: `${error.message}${account}`, reason: error.signedOut ? 'signedOut' : 'failed' }; }
   }));
 }
 
@@ -268,19 +303,28 @@ function readInstallation(configFile, port) {
 /** Reads the configuration and the ready providers' catalogs, which can take as long as their CLIs need to answer. */
 async function discoverInstallation(configFile, port, options) {
   const installation = readInstallation(configFile, port);
+  if (options.only) requireTurnedOn(installation.config, options.only.account);
   const results = await discoverProviders(installation.config, options);
-  if (options.only) return { installation, results: [wantedModel(options.only, results)] };
-  if (!results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok or Google Antigravity, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
+  if (options.only) return { installation, results: [wantedModels(options.only, results)] };
+  // Without any provider there is nothing to install, unless the user turned one off.
+  const isOff = connectionsFromConfig(installation.config).some(({ disabled, removed }) => disabled || removed);
+  if (!isOff && !results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok or Google Antigravity, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   return { installation, results };
 }
 
-/** Narrows one account's catalog to the model the user asked for. */
-function wantedModel({ account, model }, [result]) {
+/** Refuses to add models that would stay out of the picker. */
+function requireTurnedOn(config, account) {
+  const connection = connectionsFromConfig(config).find(({ id }) => id === account);
+  if (connection?.disabled) throw new Error(`${connection.name} is turned off. Run codexbridge account enable ${account} first.`);
+}
+
+/** Narrows one account's catalog to the models the user asked for. */
+function wantedModels({ account, models: wanted }, [result]) {
   if (!result) throw new Error(`The account ${account} is not configured.`);
   if (!result.models) throw new Error(result.warning);
-  const models = result.models.filter((entry) => entry.model === model);
-  if (!models.length) throw new Error(`${result.connection?.name ?? LABELS[result.provider]} does not offer ${model}.`);
-  return { ...result, models };
+  const missing = wanted.find((model) => !result.models.some((entry) => entry.model === model));
+  if (missing) throw new Error(`${result.connection?.name ?? LABELS[result.provider]} does not offer ${missing}.`);
+  return { ...result, models: result.models.filter((entry) => wanted.includes(entry.model)) };
 }
 
 /** What out-of-date results are recognized by: provider executables, other settings and the catalog revision. */
@@ -291,10 +335,12 @@ function discoveryState({ config: { models, ...settings } }) {
 /**
  * Adds discovered models to a configuration.
  *
- * With `only`, the results hold a single model the user chose, so nothing else is retired or shown.
+ * With `only`, the results hold just the models the user chose, so nothing else is retired or shown.
+ * Choosing a model of a removed provider login also ends the removal.
  */
 function mergeDiscovery({ config, exists, effectivePort, previous }, results, only) {
   const available = results.filter((result) => result.models);
+  if (only && Object.hasOwn(providerCommands, only.account) && config.connections) config.connections = withConnectionState(config.connections, { id: only.account, provider: only.account });
   const connectionOf = (model) => connectionForModel({ connections }, model).id;
   const connections = connectionsFromConfig(config);
   const answered = new Set(available.map((result) => result.connection?.id ?? result.provider));
@@ -312,7 +358,7 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results, on
       if (matches.length) {
         for (const old of matches) {
           delete old.discoveryHidden; // Restore matching routes hidden by remove or a previous discovery.
-          if (only) delete old.hidden; // Naming one model is an explicit choice.
+          if (only) delete old.hidden; // Naming a model is an explicit choice.
           if (!old.discovered) continue; // Preserve the settings of manual routes.
           for (const key of ['reasoningEfforts', 'contextWindow']) {
             delete old[key];

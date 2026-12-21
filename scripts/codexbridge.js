@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { withConfigLock } from './config-lock.js';
 import { publishInstallation, writeModelConfig } from './discover-models.js';
+import { ACCOUNT_ACTIONS, locateTool, manageAccounts, signIn } from './accounts.js';
 import { connectionForModel, connectionProblem, connectionsFromConfig } from '../src/connections.js';
 import { isModelSelectable, modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { nodeRuntime } from './node-runtime.js';
@@ -17,12 +18,16 @@ const MARKER = '# Managed by codexbridge.';
 const HELP = `Usage:
   codexbridge install     Install or reinstall the bridge service
   codexbridge add         Discover newly installed providers and refresh models
-  codexbridge add <account> <model>  Add one model a provider (claude, grok, antigravity) or named account offers
+  codexbridge add <account> <model>...  Add only these models of a provider (claude, grok, antigravity) or named account
   codexbridge list        List bridge model IDs and picker visibility
   codexbridge remove <name>  Hide a model ID or provider (claude, grok or antigravity) from the picker
   codexbridge hide <id>   Hide one model ID from the picker
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
+  codexbridge account add <claude|grok> <name>  Add a separate account with its own login
+  codexbridge account <enable|disable|remove> <account>  Turn an account on or off, or remove it
+  codexbridge sign-in <account>  Open the CLI's own sign-in for a provider or named account
+  codexbridge locate <path>  Use a CLI installed in an unusual place
   codexbridge start       Start the bridge and restore its Codex route
   codexbridge stop        Stop the bridge and restore Codex's direct ChatGPT route
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
@@ -66,6 +71,14 @@ function runScript(command) {
 // The number of arguments each command that changes one model or provider needs.
 const MODEL_COMMANDS = { remove: 1, hide: 1, show: 1, rename: 2 };
 
+/** Whether a command received the arguments it needs. The first one always names something. */
+function hasValidArguments(command, args) {
+  if (command === 'add') return args.length !== 1 && args.every((arg) => arg.trim());
+  if (command === 'account') return Object.hasOwn(ACCOUNT_ACTIONS, args[0] ?? '') && args.length === ACCOUNT_ACTIONS[args[0]] + 1;
+  const expected = ['sign-in', 'locate'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
+  return args.length === expected && (!expected || Boolean(args[0].trim()));
+}
+
 /** Lists the catalog or changes how the picker presents it. Changes run under the configuration lock. */
 function manageCatalog(command, configFile, name, newName) {
   let config;
@@ -96,6 +109,7 @@ function manageCatalog(command, configFile, name, newName) {
     const [model] = matches;
     const connection = connectionForModel({ connections }, model);
     if (connection.removed) throw new Error(connectionProblem(connection));
+    if (connection.disabled) throw new Error(`${connection.name} is turned off. Run codexbridge account enable ${connection.id} first.`);
     if (!hidden(model)) { console.log('The model is already shown in the picker.'); return; }
     // Naming one model is an explicit choice, so it also ends an explicit hidden flag.
     delete model.hidden;
@@ -130,8 +144,7 @@ async function main() {
   const [command = '--help', ...args] = process.argv.slice(2);
   // setup is also used by install.sh before any service or Codex-route mutation.
   if (command === 'setup' && args.length <= 1) { installCommand(args[0]); return; }
-  const expected = command === 'add' && args.length ? 2 : MODEL_COMMANDS[command] ?? 0;
-  if (args.length !== expected || (expected && !args[0].trim())) throw new Error(HELP);
+  if (!hasValidArguments(command, args)) throw new Error(HELP);
   if (['--help', '-h', 'help'].includes(command)) { console.log(HELP); return; }
   if (command === 'doctor' || command === 'status') {
     const { diagnose, serviceStatus } = await import('./doctor.js');
@@ -141,16 +154,19 @@ async function main() {
     return;
   }
   if (['install', 'start', 'stop', 'restart', 'uninstall'].includes(command)) { process.exitCode = await runScript(command); return; }
-  if (!['add', 'list', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
+  if (!['add', 'list', 'account', 'sign-in', 'locate', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');
   if (!fs.existsSync(configFile)) throw new Error('Bridge configuration not found. Run codexbridge install first.');
   if (command === 'list') { manageCatalog(command, configFile); return; }
+  if (command === 'sign-in') { process.exitCode = await signIn(configFile, args[0]); return; }
+  if (command === 'locate') { await withConfigLock(configFile, () => locateTool(configFile, args[0])); return; }
+  if (command === 'account') { await withConfigLock(configFile, () => manageAccounts(configFile, ...args)); return; }
   if (command !== 'add') { await withConfigLock(configFile, () => manageCatalog(command, configFile, ...args)); return; }
-  const only = args.length ? { account: args[0], model: args[1] } : undefined;
+  const only = args.length ? { account: args[0], models: args.slice(1) } : undefined;
   const result = await publishInstallation(configFile, undefined, { only });
   for (const warning of result.warnings) console.error(warning);
-  if (only) { console.log(`Added ${only.model}. Changes apply when Codex refreshes its model list.`); return; }
+  if (only) { console.log(`Added ${only.models.join(', ')}. Changes apply when Codex refreshes its model list.`); return; }
   for (const { provider, connection, count } of result.providers) console.log(`${connection ?? provider}: discovered ${count} models.`);
   console.log('Model catalog updated. Changes apply when Codex refreshes its model list.');
 }

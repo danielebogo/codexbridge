@@ -16,7 +16,7 @@ import { ResponsesStream, usageObject, rid } from './responsesStream.js';
 import { ClaudeSteer } from './claudeSteer.js';
 import { claudeCapabilities } from './claudeRunner.js';
 import { runNativeTurn, compactNativeSession, hasActiveNativeTurns, providerForModel, connectionState } from './providers.js';
-import { connectionForModel, connectionIdentity, connectionProblem, routeIdentity } from './connections.js';
+import { connectionForModel, connectionIdentity, connectionProblem, isProviderLogin, routeIdentity } from './connections.js';
 import { providerRegistry } from './providerRegistry.js';
 import { mergeCatalog, fallbackGptModel } from './catalog.js';
 import { findCodexResults, cancelWaitingCodexTurns, cancelCodexTurns, waitingCodexTurns, waitingCodexTurnsReferencedBy } from './codexTools.js';
@@ -177,7 +177,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         routeIdentities.set(model.slug, routeIdentity(routes, model));
       }
       // A deleted connection keeps refusing its old chats, so they never reach another account or OpenAI.
-      const deleted = known.filter(({ id }) => !routes.connections.some((connection) => connection.id === id)).map((connection) => ({ ...connection, removed: true }));
+      // A provider's own login is different: leaving the list means it is in normal use again.
+      const deleted = known.filter((old) => !isProviderLogin(old) && !routes.connections.some(({ id }) => id === old.id)).map((connection) => ({ ...connection, removed: true }));
       config = { ...config, ...routes, connections: [...routes.connections, ...deleted] }; // Existing native turns keep the configuration object and model they were admitted with.
       modelSnapshot = snapshot;
       log.info(`model catalog reloaded: ${models.map((model) => model.slug).join(', ')}`);

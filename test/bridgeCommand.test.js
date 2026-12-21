@@ -14,8 +14,8 @@ function fixture(t) {
   const bridgeHome = path.join(directory, 'bridge');
   for (const folder of [scripts, source, bin]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
-  for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js', 'config-lock.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
-  for (const name of ['connections.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
+  for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js', 'config-lock.js', 'accounts.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
+  for (const name of ['connections.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
   for (const name of ['install.sh', 'restart.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');
@@ -217,4 +217,164 @@ test('test_command_rename_rejectsANameAnotherVisibleModelUses', async (t) => {
 
   const free = await f.run(['rename', 'b', 'Old']);
   assert.equal(free.status, 0, free.stderr);
+});
+
+// Failure modes of managing accounts:
+// - A new account that reuses a login directory, an ID or a name already in use
+// - Turning an account off loses which models were shown, or breaks its chats
+// - A removed account comes back during discovery, or takes its routes away from old chats
+// - A removed login that returns with every model it had, instead of the chosen one
+// - Sign-in that writes to another account's login
+const readConfig = (f) => JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+const grokModel = (slug, extra) => ({ slug, displayName: slug, provider: 'grok', model: slug, discovered: true, ...extra });
+
+test('test_command_accountAdd_createsAPrivateSeparateLogin', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const first = await f.run(['account', 'add', 'grok', ' Caffè & Work ']);
+  assert.equal(first.status, 0, first.stderr);
+  const [account] = readConfig(f).connections;
+
+  assert.deepEqual(account, { id: 'grok-caffe-work', provider: 'grok', name: 'Caffè & Work', configDir: path.join(f.bridgeHome, 'accounts', 'grok-caffe-work') });
+  assert.equal(fs.statSync(account.configDir).mode & 0o777, 0o700);
+  assert.match(first.stdout, /codexbridge sign-in grok-caffe-work/);
+});
+
+test('test_command_accountAdd_neverReusesAnOldLoginDirectory', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  fs.mkdirSync(path.join(f.bridgeHome, 'accounts', 'grok-work'), { recursive: true });
+  fs.writeFileSync(path.join(f.bridgeHome, 'accounts', 'grok-work', 'auth.json'), 'old login');
+
+  const result = await f.run(['account', 'add', 'grok', 'Work']);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readConfig(f).connections[0].id, 'grok-work-2');
+});
+
+for (const [name, args, message] of [
+  ['usedName', ['grok', 'work'], /already uses the name/],
+  ['providerName', ['grok', 'Grok'], /already uses the name/],
+  ['emptyName', ['grok', ' '], /name/],
+  ['singleAccountProvider', ['antigravity', 'Second'], /does not support more than one account/],
+  ['apiProvider', ['openrouter', 'Router'], /claude or grok/],
+]) test(`test_command_accountAdd_${name}_explainsAndChangesNothing`, async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [], connections: [{ id: 'grok-work', provider: 'grok', name: 'Work', configDir: '/accounts/work' }] });
+  const before = fs.readFileSync(f.configFile, 'utf8');
+
+  const result = await f.run(['account', 'add', ...args]);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, message);
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), before);
+});
+
+test('test_command_accountDisable_keepsEachModelsChoiceForLater', async (t) => {
+  const f = fixture(t);
+  const models = [grokModel('grok-4.7'), grokModel('grok-5', { discoveryHidden: true })];
+  f.configure({ port: 18888, models });
+
+  const off = await f.run(['account', 'disable', 'grok']);
+  assert.equal(off.status, 0, off.stderr);
+  assert.match((await f.run(['list'])).stdout, /grok-4\.7\tgrok\thidden/);
+  const shown = await f.run(['show', 'grok-4.7']);
+  assert.match(shown.stderr, /turned off/);
+  const added = await f.run(['add', 'grok', 'grok-5'], { DISCOVERY_FIXTURE: twoGrokModels });
+  assert.match(added.stderr, /turned off/);
+  // Reinstalling must work even when the only provider was turned off on purpose.
+  const discovered = await f.run(['add'], { DISCOVERY_FIXTURE: twoGrokModels });
+  assert.equal(discovered.status, 0, discovered.stderr);
+  assert.deepEqual(readConfig(f).models, models);
+
+  const on = await f.run(['account', 'enable', 'grok']);
+  assert.equal(on.status, 0, on.stderr);
+  assert.deepEqual(readConfig(f).models, models);
+  assert.deepEqual(readConfig(f).connections, []);
+});
+
+test('test_command_accountRemove_providerLogin_returnsOnlyWithTheChosenModel', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [grokModel('grok-4.7'), grokModel('grok-5-mini')] });
+
+  const removed = await f.run(['account', 'remove', 'grok']);
+  assert.equal(removed.status, 0, removed.stderr);
+  const discovered = await f.run(['add'], { DISCOVERY_FIXTURE: twoGrokModels });
+  assert.equal(discovered.status, 0, discovered.stderr);
+  assert.doesNotMatch((await f.run(['list'])).stdout, /visible/);
+
+  const added = await f.run(['add', 'grok', 'grok-5-mini', 'grok-5'], { DISCOVERY_FIXTURE: twoGrokModels });
+
+  assert.equal(added.status, 0, added.stderr);
+  assert.deepEqual((await f.run(['list'])).stdout.trim().split('\n').slice(1), ['grok-4.7\tgrok\thidden', 'grok-5-mini\tgrok\tvisible', 'grok-5\tgrok\tvisible']);
+});
+
+test('test_command_accountRemove_usedAccount_keepsARefusalForItsChats', async (t) => {
+  const f = fixture(t);
+  const account = { id: 'grok-work', provider: 'grok', name: 'Work', configDir: path.join(f.bridgeHome, 'accounts', 'grok-work') };
+  f.configure({ port: 18888, models: [grokModel('work', { connection: 'grok-work' })], connections: [{ ...account, disabled: true }] });
+
+  const result = await f.run(['account', 'remove', 'grok-work']);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readConfig(f).connections, [{ ...account, removed: true }]);
+  assert.equal(readConfig(f).models.length, 1);
+  for (const command of ['enable', 'disable', 'remove']) assert.match((await f.run(['account', command, 'grok-work'])).stderr, /No account/);
+});
+
+test('test_command_accountRemove_unusedAccount_leavesNoEntryAndKeepsItsLogin', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'grok', 'Empty']);
+  await f.run(['account', 'add', 'grok', 'Signed in']);
+  const [empty, signedIn] = readConfig(f).connections;
+  fs.writeFileSync(path.join(signedIn.configDir, 'auth.json'), 'login');
+
+  for (const { id } of [empty, signedIn]) {
+    const result = await f.run(['account', 'remove', id]);
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  assert.deepEqual(readConfig(f).connections, []);
+  assert.equal(fs.existsSync(empty.configDir), false);
+  assert.equal(fs.existsSync(path.join(signedIn.configDir, 'auth.json')), true, 'a login is never deleted for the user');
+});
+
+test('test_command_signIn_usesOnlyTheChosenLogin', async (t) => {
+  const f = fixture(t);
+  const record = path.join(f.directory, 'sign-in.jsonl');
+  const work = path.join(f.directory, 'work-grok');
+  f.configure({ port: 18888, models: [], connections: [{ id: 'grok-work', provider: 'grok', name: 'Work', configDir: work }] });
+  const env = { DISCOVERY_FIXTURE: JSON.stringify({ record }), GROK_HOME: '', XAI_API_KEY: 'private' };
+
+  for (const account of ['grok-work', 'grok']) assert.equal((await f.run(['sign-in', account], env)).status, 0);
+  const missing = await f.run(['sign-in', 'claude'], env);
+  const unknown = await f.run(['sign-in', 'grok-other'], env);
+
+  const launches = fs.readFileSync(record, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(launches.map(({ args, account, apiKey }) => [args, account, apiKey]), [[['login'], work, false], [['login'], undefined, false]]);
+  assert.match(missing.stderr, /not found/);
+  assert.match(unknown.stderr, /No account/);
+});
+
+test('test_command_locate_savesOnlyASupportedExecutable', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  const before = fs.readFileSync(f.configFile, 'utf8');
+  const other = path.join(f.bin, 'other');
+  const plain = path.join(f.directory, 'claude');
+  fs.writeFileSync(other, '', { mode: 0o755 });
+  fs.writeFileSync(plain, '', { mode: 0o644 });
+
+  for (const [file, message] of [[other, /named claude, grok or agy/], [plain, /cannot be run/], ['grok', /complete path/]]) {
+    const refused = await f.run(['locate', file]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, message);
+  }
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), before);
+
+  const saved = await f.run(['locate', path.join(f.bin, 'grok')]);
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.equal(readConfig(f).grokPath, path.join(f.bin, 'grok'));
 });

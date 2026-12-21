@@ -51,9 +51,11 @@ export function modelsFromConfig(user) {
   return models;
 }
 
-/** Whether the picker offers a model. Hidden routes and those of removed connections still exist for older chats. */
+/** Whether the picker offers a model. Hidden routes and those of unavailable connections still exist for older chats. */
 export function isModelSelectable(config, model) {
-  return !model.hidden && !model.discoveryHidden && !connectionForModel(config, model).removed;
+  if (model.hidden || model.discoveryHidden) return false;
+  const { disabled, removed } = connectionForModel(config, model);
+  return !disabled && !removed;
 }
 
 /** Resolves the same provider executables for catalog reload and read-only diagnostics. */

@@ -645,8 +645,8 @@ test('test_appState_models_describeTheirRouteWithoutLoginPaths', async (t) => {
 
   const state = JSON.parse(stdout);
   assert.deepEqual(state.connections, [
-    { id: 'claude', provider: 'claude', name: 'Claude Code', method: 'cli', billing: 'subscription' },
-    { id: 'grok-work', provider: 'grok', name: 'Work', method: 'cli', billing: 'subscription' },
+    { id: 'claude', provider: 'claude', name: 'Claude Code', method: 'cli', billing: 'subscription', enabled: true },
+    { id: 'grok-work', provider: 'grok', name: 'Work', method: 'cli', billing: 'subscription', enabled: true },
   ]);
   assert.deepEqual(state.models, [
     { id: 'opus', name: 'Mine', originalName: 'Opus', provider: 'claude', model: 'claude-opus-5-5', visible: true, reasoning: false, images: true },
