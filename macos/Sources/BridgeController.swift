@@ -7,6 +7,9 @@ struct BridgeModel: Decodable, Identifiable {
     let name: String
     let provider: String
 
+    /// The named account it uses, or nil for the provider's default login.
+    var connection: String?
+
     /// The provider's own identifier, which the slug can differ from.
     let model: String
     let visible: Bool
@@ -31,6 +34,17 @@ struct BridgeSnapshot: Decodable {
     /// Why the model list is missing, when its configuration could not be read.
     let modelsError: String?
     let models: [BridgeModel]
+
+    /// Models shown in the Codex picker.
+    var addedModels: Set<DiscoveredModel.ID> {
+        Set(models.filter(\.visible).map {
+            .init(
+                provider: $0.provider,
+                connection: $0.connection,
+                model: $0.model
+            )
+        })
+    }
 }
 
 @MainActor
@@ -161,9 +175,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Whether launchd records an intentional stop.
     var stoppedByUser: Bool { snapshot?.enabled == false }
 
-    var addedModels: Set<DiscoveredModel.ID> {
-        Set((snapshot?.models ?? []).filter(\.visible).map { .init(provider: $0.provider, model: $0.model) })
-    }
+    var addedModels: Set<DiscoveredModel.ID> { snapshot?.addedModels ?? [] }
 
     var isModelListCurrent: Bool {
         guard operation == nil, let snapshot else { return false }

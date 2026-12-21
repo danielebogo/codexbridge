@@ -5,6 +5,9 @@ struct DiscoveredModel: Codable, Equatable {
         /// The CLI that offers the model, such as `claude` or `grok`.
         let provider: String
 
+        /// The named account that offers it, or nil for the provider's default login.
+        var connection: String?
+
         /// The provider's own model identifier.
         let model: String
     }

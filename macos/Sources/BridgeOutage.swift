@@ -18,6 +18,9 @@ struct BridgeOutage {
     /// Whether the user has been notified of the current outage.
     private(set) var reported: Bool
 
+    /// Whether a confirmed outage has not been seen to end. Unlike `isConfirmed`, a check that proves nothing keeps it.
+    private(set) var isOngoing = false
+
     /// Whether enough checks have failed in a row to be worth a notification.
     var isConfirmed: Bool { failures >= 2 }
 
@@ -33,6 +36,7 @@ struct BridgeOutage {
         switch health {
         case .unresponsive:
             failures += 1
+            if isConfirmed { isOngoing = true }
             guard isConfirmed, !reported else { return nil }
             return .began
         case .inconclusive:
@@ -41,6 +45,7 @@ struct BridgeOutage {
             return nil
         case .responding, .notExpected:
             failures = 0
+            isOngoing = false
             episode += 1
             guard reported else { return nil }
             reported = false
@@ -63,5 +68,6 @@ struct BridgeOutage {
     /// A reported outage stays reported until the bridge is seen answering or intentionally stopped.
     mutating func pause() {
         failures = 0
+        isOngoing = false
     }
 }

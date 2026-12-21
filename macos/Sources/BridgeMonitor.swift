@@ -20,6 +20,9 @@ final class BridgeMonitor: ObservableObject {
     /// New models waiting for the user to add or dismiss them.
     @Published private(set) var newModels: [DiscoveredModel]
 
+    /// Whether the bridge failed two checks in a row and has not been seen to recover.
+    @Published private(set) var isUnresponsive = false
+
     /// Runs the read-only checks.
     private let bridge: BridgeMonitoring
 
@@ -38,6 +41,7 @@ final class BridgeMonitor: ObservableObject {
     private var outage: BridgeOutage {
         didSet {
             if outage.reported != oldValue.reported { defaults.set(outage.reported, forKey: Self.outageKey) }
+            if outage.isOngoing != isUnresponsive { isUnresponsive = outage.isOngoing }
         }
     }
 

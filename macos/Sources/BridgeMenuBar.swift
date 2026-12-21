@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Presents the bridge controls from a status item and keeps them open during actions.
@@ -33,6 +34,12 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Closed with `close()`, because `performClose(_:)` refuses while a model list is open beside it.
     private let popover = NSPopover()
 
+    /// Marks the icon, or nil until the status item has its button.
+    private var statusDot: StatusDotView?
+
+    /// Keeps the icon in step with the bridge, the updater and the monitor.
+    private var indicatorUpdates: AnyCancellable?
+
     /// Observes clicks while the panel is open or a forwarded button action is pending.
     private var clickMonitors: [Any] = []
 
@@ -59,8 +66,8 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let icon = NSImage(named: "MenuBarIcon")
         icon?.accessibilityDescription = "Codex Bridge"
         button.image = icon
-        button.setAccessibilityLabel("Codex Bridge")
-        button.toolTip = "Codex Bridge"
+        statusDot = StatusDotView(over: button)
+        observeIndicator()
         button.target = self
         button.action = #selector(togglePopover)
         notifications.open = { [weak self] section in self?.openPanel(at: section) }
@@ -71,6 +78,37 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if restartNeeded { await bridge.restartAfterUpdate() }
             await updates.check(.launch)
         }
+    }
+
+    /// Redraws the icon whenever a state it shows changes.
+    private func observeIndicator() {
+        indicatorUpdates = Publishers.CombineLatest4(
+            monitor.$isUnresponsive,
+            bridge.$snapshot,
+            updates.$offer,
+            monitor.$newModels
+        )
+        .map { isUnresponsive, snapshot, offer, newModels in
+            let added = snapshot?.addedModels ?? []
+            return BridgeIndicator(
+                isUnresponsive: isUnresponsive,
+                isStopped: snapshot?.enabled == false,
+                hasUpdate: offer != nil,
+                newModels: newModels.filter { !added.contains($0.id) }.count
+            )
+        }
+        .removeDuplicates()
+        .sink { [weak self] in self?.show($0) }
+    }
+
+    /// Marks the icon and describes the same state in words.
+    private func show(_ indicator: BridgeIndicator?) {
+        guard let button = statusItem.button else { return }
+        let label = indicator?.label ?? "Codex Bridge"
+        statusDot?.indicator = indicator
+        button.appearsDisabled = indicator == .stopped
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
     }
 
     /// Ends unattended checks with the app. The bridge service keeps running.

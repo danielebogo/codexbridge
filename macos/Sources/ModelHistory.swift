@@ -2,7 +2,9 @@
 ///
 /// This is the app's own record. It never changes the bridge's model configuration.
 struct ModelHistory: Codable, Equatable {
-    /// Every model identifier ever reported, by provider. A provider's first catalog is its baseline.
+    /// Every model identifier ever reported, by account. An account's first catalog is its baseline.
+    ///
+    /// A provider's default login is stored under the provider's own name.
     private(set) var known: [String: Set<String>] = [:]
 
     /// New models the user has neither added nor dismissed.
@@ -20,17 +22,22 @@ struct ModelHistory: Codable, Equatable {
         var fresh: [DiscoveredModel] = []
         for catalog in catalogs where !catalog.models.isEmpty {
             let current = Set(catalog.models.map(\.model))
-            if let baseline = known[catalog.provider] {
+            let account = catalog.connection ?? catalog.provider
+            if let baseline = known[account] {
                 var found: Set<String> = []
                 for entry in catalog.models where !baseline.contains(entry.model) && found.insert(entry.model).inserted {
                     fresh.append(DiscoveredModel(
-                        id: .init(provider: catalog.provider, model: entry.model),
+                        id: .init(
+                            provider: catalog.provider,
+                            connection: catalog.connection,
+                            model: entry.model
+                        ),
                         name: entry.name
                     ))
                 }
             }
-            known[catalog.provider, default: []].formUnion(current)
-            unseen.removeAll { $0.id.provider == catalog.provider && !current.contains($0.id.model) }
+            known[account, default: []].formUnion(current)
+            unseen.removeAll { ($0.id.connection ?? $0.id.provider) == account && !current.contains($0.id.model) }
         }
         fresh.removeAll { added.contains($0.id) }
         unseen += fresh

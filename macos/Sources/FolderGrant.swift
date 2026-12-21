@@ -8,6 +8,9 @@ struct FolderGrant: Identifiable, Equatable, Sendable {
     /// The provider to which the grant applies.
     let provider: String
 
+    /// The named account it is limited to, or nil for the provider's default login.
+    var connection: String?
+
     /// Display-only path. Managing permissions must never open the protected folder.
     let folder: String
 

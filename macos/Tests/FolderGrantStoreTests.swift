@@ -14,11 +14,12 @@ struct FolderGrantStoreTests {
     private func fixture(
         _ name: String,
         provider: String = "claude",
-        thread: String = "null"
+        thread: String = "null",
+        connection: String? = nil
     ) throws -> URL {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let file = root.appendingPathComponent(String(repeating: name, count: 64) + ".json")
-        let json = #"{"provider":"\#(provider)","folder":"/Volumes/Example","threadId":\#(thread)}"#
+        let json = #"{"provider":"\#(provider)","folder":"/Volumes/Example","threadId":\#(thread)\#(connection.map { #","connection":"\#($0)""# } ?? "")}"#
         try Data(json.utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         return file
@@ -39,6 +40,22 @@ struct FolderGrantStoreTests {
         let remaining = try await store.grants()
 
         #expect(remaining.map(\.provider) == ["claude", "grok"])
+    }
+
+    /// Checks that two accounts of one provider are listed and revoked separately.
+    @Test func test_revoke_namedAccount_keepsTheDefaultLoginsGrant() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = FolderGrantStore(directory: root)
+        _ = try fixture("a")
+        _ = try fixture("b", connection: "claude-work")
+        let grants = try await store.grants()
+        let selected = try #require(grants.first { $0.connection == "claude-work" })
+
+        try await store.revoke(selected)
+        let remaining = try await store.grants()
+
+        #expect(grants.count == 2)
+        #expect(remaining.map(\.connection) == [nil])
     }
 
     @Test func test_revoke_keepsOtherGrants() async throws {

@@ -77,6 +77,7 @@ actor FolderGrantStore {
         return FolderGrant(
             id: name,
             provider: provider,
+            connection: json["connection"] as? String,
             folder: folder,
             threadId: json["threadId"] as? String
         )

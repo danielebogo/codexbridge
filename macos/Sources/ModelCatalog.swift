@@ -1,4 +1,4 @@
-/// The models one signed-in provider CLI reported. Providers that are not ready are left out.
+/// The models one signed-in provider account reported. Providers that are not ready are left out.
 struct ModelCatalog: Decodable, Equatable {
     /// A catalog entry as printed by `app-state.js catalogs`.
     struct Entry: Decodable, Equatable {
@@ -17,6 +17,9 @@ struct ModelCatalog: Decodable, Equatable {
 
     /// The provider that reported the catalog.
     let provider: String
+
+    /// The named account that reported it, or nil for the provider's default login.
+    var connection: String?
 
     /// Every model in the catalog.
     let models: [Entry]
