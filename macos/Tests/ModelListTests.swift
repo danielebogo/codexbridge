@@ -5,6 +5,7 @@ import Testing
 // - The same model on two accounts merged into one entry
 // - A dismissed model that can no longer be found
 // - A filter that hides matches in the alias or the account name
+// - A comparison of a single route, or one that leaves out a hidden route
 struct ModelListTests {
     /// Builds a configured model.
     private func route(
@@ -53,6 +54,23 @@ struct ModelListTests {
             offered: [offer("opus"), offer("haiku"), offer("fable"), offer("sonnet"), offer("fable", connection: "work")],
             new: [offer("fable"), offer("haiku")]
         )
+    }
+
+    @Test func test_comparison_severalRoutes_includesHiddenOnes() throws {
+        let routes = [
+            route("opus", model: "opus", alias: "Daily driver"),
+            route("work--opus", connection: "work", model: "opus", visible: false),
+            route("haiku", model: "haiku"),
+        ]
+
+        let comparison = try #require(RouteComparison(model: "opus", in: routes))
+
+        #expect(comparison.name == "OPUS")
+        #expect(comparison.routes.map(\.id) == ["opus", "work--opus"])
+        #expect(comparison.summary(isVisible: \.visible).hasPrefix("Available on 2 routes · 1 enabled."))
+        #expect(comparison.summary { _ in true }.contains("both enabled"))
+        #expect(comparison.summary { _ in false }.contains("none enabled"))
+        #expect(RouteComparison(model: "haiku", in: routes) == nil)
     }
 
     /// Filters the entries as Settings does.

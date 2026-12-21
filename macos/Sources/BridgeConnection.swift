@@ -36,6 +36,17 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     /// Whether it is the login the provider's own CLI uses by default.
     var isDefaultLogin: Bool { id == provider }
 
+    /// Who pays for it in words, or nil when this app does not know the type.
+    var billingName: String? {
+        switch billing {
+        case "subscription": return "Subscription"
+        case "metered": return "Metered"
+        case "credits": return "Credit"
+        case "free": return "Free"
+        default: return nil
+        }
+    }
+
     /// The method, or nil when this app does not know it.
     var knownMethod: Method? { Method(rawValue: method) }
 }

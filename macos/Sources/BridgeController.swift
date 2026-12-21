@@ -26,6 +26,11 @@ struct BridgeModel: Decodable, Identifiable {
     /// Tokens the model can take into account, or nil until the provider reports them.
     var contextWindow: Int?
 
+    /// The context window in thousands or millions of tokens.
+    var contextSummary: String? {
+        contextWindow?.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))
+    }
+
     /// The provider's identity for the model, shared with discovered models.
     var identity: DiscoveredModel.ID {
         .init(
@@ -413,6 +418,16 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     /// Whether models can be shown or hidden now. A choice made while another is applied waits for it.
     var canChangeVisibility: Bool { installation == .bundled && (operation == nil || isChangingVisibility) }
+
+    /// Whether one route can be shown or hidden now. An account that is turned off keeps all its models out.
+    func canChangeVisibility(of route: BridgeModel) -> Bool {
+        canChangeVisibility && isAccountEnabled(route.identity.account)
+    }
+
+    /// Whether an account offers its models to Codex. Unknown accounts do.
+    func isAccountEnabled(_ account: String) -> Bool {
+        connections.first { $0.id == account }.map(isEnabled) ?? true
+    }
 
     /// Whether picker choices are still being applied.
     private var isChangingVisibility: Bool { !requestedVisibility.isEmpty }

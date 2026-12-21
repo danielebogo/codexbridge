@@ -14,6 +14,9 @@ struct ModelsSettings: View {
     /// Whether the last refresh got no answer from any provider.
     @State private var refreshFailed = false
 
+    /// The model whose routes are being compared.
+    @State private var comparedModel: String?
+
     /// The services behind the observed objects.
     private let services: AppServices
 
@@ -49,6 +52,29 @@ struct ModelsSettings: View {
         }
         .padding(20)
         .frame(maxHeight: .infinity, alignment: .top)
+        .sheet(item: compared) { comparison in
+            RouteComparisonSheet(
+                comparison: comparison,
+                bridge: bridge
+            )
+        }
+    }
+
+    /// The open comparison, kept in step with the bridge. It closes when only one route is left.
+    private var compared: Binding<RouteComparison?> {
+        Binding {
+            comparedModel.flatMap { comparison(of: $0) }
+        } set: {
+            comparedModel = $0?.id
+        }
+    }
+
+    /// The routes to a model, or nil when there is nothing to compare.
+    private func comparison(of model: String) -> RouteComparison? {
+        RouteComparison(
+            model: model,
+            in: bridge.snapshot?.models ?? []
+        )
     }
 
     /// Everything that is configured or could be added.
@@ -176,6 +202,7 @@ struct ModelsSettings: View {
                         ModelRow(
                             entry: entry,
                             isDuplicate: duplicates.contains(entry.id),
+                            compare: entry.route.flatMap { comparison(of: $0.model) }.map { found in { comparedModel = found.id } },
                             bridge: bridge
                         )
                         if entry.id != entries.last?.id { Divider().padding(.leading, 12) }

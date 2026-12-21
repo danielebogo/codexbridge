@@ -11,6 +11,9 @@ struct ModelRow: View {
     /// Whether Codex can also reach the same model another way.
     let isDuplicate: Bool
 
+    /// Opens the comparison of the model's routes, or nil when there is only one.
+    let compare: (() -> Void)?
+
     /// Adds, shows, hides and renames the model.
     @ObservedObject var bridge: BridgeController
 
@@ -29,6 +32,14 @@ struct ModelRow: View {
                 HStack(spacing: 6) {
                     Text(entry.name).fontWeight(.medium)
                     if entry.isNew { StatusChip(text: "New", tint: .purple) }
+                    if let compare {
+                        Button(action: compare) {
+                            Image(systemName: "rectangle.split.2x1").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Compare the routes to this model")
+                        .accessibilityLabel("Compare the routes to \(entry.name)")
+                    }
                 }
                 Text(entry.identity.model)
                     .font(.system(size: 10.5, design: .monospaced))
@@ -95,8 +106,8 @@ struct ModelRow: View {
     /// Whether the switch can act now. Adding a model cannot wait behind another change, and an account that is
     /// turned off keeps all its models out.
     private var canToggle: Bool {
-        if let connection = bridge.connections.first(where: { $0.id == entry.identity.account }), !bridge.isEnabled(connection) { return false }
-        return entry.route == nil ? bridge.installation == .bundled && bridge.operation == nil : bridge.canChangeVisibility
+        if let route = entry.route { return bridge.canChangeVisibility(of: route) }
+        return bridge.isAccountEnabled(entry.identity.account) && bridge.installation == .bundled && bridge.operation == nil
     }
 
     /// How the bridge reaches the model. Only signed-in tools report catalogs before they are configured.
@@ -105,10 +116,8 @@ struct ModelRow: View {
         return connection.knownMethod
     }
 
-    /// The context window in thousands or millions of tokens.
-    private var context: String? {
-        entry.route?.contextWindow?.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))
-    }
+    /// The context window, or nil until the model is added.
+    private var context: String? { entry.route?.contextSummary }
 
     /// Dims what the model does not support, so the icons stay aligned.
     @ViewBuilder private var capabilities: some View {
