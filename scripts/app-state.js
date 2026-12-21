@@ -5,8 +5,9 @@ import path from 'node:path';
 import { discoverProviders } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
-import { connectionsFromConfig } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig } from '../src/connections.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
+import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
 
 const home = os.homedir();
 const directory = path.join(home, '.codex-claude-bridge');
@@ -21,6 +22,31 @@ function readConfig() {
     if (error.code === 'ENOENT') return null;
     throw new Error('The bridge model configuration could not be read.');
   }
+}
+
+/** Lists the provider logins some model uses, then every named connection. Login directories stay out. */
+function describeConnections(named, models) {
+  const used = models.map((model) => connectionForModel({ connections: named }, model));
+  const all = new Map([...used, ...named].map((connection) => [connection.id, connection]));
+  return [...all.values()].filter((connection) => !connection.removed)
+    .map(({ id, provider, name, method, billing }) => ({ id, provider, name, method, billing }));
+}
+
+/** Describes a route and what it supports, using the same defaults as the catalog Codex reads. */
+function describeModel(connections, model) {
+  const provider = providerRegistry[providerForModel(model)];
+  return {
+    id: model.slug,
+    name: model.alias ?? model.displayName,
+    originalName: model.displayName,
+    provider: providerForModel(model),
+    connection: model.connection, // Omitted for the provider's own login.
+    model: model.model ?? model.claudeModel,
+    visible: isModelSelectable({ connections }, model),
+    reasoning: (model.reasoningEfforts ?? provider.defaultEfforts).length > 0,
+    images: provider.inputModalities.includes('image'),
+    contextWindow: model.contextWindow ?? provider.contextWindow, // Omitted until the size is known.
+  };
 }
 
 try {
@@ -45,21 +71,17 @@ try {
   } else {
     const service = await serviceStatus();
     let models = [];
+    let connections = [];
     let modelsError;
     // A broken catalog must not hide the health of the service from the app's monitor.
     try {
       const config = readConfig() ?? { models: [] };
-      const connections = connectionsFromConfig(config);
-      models = modelsFromConfig(config).map((model) => ({
-        id: model.slug,
-        name: model.alias ?? model.displayName,
-        provider: model.provider ?? 'claude',
-        connection: model.connection, // Omitted for the provider's own login.
-        model: model.model ?? model.claudeModel,
-        visible: isModelSelectable({ connections }, model),
-      }));
+      const named = connectionsFromConfig(config);
+      const configured = modelsFromConfig(config);
+      connections = describeConnections(named, configured);
+      models = configured.map((model) => describeModel(named, model));
     } catch (error) { modelsError = error.message; }
-    console.log(JSON.stringify({ ...service, models, modelsError }));
+    console.log(JSON.stringify({ ...service, connections, models, modelsError }));
   }
 } catch (error) {
   console.error(error.message);

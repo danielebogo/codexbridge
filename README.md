@@ -135,6 +135,8 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge remove <name>` | Hide one model ID or all models for `claude`, `grok` or `antigravity` from the picker. Existing chats can still use those routes. |
 | `codexbridge hide <id>` | Hide one model ID from the picker, even when it is also a provider's name. Existing chats can still use its route. |
 | `codexbridge show <id>` | Show one hidden model ID in the picker again, without contacting providers. Also ends an explicit `hidden` flag on that model. |
+| `codexbridge add <account> <model>` | Add one model that `claude`, `grok`, `antigravity` or a named account offers, leaving other new and hidden models out. |
+| `codexbridge rename <id> <name>` | Change a model's name in the picker. An empty name (`""`) restores the original one. The model ID stays the same. |
 | `codexbridge stop` | Stop the macOS bridge, restore Codex's direct ChatGPT route, and keep it stopped until `codexbridge start` or `codexbridge install`. Restart Codex to hide bridge models. Interrupts in-flight turns. |
 | `codexbridge start` | Start a stopped bridge, verify it, and restore its Codex route. Leaves a running bridge alone. |
 | `codexbridge restart` | Reload the installed macOS LaunchAgent and wait for the bridge to respond. Interrupts in-flight turns. |

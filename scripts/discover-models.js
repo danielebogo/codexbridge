@@ -234,10 +234,12 @@ function modelsForConnection({ id, name }, models) {
 /**
  * Reads the catalog of each provider's own login, then of each named CLI account.
  * One that is not ready reports a warning instead of models. Names stay as the CLI reports them.
+ * With `options.only`, asks just the account that offers the wanted model.
  */
 export async function discoverProviders(config, options = {}) {
   const accounts = connectionsFromConfig(config).filter((connection) => connection.method === 'cli' && !connection.removed);
-  const targets = [...Object.keys(providerCommands).map((provider) => ({ provider })), ...accounts.map((connection) => ({ provider: connection.provider, connection }))];
+  const targets = [...Object.keys(providerCommands).map((provider) => ({ provider })), ...accounts.map((connection) => ({ provider: connection.provider, connection }))]
+    .filter(({ provider, connection }) => !options.only || options.only.account === (connection?.id ?? provider));
   return Promise.all(targets.map(async ({ provider, connection }) => {
     const source = { provider, ...(connection ? { connection } : {}) };
     const account = connection ? ` (${connection.name})` : '';
@@ -267,8 +269,18 @@ function readInstallation(configFile, port) {
 async function discoverInstallation(configFile, port, options) {
   const installation = readInstallation(configFile, port);
   const results = await discoverProviders(installation.config, options);
+  if (options.only) return { installation, results: [wantedModel(options.only, results)] };
   if (!results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok or Google Antigravity, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   return { installation, results };
+}
+
+/** Narrows one account's catalog to the model the user asked for. */
+function wantedModel({ account, model }, [result]) {
+  if (!result) throw new Error(`The account ${account} is not configured.`);
+  if (!result.models) throw new Error(result.warning);
+  const models = result.models.filter((entry) => entry.model === model);
+  if (!models.length) throw new Error(`${result.connection?.name ?? LABELS[result.provider]} does not offer ${model}.`);
+  return { ...result, models };
 }
 
 /** What out-of-date results are recognized by: provider executables, other settings and the catalog revision. */
@@ -276,8 +288,12 @@ function discoveryState({ config: { models, ...settings } }) {
   return settings;
 }
 
-/** Adds discovered models to a configuration. */
-function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
+/**
+ * Adds discovered models to a configuration.
+ *
+ * With `only`, the results hold a single model the user chose, so nothing else is retired or shown.
+ */
+function mergeDiscovery({ config, exists, effectivePort, previous }, results, only) {
   const available = results.filter((result) => result.models);
   const connectionOf = (model) => connectionForModel({ connections }, model).id;
   const connections = connectionsFromConfig(config);
@@ -287,7 +303,7 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
   const models = (exists || config.models !== undefined ? previous : previous.filter((model) => answered.has(connectionOf(model)))).map((model) => ({ ...model, ...(config.models === undefined ? { discovered: true } : {}) }));
   // A failed probe cannot confirm that a previously discovered model was retired.
   for (const model of models) {
-    if (model.discovered && (config.models === undefined || answered.has(connectionOf(model)))) model.discoveryHidden = true;
+    if (!only && model.discovered && (config.models === undefined || answered.has(connectionOf(model)))) model.discoveryHidden = true;
   }
   for (const result of available) {
     config[`${providerCommands[result.provider]}Path`] = result.executable;
@@ -296,6 +312,7 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
       if (matches.length) {
         for (const old of matches) {
           delete old.discoveryHidden; // Restore matching routes hidden by remove or a previous discovery.
+          if (only) delete old.hidden; // Naming one model is an explicit choice.
           if (!old.discovered) continue; // Preserve the settings of manual routes.
           for (const key of ['reasoningEfforts', 'contextWindow']) {
             delete old[key];
@@ -334,7 +351,7 @@ export async function publishInstallation(configFile, port, options = {}) {
     const published = await withConfigLock(configFile, () => {
       const current = readInstallation(configFile, port);
       if (!isDeepStrictEqual(discoveryState(current), discoveryState(installation))) return null;
-      const result = mergeDiscovery(current, results);
+      const result = mergeDiscovery(current, results, options.only);
       writeModelConfig(configFile, { ...result.config, catalogRevision: randomUUID() });
       return result;
     });

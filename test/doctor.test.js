@@ -626,3 +626,31 @@ test('app state reports service health even when the model configuration is unre
   assert.deepEqual(state.models, []);
   assert.equal(state.modelsError, 'The bridge model configuration could not be read.');
 });
+
+test('test_appState_models_describeTheirRouteWithoutLoginPaths', async (t) => {
+  const f = fixture(t);
+  fs.symlinkSync(f.env.CODEX_HOME, path.join(f.home, '.codex'));
+  fs.writeFileSync(f.configFile, JSON.stringify({
+    connections: [
+      { id: 'grok-work', provider: 'grok', name: 'Work', configDir: '/private-login/work' },
+      { id: 'grok-old', provider: 'grok', name: 'Old', configDir: '/private-login/old', removed: true },
+    ],
+    models: [
+      { slug: 'opus', displayName: 'Opus', alias: 'Mine', claudeModel: 'claude-opus-5-5', reasoningEfforts: [] },
+      { slug: 'work', displayName: 'Grok (Work)', provider: 'grok', model: 'grok-5', connection: 'grok-work' },
+    ],
+  }));
+
+  const { stdout } = await run(process.execPath, [path.join(checkout, 'scripts/app-state.js')], { env: { ...f.env, CODEX_HOME: '' } });
+
+  const state = JSON.parse(stdout);
+  assert.deepEqual(state.connections, [
+    { id: 'claude', provider: 'claude', name: 'Claude Code', method: 'cli', billing: 'subscription' },
+    { id: 'grok-work', provider: 'grok', name: 'Work', method: 'cli', billing: 'subscription' },
+  ]);
+  assert.deepEqual(state.models, [
+    { id: 'opus', name: 'Mine', originalName: 'Opus', provider: 'claude', model: 'claude-opus-5-5', visible: true, reasoning: false, images: true },
+    { id: 'work', name: 'Grok (Work)', originalName: 'Grok (Work)', provider: 'grok', connection: 'grok-work', model: 'grok-5', visible: true, reasoning: true, images: true, contextWindow: 256000 },
+  ]);
+  assert.doesNotMatch(stdout, /private-login/);
+});
