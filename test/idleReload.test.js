@@ -318,3 +318,55 @@ test('adding a provider hot loads its custom CLI path while another native turn 
   for (;;) { const chunk = await reader.read(); if (chunk.done) break; completed += new TextDecoder().decode(chunk.value); }
   assert.match(completed, /response.completed/);
 });
+
+// Failure modes: one account resumes another's session or inherits an API key, a live
+// connection moves to another login, and a deleted connection's chat is sent to OpenAI.
+test('test_connections_twoAccounts_stayIsolatedThroughSwitchEditAndDeletion', { timeout: 15000 }, async (t) => {
+  const upstreamRequests = [];
+  const upstream = http.createServer((req, res) => { upstreamRequests.push(req.url); res.end('{}'); });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const personal = { slug: 'claude-opus-5-5', displayName: 'Opus 5.5', claudeModel: 'claude-opus-5-5' };
+  const workModel = { slug: 'claude-work--claude-opus-5-5', displayName: 'Opus 5.5 (Work)', provider: 'claude', connection: 'claude-work', model: 'claude-opus-5-5' };
+  const connection = { id: 'claude-work', provider: 'claude', name: 'Work', configDir: '/accounts/work' };
+  const bridge = await startReloadBridge(t, 'tools', { models: [personal, workModel], connections: [connection] }, {
+    ANTHROPIC_API_KEY: 'ambient-key', CODEX_CLAUDE_BRIDGE_UPSTREAM: `http://127.0.0.1:${upstream.address().port}/backend-api/codex`,
+  });
+  const save = (config) => fs.writeFileSync(path.join(bridge.directory, 'config.json'), JSON.stringify(config));
+  const message = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+  const send = async (model, input) => {
+    const response = await fetch(bridge.url, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'two-accounts' },
+      body: JSON.stringify({ model, input, tools: [{ type: 'function', name: 'shell', parameters: { type: 'object', properties: {} } }] }),
+    });
+    const events = (await response.text()).split('\n').filter((line) => line.startsWith('data: {')).map((line) => JSON.parse(line.slice(6)));
+    return events.at(-1);
+  };
+  const calls = () => fs.readFileSync(bridge.fixtureLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+
+  const first = await send(personal.slug, [message('personal request')]);
+  const second = await send(workModel.slug, [message('personal request'), ...first.response.output, message('work request')]);
+  const history = [message('work request'), ...second.response.output, message('continue at work')];
+  await send(workModel.slug, history);
+
+  const [personalCall, workCall, resumedCall] = calls();
+  const marker = parseMarker(second.response.output.find((item) => item.encrypted_content).encrypted_content);
+  assert.equal(marker.connection, 'claude-work');
+  assert.equal(personalCall.configDir, null);
+  assert.equal(workCall.configDir, '/accounts/work');
+  assert.equal(workCall.hasApiKey, false);
+  assert.equal(workCall.args.includes('--resume'), false, 'another account must start its own session');
+  assert.equal(resumedCall.args[resumedCall.args.indexOf('--resume') + 1], marker.sid);
+  assert.equal(resumedCall.configDir, '/accounts/work');
+
+  save({ models: [personal, workModel], connections: [{ ...connection, configDir: '/accounts/other' }] });
+  await send(workModel.slug, history);
+  assert.equal(calls().at(-1).configDir, '/accounts/work', 'an edited login must not take over a live connection');
+
+  save({ models: [personal] });
+  const refused = await send(workModel.slug, history);
+  assert.equal(refused.type, 'response.failed');
+  assert.match(refused.response.error.message, /Work was removed/);
+  assert.equal(calls().length, 4);
+  assert.deepEqual(upstreamRequests, []);
+});

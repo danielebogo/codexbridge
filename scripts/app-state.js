@@ -5,7 +5,8 @@ import path from 'node:path';
 import { discoverProviders } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
-import { modelsFromConfig } from '../src/modelConfig.js';
+import { connectionsFromConfig } from '../src/connections.js';
+import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 
 const home = os.homedir();
 const directory = path.join(home, '.codex-claude-bridge');
@@ -35,8 +36,9 @@ try {
     // Metadata only, and never written back: new models stay out of the picker until the user adds them.
     const results = await discoverProviders(readConfig() ?? {}, { home });
     console.log(JSON.stringify({
-      catalogs: results.filter((result) => result.models).map(({ provider, models }) => ({
+      catalogs: results.filter((result) => result.models).map(({ provider, connection, models }) => ({
         provider,
+        connection: connection?.id, // Omitted for the provider's own login.
         models: models.map(({ model, displayName }) => ({ model, name: displayName })),
       })),
     }));
@@ -46,12 +48,15 @@ try {
     let modelsError;
     // A broken catalog must not hide the health of the service from the app's monitor.
     try {
-      models = modelsFromConfig(readConfig() ?? { models: [] }).map((model) => ({
+      const config = readConfig() ?? { models: [] };
+      const connections = connectionsFromConfig(config);
+      models = modelsFromConfig(config).map((model) => ({
         id: model.slug,
-        name: model.displayName,
+        name: model.alias ?? model.displayName,
         provider: model.provider ?? 'claude',
+        connection: model.connection, // Omitted for the provider's own login.
         model: model.model ?? model.claudeModel,
-        visible: !(model.hidden || model.discoveryHidden),
+        visible: isModelSelectable({ connections }, model),
       }));
     } catch (error) { modelsError = error.message; }
     console.log(JSON.stringify({ ...service, models, modelsError }));

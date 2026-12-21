@@ -1,20 +1,17 @@
 // Provider dispatch reuses native process/tool lifecycle while keeping CLI protocols and durable sessions separate.
 import { acpAdapterPath, runClaudeTurn, compactSession, hasActiveClaudeTurns } from './claudeRunner.js';
-import { fastModelForRoute, providerCommands } from './modelConfig.js';
+import { connectionForModel, connectionProblem } from './connections.js';
+import { fastModelForRoute } from './modelConfig.js';
+import { providerForModel, providerRegistry } from './providerRegistry.js';
+
+export { providerForModel };
 
 // Failure modes: unsupported provider, missing native model, foreign session ownership,
 // and a Grok fork compaction that cannot safely mutate its parent's native session.
-export function providerForModel(model) {
-  const provider = model.provider ?? 'claude';
-  if (typeof provider !== 'string' || !Object.hasOwn(providerCommands, provider)) throw new Error(`Unsupported provider: ${provider}.`);
-  return provider;
-}
-
-/** Leaves existing Claude state keys intact and isolates other providers even when native IDs coincide. */
-export function providerState(state, provider) {
-  if (provider === 'claude') return state;
-  providerForModel({ provider });
-  const key = (sid) => sid == null ? sid : `${provider}:${sid}`;
+/** Leaves existing Claude state keys intact and isolates other connections even when native IDs coincide. */
+export function connectionState(state, connection) {
+  if (connection === 'claude') return state;
+  const key = (sid) => sid == null ? sid : `${connection}:${sid}`;
   return {
     file: state.file,
     isLatestTurn: (sid, turnId) => state.isLatestTurn(key(sid), turnId),
@@ -27,9 +24,20 @@ export function providerState(state, provider) {
   };
 }
 
+/** Points a named account at its own login, without ambient credentials that would bill another one. */
+function accountEnvironment({ provider, configDir }) {
+  if (!configDir) return {};
+  const { accountVariable, accountOverrides } = providerRegistry[provider];
+  return { ...Object.fromEntries(accountOverrides.map((key) => [key, undefined])), [accountVariable]: configDir };
+}
+
 /** Adapts only the executable, environment and model; auth, streaming and bounded admission remain shared. */
 export function nativeRuntime(config, modelCfg, serviceTier) {
-  const provider = providerForModel(modelCfg);
+  const connection = connectionForModel(config, modelCfg);
+  const problem = connectionProblem(connection);
+  if (problem) throw new Error(problem);
+  const { provider } = connection;
+  const account = accountEnvironment(connection);
   const model = modelCfg.model ?? modelCfg.claudeModel;
   if (typeof model !== 'string' || !model.trim()) throw new Error(`Missing native model for ${provider} route ${modelCfg.slug}.`);
   const fastModel = fastModelForRoute(config.models, modelCfg);
@@ -41,11 +49,13 @@ export function nativeRuntime(config, modelCfg, serviceTier) {
     config: {
       ...config,
       nativeProvider: provider,
+      nativeConnection: connection.id,
+      ...(connection.configDir ? { nativeEnvironment: { ...config.nativeEnvironment, ...account } } : {}),
       ...(provider !== 'claude' ? {
         claudePath: acpAdapterPath,
         nativeEnvironment: provider === 'antigravity'
           ? { CODEX_BRIDGE_PROVIDER: provider, CODEX_BRIDGE_AGY_PATH: config.agyPath || 'agy' }
-          : { CODEX_BRIDGE_PROVIDER: provider, CODEX_BRIDGE_GROK_PATH: config.grokPath || 'grok' },
+          : { CODEX_BRIDGE_PROVIDER: provider, CODEX_BRIDGE_GROK_PATH: config.grokPath || 'grok', ...account },
       } : {}),
     },
     modelCfg: { ...modelCfg, claudeModel: fast ? fastModel : model, speedArgs },
@@ -54,7 +64,7 @@ export function nativeRuntime(config, modelCfg, serviceTier) {
 
 export function runNativeTurn({ nativeSlots, ...args }) {
   const runtime = nativeRuntime(args.config, args.modelCfg, args.serviceTier);
-  const state = providerState(args.state, runtime.config.nativeProvider);
+  const state = connectionState(args.state, runtime.config.nativeConnection);
   return nativeSlots.run(
     (nativeDone) => runClaudeTurn({ ...args, ...runtime, state, nativeDone }),
     (message) => args.stream.fail(message, 'server_error'),

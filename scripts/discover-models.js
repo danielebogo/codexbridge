@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { connectionForModel, connectionsFromConfig, routeSlug } from '../src/connections.js';
+import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
 import { withConfigLock } from './config-lock.js';
@@ -62,6 +64,8 @@ async function probe(executable, args, options, onMessage, initial) {
       for (const key of Object.keys(env)) {
         if (key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_') || ['CLAUDE_CONFIG_DIR', 'CLAUDECODE'].includes(key)) delete env[key];
       }
+      const { provider, configDir } = options.connection ?? {};
+      if (configDir) env[providerRegistry[provider].accountVariable] = configDir;
       try { child = spawn(...providerCommand(executable, args), { cwd, env: options.agy ? antigravityEnvironment(env) : env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { return reject(new Error(unavailable)); }
       if (!child.pid) {
@@ -222,13 +226,25 @@ function findExecutable(provider, config, options) {
   return null;
 }
 
-/** Reads each ready provider's catalog. A provider that is not ready reports a warning instead of models. */
+/** Gives a named account's models their own routes and tells them apart in the picker. */
+function modelsForConnection({ id, name }, models) {
+  return models.map((model) => ({ ...model, slug: routeSlug(id, model.model), displayName: `${model.displayName} (${name})`, connection: id }));
+}
+
+/**
+ * Reads the catalog of each provider's own login, then of each named CLI account.
+ * One that is not ready reports a warning instead of models. Names stay as the CLI reports them.
+ */
 export async function discoverProviders(config, options = {}) {
-  return Promise.all(Object.keys(providerCommands).map(async (provider) => {
+  const accounts = connectionsFromConfig(config).filter((connection) => connection.method === 'cli' && !connection.removed);
+  const targets = [...Object.keys(providerCommands).map((provider) => ({ provider })), ...accounts.map((connection) => ({ provider: connection.provider, connection }))];
+  return Promise.all(targets.map(async ({ provider, connection }) => {
+    const source = { provider, ...(connection ? { connection } : {}) };
+    const account = connection ? ` (${connection.name})` : '';
     const executable = findExecutable(provider, config, options);
-    if (!executable) return { provider, warning: `${LABELS[provider]} CLI not found; skipped.` };
-    try { return { provider, executable, models: await discoverProvider(provider, executable, options) }; }
-    catch (error) { return { provider, warning: error.message }; }
+    if (!executable) return { ...source, warning: `${LABELS[provider]}${account} CLI not found; skipped.` };
+    try { return { ...source, executable, models: await discoverProvider(provider, executable, { ...options, connection }) }; }
+    catch (error) { return { ...source, warning: `${error.message}${account}` }; }
   }));
 }
 
@@ -263,18 +279,20 @@ function discoveryState({ config: { models, ...settings } }) {
 /** Adds discovered models to a configuration. */
 function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
   const available = results.filter((result) => result.models);
-  const providers = new Set(available.map((result) => result.provider));
+  const connectionOf = (model) => connectionForModel({ connections }, model).id;
+  const connections = connectionsFromConfig(config);
+  const answered = new Set(available.map((result) => result.connection?.id ?? result.provider));
   // Existing implicit defaults are real routes too. Retain them during migration;
   // on a fresh installation only list providers that answered successfully.
-  const models = (exists || config.models !== undefined ? previous : previous.filter((model) => providers.has(model.provider ?? 'claude'))).map((model) => ({ ...model, ...(config.models === undefined ? { discovered: true } : {}) }));
+  const models = (exists || config.models !== undefined ? previous : previous.filter((model) => answered.has(connectionOf(model)))).map((model) => ({ ...model, ...(config.models === undefined ? { discovered: true } : {}) }));
   // A failed probe cannot confirm that a previously discovered model was retired.
   for (const model of models) {
-    if (model.discovered && (config.models === undefined || providers.has(model.provider ?? 'claude'))) model.discoveryHidden = true;
+    if (model.discovered && (config.models === undefined || answered.has(connectionOf(model)))) model.discoveryHidden = true;
   }
   for (const result of available) {
     config[`${providerCommands[result.provider]}Path`] = result.executable;
-    for (const model of result.models) {
-      const matches = models.filter((old) => (old.provider ?? 'claude') === model.provider && (old.model ?? old.claudeModel) === model.model);
+    for (const model of result.connection ? modelsForConnection(result.connection, result.models) : result.models) {
+      const matches = models.filter((old) => connectionOf(old) === connectionOf(model) && (old.model ?? old.claudeModel) === model.model);
       if (matches.length) {
         for (const old of matches) {
           delete old.discoveryHidden; // Restore matching routes hidden by remove or a previous discovery.
@@ -294,7 +312,7 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results) {
   config.port = effectivePort;
   config.models = models;
   modelsFromConfig(config);
-  return { config, warnings: results.filter((result) => result.warning).map((result) => result.warning), providers: available.map((result) => ({ provider: result.provider, count: result.models.length, executable: result.executable })) };
+  return { config, warnings: results.filter((result) => result.warning).map((result) => result.warning), providers: available.map((result) => ({ provider: result.provider, ...(result.connection ? { connection: result.connection.id } : {}), count: result.models.length, executable: result.executable })) };
 }
 
 /** Validates and prepares an installation without changing installed files. */

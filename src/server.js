@@ -15,7 +15,9 @@ import { parseCodexRequest, buildClaudeUserMessage, sanitizeInputForOpenAI, make
 import { ResponsesStream, usageObject, rid } from './responsesStream.js';
 import { ClaudeSteer } from './claudeSteer.js';
 import { claudeCapabilities } from './claudeRunner.js';
-import { runNativeTurn, compactNativeSession, hasActiveNativeTurns, providerForModel, providerState } from './providers.js';
+import { runNativeTurn, compactNativeSession, hasActiveNativeTurns, providerForModel, connectionState } from './providers.js';
+import { connectionForModel, connectionIdentity, connectionProblem, routeIdentity } from './connections.js';
+import { providerRegistry } from './providerRegistry.js';
 import { mergeCatalog, fallbackGptModel } from './catalog.js';
 import { findCodexResults, cancelWaitingCodexTurns, cancelCodexTurns, waitingCodexTurns, waitingCodexTurnsReferencedBy } from './codexTools.js';
 import { diagnostics, diagnosticsSnapshot, logLifecycle, startResourceMonitor } from './diagnostics.js';
@@ -150,7 +152,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   const log = makeLogger(config.logLevel);
   const debugDump = config.debugDumpDir ? createDebugDumper(config.debugDumpDir) : null;
   const claudeSlugs = new Map(config.models.map((m) => [m.slug, m]));
-  let modelSnapshot = JSON.stringify({ models: config.models, claudePath: config.claudePath, grokPath: config.grokPath, agyPath: config.agyPath });
+  const routeIdentities = new Map(config.models.map((model) => [model.slug, routeIdentity(config, model)]));
+  let modelSnapshot = JSON.stringify({ models: config.models, claudePath: config.claudePath, grokPath: config.grokPath, agyPath: config.agyPath, connections: config.connections });
   let warnedInvalidModels = false;
   function refreshModels() {
     if (initialConfig) return; // An explicitly supplied embedded/test configuration stays owned by its caller.
@@ -160,12 +163,22 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       const snapshot = JSON.stringify(routes);
       warnedInvalidModels = false;
       if (snapshot === modelSnapshot) return;
-      for (const model of models) {
-        const previous = claudeSlugs.get(model.slug);
-        if (previous && providerForModel(previous) !== providerForModel(model)) throw new Error('A live model slug cannot change provider. Use a new slug.');
+      const known = config.connections ?? [];
+      for (const connection of routes.connections) {
+        const previous = known.find(({ id }) => id === connection.id);
+        if (previous && connectionIdentity(previous) !== connectionIdentity(connection)) throw new Error('A live connection cannot change account or endpoint. Use a new connection.');
       }
-      for (const model of models) claudeSlugs.set(model.slug, model); // Retain removed routes so an existing chat or waiting tool result still reaches Claude.
-      config = { ...config, ...routes }; // Existing native turns keep the configuration object and model they were admitted with.
+      for (const model of models) {
+        const previous = routeIdentities.get(model.slug);
+        if (previous && previous !== routeIdentity(routes, model)) throw new Error('A live model slug cannot change provider or connection. Use a new slug.');
+      }
+      for (const model of models) {
+        claudeSlugs.set(model.slug, model); // Retain removed routes so an existing chat or waiting tool result still reaches Claude.
+        routeIdentities.set(model.slug, routeIdentity(routes, model));
+      }
+      // A deleted connection keeps refusing its old chats, so they never reach another account or OpenAI.
+      const deleted = known.filter(({ id }) => !routes.connections.some((connection) => connection.id === id)).map((connection) => ({ ...connection, removed: true }));
+      config = { ...config, ...routes, connections: [...routes.connections, ...deleted] }; // Existing native turns keep the configuration object and model they were admitted with.
       modelSnapshot = snapshot;
       log.info(`model catalog reloaded: ${models.map((model) => model.slug).join(', ')}`);
     } catch {
@@ -318,10 +331,19 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       res.end(JSON.stringify({ error: previousResponseError(body.previous_response_id) }));
       return;
     }
-    const provider = providerForModel(modelCfg);
-    const nativeState = providerState(state, provider);
+    const connection = connectionForModel(config, modelCfg);
+    const problem = connectionProblem(connection);
+    if (problem) {
+      const stream = new ResponsesStream(res, { model: body.model });
+      stream.begin();
+      stream.fail(problem);
+      return;
+    }
+    const { provider } = connection;
+    const { nativeFork } = providerRegistry[provider];
+    const nativeState = connectionState(state, connection.id);
     const isLatest = (sid, turnId) => nativeState.isLatestTurn(sid, turnId);
-    const parse = (ownsMarker = isLatest, resumeAfter = null) => parseCodexRequest(body, ownsMarker, (sid) => nativeState.agentMessageIds(sid), { provider, resumeAfter });
+    const parse = (ownsMarker = isLatest, resumeAfter = null) => parseCodexRequest(body, ownsMarker, (sid) => nativeState.agentMessageIds(sid), { provider, connection: connection.id, resumeAfter });
     let parsed = parse();
     // Log request structure, never prompt text or credentials, when tracing missing side-chat context.
     log.debug(`${provider} request shape ${JSON.stringify({ keys: Object.keys(body), inputCount: Array.isArray(body.input) ? body.input.length : 0, sandboxMode: parsed.sandboxMode, hasCwd: Boolean(parsed.cwd), hasResume: Boolean(parsed.resume) })}`);
@@ -330,15 +352,15 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     const threadId = requestThreadId(req.headers, body);
     const owner = parsed.marker ? nativeState.ownerThread(parsed.marker.sid) : null;
     const differentSessionOwner = Boolean(owner && threadId && owner !== threadId); // Compaction also uses inherited markers that are no longer the parent's latest turn.
-    if (provider === 'grok' && differentSessionOwner && !parsed.hasCompactionTrigger) parsed = parse(() => false); // Grok ACP has no fork operation: replay this fork into a new native session without mutating its parent.
+    if (!nativeFork && differentSessionOwner && !parsed.hasCompactionTrigger) parsed = parse(() => false); // Grok ACP has no fork operation: replay this fork into a new native session without mutating its parent.
     parsed.threadId = threadId;
     const turnId = codexTurnId(req.headers, body);
     parsed.codexTurnId = typeof turnId === 'string' ? turnId : crypto.randomUUID();
-    parsed.fork = provider !== 'grok' && Boolean(parsed.resume && differentSessionOwner);
+    parsed.fork = nativeFork && Boolean(parsed.resume && differentSessionOwner);
     const stream = new ResponsesStream(res, { model: body.model });
 
     // Codex ran tools a waiting Claude turn asked for: that same Claude process continues in this response.
-    const results = findCodexResults(body.input, threadId, provider);
+    const results = findCodexResults(body.input, threadId, connection.id);
     if (results && !parsed.hasCompactionTrigger) { // A compact request may contain the just-finished tool result; resuming normal work here gives Codex zero compaction items.
       stream.begin();
       results.turn.resume(stream, results, turnId);
@@ -394,7 +416,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
           newSid = r.sessionId;
         }
         const turnId = rid('t');
-        stream.compaction(newSid ? makeMarker(newSid, turnId, provider) : 'ccb:v1:none:none');
+        stream.compaction(newSid ? makeMarker(newSid, turnId, provider, connection.id) : 'ccb:v1:none:none');
         if (newSid) nativeState.recordTurn(newSid, turnId, parsed.threadId, nativeState.agentMessageIds(sid)); // Compaction does not deliver new messages, and a fork inherits only IDs already received by its parent.
         stream.complete(usageObject());
         return;
@@ -631,7 +653,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         },
       };
       const hasCompactionTrigger = Array.isArray(body.input) && body.input.some((item) => item?.type === 'compaction_trigger');
-      const isContinuation = !hasCompactionTrigger && findCodexResults(body.input, threadId, providerForModel(modelCfg));
+      const isContinuation = !hasCompactionTrigger && findCodexResults(body.input, threadId, connectionForModel(config, modelCfg).id);
       const rejectCapacity = () => {
         sendWebSocket(client, JSON.stringify({ type: 'error', status: 503, error: { message: 'Bridge Claude turn capacity reached; retry after another turn completes.' } }), false);
       };
@@ -1040,7 +1062,7 @@ const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpa
 if (isMain) {
   const runtime = checkoutRevision(fileURLToPath(new URL('..', import.meta.url)));
   const { server, log, config, state } = createBridge(undefined, undefined, runtime);
-  for (const provider of new Set(config.models.map(providerForModel))) {
+  for (const provider of new Set(config.models.map(providerForModel).filter((id) => Object.hasOwn(providerCommands, id)))) {
     const key = `${providerCommands[provider]}Path`;
     claudeCapabilities(config[key], provider).then((caps) => {
       if (!caps.ok) log.error(`${provider} CLI not found at "${config[key]}" — set ${key} in ${BRIDGE_HOME}/config.json`);

@@ -4,8 +4,9 @@ import path from 'node:path';
 
 // Each permission is independent. Deleting its file from the menu bar takes
 // effect at the next handoff, without restarting the bridge or rewriting a list.
-function location(home, provider, folder, threadId) {
-  const record = JSON.stringify({ provider, folder, threadId });
+// A default connection is named after its provider and keeps the original record format.
+function location({ home, provider, connection = provider }, folder, threadId) {
+  const record = JSON.stringify({ provider, folder, threadId, ...(connection === provider ? {} : { connection }) });
   const key = createHash('sha256').update(record).digest('hex');
   const directory = path.join(home, 'folder-grants');
   return { directory, file: path.join(directory, key + '.json'), record };
@@ -16,8 +17,9 @@ function privateDirectory(directory) {
   return stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077);
 }
 
-function matches(home, provider, folder, threadId) {
-  const { directory, file, record } = location(home, provider, folder, threadId);
+function matches(scope, folder, threadId) {
+  const { home } = scope;
+  const { directory, file, record } = location(scope, folder, threadId);
   try {
     if (!privateDirectory(home) || !privateDirectory(directory)) return false;
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -34,13 +36,15 @@ function matches(home, provider, folder, threadId) {
   }
 }
 
-export function hasGrant({ home, provider, threadId }, folder) {
-  return Boolean(home && threadId && (matches(home, provider, folder, null) || matches(home, provider, folder, threadId)));
+export function hasGrant(scope, folder) {
+  const { home, threadId } = scope;
+  return Boolean(home && threadId && (matches(scope, folder, null) || matches(scope, folder, threadId)));
 }
 
-export function saveGrant({ home, provider, threadId }, folder, scope) {
+export function saveGrant(owner, folder, scope) {
+  const { home, threadId } = owner;
   if (!home || !threadId || !path.isAbsolute(folder) || !privateDirectory(home)) throw new Error('Invalid folder permission scope.');
-  const { directory, file, record } = location(home, provider, folder, scope === 'chat' ? threadId : null);
+  const { directory, file, record } = location(owner, folder, scope === 'chat' ? threadId : null);
   fs.mkdirSync(directory, { mode: 0o700, recursive: true });
   if (!privateDirectory(directory) || Buffer.byteLength(record) > 65536) throw new Error('Invalid folder permission storage.');
   const temporary = path.join(directory, '.' + randomUUID());

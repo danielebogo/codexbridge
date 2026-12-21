@@ -29,7 +29,7 @@ process.stdin.on('end', () => {
     const grandchild = spawn(process.execPath, ['-e', "process.on('SIGINT',()=>{});process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' });
     grandchildPid = grandchild.pid;
   }
-  if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, sid, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, pid: process.pid, grandchildPid }) + '\n');
+  if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, sid, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, hasApiKey: 'ANTHROPIC_API_KEY' in process.env, pid: process.pid, grandchildPid }) + '\n');
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 
   if (args.includes('/compact') || stdin.startsWith('/compact ')) {

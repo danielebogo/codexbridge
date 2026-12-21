@@ -159,6 +159,7 @@ export async function runClaudeTurn({
   steerAttempt, replayWithoutResume, resources, watchTurnEnd, nativeDone,
 }) {
   const provider = config.nativeProvider ?? 'claude';
+  const connection = config.nativeConnection ?? provider;
   const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
   const google = provider === 'antigravity';
   const providerNote = (text) => provider === 'claude' ? text
@@ -198,7 +199,7 @@ export async function runClaudeTurn({
   // A side-chat fork only reads the parent's session and writes a new one, so it must not queue behind the parent's running turn.
   // Bug fixed 2026-09-25: a new Opus side chat sat at "Thinking 0s" until its parent's long typecheck turn finished.
   // A real Claude Code fork taken while the parent ran a 40-second foreground command worked, and the parent then finished normally.
-  const lockKey = `${provider}:${parsed.resume && !parsed.fork ? parsed.resume.sid : rid(parsed.fork ? 'fork_' : 'new_')}`;
+  const lockKey = `${connection}:${parsed.resume && !parsed.fork ? parsed.resume.sid : rid(parsed.fork ? 'fork_' : 'new_')}`;
   if (sessionLocks.has(lockKey)) log.info(`claude session ${lockKey} is busy; this turn waits for the running one`); // The "claude turn" line only appears once the wait ends.
   await withSessionLock(lockKey, async () => {
     if (stream.res.destroyed || stream.res.writableEnded) return; // A request stopped while queued must not start a paid turn or run tools after the previous turn releases this session.
@@ -296,7 +297,7 @@ export async function runClaudeTurn({
     const queuedCodexCalls = [];
     const nextCalls = process.platform === 'darwin'
       ? folderAccess(workspace.isolated ? parsed.cwd : null, provider, parsed.threadId ? questionTool : null, {
-          threadId: parsed.threadId, home: state.file && path.dirname(state.file),
+          threadId: parsed.threadId, home: state.file && path.dirname(state.file), connection,
         })
       : queue => queue.splice(0);
     let codexToolServer = null;
@@ -515,6 +516,7 @@ export async function runClaudeTurn({
     const turn = {
       id: nativeTurnId,
       provider,
+      connection,
       threadId: parsed.threadId,
       agentMessageIds: new Set(parsed.agentMessageIds),
       // Codex sent the results: continue this same Claude process in Codex's new response.
@@ -596,7 +598,7 @@ export async function runClaudeTurn({
       if (!ctx.sid) return null;
       const turnId = rid('t');
       state.recordTurn(ctx.sid, turnId, parsed.threadId, [...turn.agentMessageIds]);
-      return makeMarker(ctx.sid, turnId, provider);
+      return makeMarker(ctx.sid, turnId, provider, connection);
     }
 
     let handoffTimer = null;

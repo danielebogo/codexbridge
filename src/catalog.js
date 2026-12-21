@@ -1,4 +1,5 @@
-import { fastModelForRoute } from './modelConfig.js';
+import { fastModelForRoute, isModelSelectable } from './modelConfig.js';
+import { providerForModel, providerRegistry } from './providerRegistry.js';
 
 const FAST_TIER = { id: 'priority', name: 'Fast', description: 'Faster responses using the provider’s Fast mode and applicable usage rates.' };
 
@@ -32,20 +33,18 @@ export function claudeEntries(config, state, template, maxPriority = 0) {
   const base = template || FALLBACK_TEMPLATE;
   return config.models.map((m, i) => {
     const entry = structuredClone(base);
-    const isGrok = m.provider === 'grok';
+    const provider = providerRegistry[providerForModel(m)];
     const supportsFast = Boolean(fastModelForRoute(config.models, m));
-    const supported = m.reasoningEfforts ?? (m.provider === 'antigravity' ? [] : undefined);
-    const efforts = supported === undefined
-      ? EFFORT_LEVELS.filter((level) => !isGrok || level.effort !== 'max')
-      : EFFORT_LEVELS.filter((level) => supported.includes(level.effort));
-    const contextWindow = state.contextWindow(m.slug) || m.contextWindow || (isGrok ? 256000 : config.defaultContextWindow);
+    const supported = m.reasoningEfforts ?? provider.defaultEfforts;
+    const efforts = EFFORT_LEVELS.filter((level) => supported.includes(level.effort));
+    const contextWindow = state.contextWindow(m.slug) || m.contextWindow || provider.contextWindow || config.defaultContextWindow;
     Object.assign(entry, {
       slug: m.slug,
-      display_name: m.displayName,
+      display_name: m.alias ?? m.displayName,
       description: m.description,
       default_reasoning_level: efforts.find((level) => level.effort === m.defaultEffort)?.effort || efforts.find((level) => level.effort === 'high')?.effort || efforts[0]?.effort || 'none',
       supported_reasoning_levels: efforts,
-      visibility: m.hidden || m.discoveryHidden ? 'hide' : 'list', // Retired versions still route existing chats without keeping an old button in the picker or bar.
+      visibility: isModelSelectable(config, m) ? 'list' : 'hide', // Retired versions still route existing chats without keeping an old button in the picker or bar.
       supported_in_api: true,
       priority: (m.priority ?? maxPriority + 1 + i),
       upgrade: null,
@@ -54,7 +53,7 @@ export function claudeEntries(config, state, template, maxPriority = 0) {
       service_tiers: supportsFast ? [{ ...FAST_TIER }] : [],
       context_window: contextWindow,
       max_context_window: contextWindow,
-      input_modalities: ['text', 'image'],
+      input_modalities: [...provider.inputModalities],
       supports_reasoning_effort_updates: false,
       // Classic request shape (tools in `tools`, prompt in `instructions`), not responses-lite.
       use_responses_lite: false,

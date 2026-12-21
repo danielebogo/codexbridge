@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { withConfigLock } from './config-lock.js';
 import { publishInstallation, writeModelConfig } from './discover-models.js';
-import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
+import { connectionForModel, connectionProblem, connectionsFromConfig } from '../src/connections.js';
+import { isModelSelectable, modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { nodeRuntime } from './node-runtime.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -70,7 +71,8 @@ function manageCatalog(command, configFile, name) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected a bridge configuration object.');
   const models = modelsFromConfig(config);
   const provider = (model) => model.provider ?? 'claude';
-  const hidden = (model) => model.hidden || model.discoveryHidden;
+  const connections = connectionsFromConfig(config);
+  const hidden = (model) => !isModelSelectable({ connections }, model);
 
   if (command === 'list') {
     if (!models.length) { console.log('No bridge models configured. Run codexbridge add to discover models.'); return; }
@@ -89,6 +91,8 @@ function manageCatalog(command, configFile, name) {
 
   if (command === 'show') {
     const [model] = matches;
+    const connection = connectionForModel({ connections }, model);
+    if (connection.removed) throw new Error(connectionProblem(connection));
     if (!hidden(model)) { console.log('The model is already shown in the picker.'); return; }
     // Naming one model is an explicit choice, so it also ends an explicit hidden flag.
     delete model.hidden;
@@ -129,7 +133,7 @@ async function main() {
   if (command !== 'add') { await withConfigLock(configFile, () => manageCatalog(command, configFile, args[0])); return; }
   const result = await publishInstallation(configFile);
   for (const warning of result.warnings) console.error(warning);
-  for (const { provider, count } of result.providers) console.log(`${provider}: discovered ${count} models.`);
+  for (const { provider, connection, count } of result.providers) console.log(`${connection ?? provider}: discovered ${count} models.`);
   console.log('Model catalog updated. Changes apply when Codex refreshes its model list.');
 }
 

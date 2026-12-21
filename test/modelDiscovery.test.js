@@ -772,3 +772,70 @@ for (const [reason, launch] of [
 
   assert.deepEqual(fs.readdirSync(temporary), []);
 });
+
+// Failure modes: a second account replaces the first one's routes, a logged-out account
+// hides another's models, and a removed connection returns to the picker.
+const work = { id: 'claude-work', provider: 'claude', name: 'Work', configDir: '/accounts/work' };
+const routes = (config) => config.models.map((model) => [model.slug, model.connection, model.displayName, Boolean(model.discoveryHidden)]);
+
+test('test_discovery_namedAccount_addsItsOwnRoutesWithItsOwnLogin', async (t) => {
+  const f = fixture(t, ['claude']);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [], connections: [work] }));
+
+  const { config, providers } = await f.prepare();
+
+  assert.deepEqual(routes(config), [
+    ['claude-opus-5-5', undefined, 'Opus 5.5', false],
+    ['claude-work--claude-opus-5-5', 'claude-work', 'Opus 5.5 (Work)', false],
+  ]);
+  assert.deepEqual(config.connections, [work]);
+  assert.deepEqual(providers.map(({ provider, connection, count }) => [provider, connection, count]), [['claude', undefined, 1], ['claude', 'claude-work', 1]]);
+  const accounts = fs.readFileSync(f.record, 'utf8').trim().split('\n').map((line) => JSON.parse(line).account ?? null);
+  assert.deepEqual(accounts.sort(), ['/accounts/work', '/accounts/work', null, null]);
+});
+
+test('test_discovery_oneAccountLoggedOut_leavesTheOtherAccountsModels', async (t) => {
+  const f = fixture(t, ['claude']);
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [], connections: [work] }));
+  const { config: first } = await f.prepare();
+  fs.writeFileSync(f.configFile, JSON.stringify(first));
+
+  f.configure({ [work.configDir]: { loggedIn: false }, claude: { models: [{ value: 'x', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' }] } });
+  const { config, warnings } = await f.prepare();
+
+  assert.deepEqual(routes(config), [
+    ['claude-opus-5-5', undefined, 'Opus 5.5', true],
+    ['claude-work--claude-opus-5-5', 'claude-work', 'Opus 5.5 (Work)', false],
+    ['claude-fable-5-2', undefined, 'Fable 5.2', false],
+  ]);
+  assert.ok(warnings.some((warning) => warning.includes('Work')), warnings.join('\n'));
+});
+
+test('test_discovery_removedConnection_isNotContactedAndCannotBeShown', async (t) => {
+  const f = fixture(t, ['claude']);
+  const route = { slug: 'claude-work--claude-opus-5-5', displayName: 'Opus 5.5 (Work)', provider: 'claude', connection: 'claude-work', model: 'claude-opus-5-5', discovered: true };
+  fs.writeFileSync(f.configFile, JSON.stringify({ models: [route], connections: [{ ...work, removed: true }] }));
+
+  const { config } = await f.prepare();
+
+  assert.deepEqual(config.models[0], route);
+  assert.equal(claudeEntries(config, { contextWindow: () => null })[0].visibility, 'hide');
+  assert.ok(!fs.readFileSync(f.record, 'utf8').includes(work.configDir));
+  await assert.rejects(f.cli('show', route.slug), /removed/);
+  assert.match((await f.cli('list')).stdout, /claude-work--claude-opus-5-5\tclaude\thidden/);
+});
+
+test('test_catalogs_namedAccount_identifiesItsConnection', async (t) => {
+  const f = fixture(t, ['claude']);
+  const bridge = path.join(f.directory, '.codex-claude-bridge');
+  fs.mkdirSync(bridge);
+  fs.writeFileSync(path.join(bridge, 'config.json'), JSON.stringify({ models: [], connections: [work] }));
+
+  const result = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'catalogs'], { env: { ...f.options.env, HOME: f.directory } });
+
+  const models = [{ model: 'claude-opus-5-5', name: 'Opus 5.5' }];
+  assert.deepEqual(JSON.parse(result.stdout), { catalogs: [
+    { provider: 'claude', models },
+    { provider: 'claude', connection: 'claude-work', models },
+  ] });
+});

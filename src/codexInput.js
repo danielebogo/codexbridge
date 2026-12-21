@@ -2,6 +2,7 @@
 // the new user prompt, context from other models, cwd, permissions, AGENTS.md, and
 // where the last bridged turn ended.
 
+import { isConnectionId } from './connections.js';
 import { providerCommands } from './modelConfig.js';
 
 export const MARKER_PREFIX = 'ccb:v1:';
@@ -16,8 +17,10 @@ const BRIDGE_CONTENT_TYPES = new Set(['message', 'function_call', 'custom_tool_c
 const MAX_CONTEXT_CHARS = 60000;
 const MAX_TOOL_OUTPUT_CHARS = 2000;
 
-export function makeMarker(sid, turnId, provider = 'claude') {
+/** Named connections are written as provider@connection, which earlier bridges keep local but never resume. */
+export function makeMarker(sid, turnId, provider = 'claude', connection = provider) {
   if (!NATIVE_PROVIDERS.has(provider)) throw new Error(`Unsupported native provider: ${provider}`);
+  if (connection !== provider) return `${PROVIDER_MARKER_PREFIX}${provider}@${connection}:${sid}:${turnId}`;
   return provider === 'claude' ? `${MARKER_PREFIX}${sid}:${turnId}` : `${PROVIDER_MARKER_PREFIX}${provider}:${sid}:${turnId}`;
 }
 
@@ -28,8 +31,11 @@ export function parseMarker(value) {
   const parts = value.slice(legacy ? MARKER_PREFIX.length : PROVIDER_MARKER_PREFIX.length).split(':');
   if (parts.length !== (legacy ? 2 : 3) || parts.some((part) => !part || /\s/.test(part))) return null;
   if (legacy) return { sid: parts[0], turnId: parts[1] };
-  const [provider, sid, turnId] = parts;
-  return NATIVE_PROVIDERS.has(provider) ? { sid, turnId, provider } : null;
+  const [owner, sid, turnId] = parts;
+  const [provider, connection, ...extra] = owner.split('@');
+  if (!NATIVE_PROVIDERS.has(provider) || extra.length) return null;
+  if (connection === undefined) return { sid, turnId, provider };
+  return isConnectionId(connection) ? { sid, turnId, provider, connection } : null;
 }
 
 // Even malformed bridge control data must stay local rather than becoming OpenAI ciphertext.
@@ -204,9 +210,9 @@ export function isPromptMessage(item) {
  * @param {object} body Responses API request body from Codex
  * @param {(sid: string, turnId: string) => boolean} isLatestTurn
  * @param {(sid: string) => string[]} agentMessageIdsForSession IDs already sent to this native session
- * @param {{provider?: 'claude' | 'grok' | 'antigravity', resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider and an optional verified steer checkpoint
+ * @param {{provider?: 'claude' | 'grok' | 'antigravity', connection?: string, resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider, its connection when it is not the default one, and an optional verified steer checkpoint
  */
-export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude', resumeAfter = null } = {}) {
+export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude', connection = provider, resumeAfter = null } = {}) {
   const rawInput = Array.isArray(body.input) ? body.input : [];
   const input = rawInput.map(normalizeAgentMessageForClaude);
   let cwd = null;
@@ -256,9 +262,9 @@ export function parseCodexRequest(body, isLatestTurn = () => false, agentMessage
   // Keep only the latest AGENTS.md block per source (Codex re-sends on change).
   agentsMd = dedupeAgents(agentsMd);
 
-  // The last native marker owns continuation. A provider switch starts fresh with the
-  // full transcript, even if this provider has an older resumable marker in the input.
-  if (marker && (marker.provider || 'claude') !== provider) marker = null;
+  // The last native marker owns continuation. A switch to another connection starts fresh
+  // with the full transcript, even if this one has an older resumable marker in the input.
+  if (marker && (marker.connection ?? marker.provider ?? 'claude') !== connection) marker = null;
   const resume = resumeAfter ?? (marker && isLatestTurn(marker.sid, marker.turnId) ? marker : null);
   const seenAgentMessageIds = new Set(resume ? agentMessageIdsForSession(resume.sid) : []);
   for (const id of resumeAfter?.agentMessageIds ?? []) seenAgentMessageIds.add(id);

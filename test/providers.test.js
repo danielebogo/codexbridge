@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { providerForModel, providerState, nativeRuntime } from '../src/providers.js';
+import { providerForModel, connectionState, nativeRuntime } from '../src/providers.js';
 import { State } from '../src/state.js';
 
 test('legacy Claude routes keep their runtime while Grok has an explicit adapter', () => {
@@ -37,9 +37,9 @@ test('the same native session ID has separate ownership and acknowledgements per
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const base = new State(path.join(directory, 'state.json'));
   t.after(() => { clearTimeout(base.timer); clearTimeout(base.catalogTimer); });
-  const claude = providerState(base, 'claude');
-  const grok = providerState(base, 'grok');
-  const google = providerState(base, 'antigravity');
+  const claude = connectionState(base, 'claude');
+  const grok = connectionState(base, 'grok');
+  const google = connectionState(base, 'antigravity');
   assert.equal(claude, base);
 
   claude.recordTurn('same-session', 'claude-turn', 'claude-thread', ['claude-message']);

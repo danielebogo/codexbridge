@@ -44,9 +44,9 @@ function requestedFolders(call, project) {
 }
 
 /** Only a single operation can consume a one-time approval, even in a parallel batch. */
-export function folderAccess(project, provider, questionTool, { threadId, home } = {}) {
+export function folderAccess(project, provider, questionTool, { threadId, home, connection = provider } = {}) {
   const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
-  const scope = { provider, threadId, home };
+  const scope = { provider, connection, threadId, home };
   const denied = new Set();
   const once = new WeakMap();
   let interrupted = [];

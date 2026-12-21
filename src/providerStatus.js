@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { protectedPath } from './providerPrivacy.js';
-import { providerCommands, providerLabels } from './modelConfig.js';
+import { isModelSelectable, providerCommands, providerLabels } from './modelConfig.js';
 
 export { providerLabels };
 
@@ -91,9 +91,11 @@ export function providerStatus(config, env, routes = config.models, { platform =
     if (missingPreflight) status.missingPreflight = true;
     return [provider, status];
   }));
-  for (const model of routes) statuses[model.provider ?? 'claude'].models++;
-  for (const model of config.models) {
-    if (!model.hidden && !model.discoveryHidden) statuses[model.provider ?? 'claude'].selectable++;
+  // API connections have no executable to report.
+  const usesCli = (model) => Object.hasOwn(statuses, model.provider ?? 'claude');
+  for (const model of [...routes].filter(usesCli)) statuses[model.provider ?? 'claude'].models++;
+  for (const model of config.models.filter(usesCli)) {
+    if (isModelSelectable(config, model)) statuses[model.provider ?? 'claude'].selectable++;
   }
   return statuses;
 }

@@ -178,7 +178,7 @@ You can still edit the `models` array in `~/.codex-claude-bridge/config.json` fo
 }
 ```
 
-`models` replaces the source defaults. The installer merges discovery into the effective list without duplicating a provider/model already represented by a manual route. A slug collision with another native model stops installation instead of reassigning that route. A live slug cannot change provider; add another slug and hide the old entry instead.
+`models` replaces the source defaults. The installer merges discovery into the effective list without duplicating a provider/model already represented by a manual route. A slug collision with another native model stops installation instead of reassigning that route. A live slug cannot change provider or connection; add another slug and hide the old entry instead.
 
 Use `claudePath`, `grokPath` or `agyPath` in that config, or `CODEX_CLAUDE_BRIDGE_CLAUDE`, `CODEX_CLAUDE_BRIDGE_GROK` or `CODEX_CLAUDE_BRIDGE_AGY` during installation, for executables in custom locations. Model data and executable paths hot reload for future turns; active turns retain the configuration they started with. Other service settings need an idle restart. Use `codexbridge add` to refresh models; run `codexbridge install` while chats are idle when you need to reinstall the service.
 
@@ -363,6 +363,8 @@ The bridge keeps Claude Code's own agent and selectively transfers Codex context
 ```
 
 - `models`: Claude routes and picker entries. Set `hidden: true` on a replaced version to remove its button from the picker and Model Bar while keeping existing chats usable. `claudeModel` is anything `claude --model` accepts (an alias or a full model name). Put the version in `displayName` (e.g. "Sonnet 5") so the picker shows exactly which model you get.
+- `models[].alias`: optional picker name. It replaces `displayName` without changing the route.
+- `connections`: additional accounts for a CLI provider. Each needs a permanent `id` (lowercase letters, numbers and hyphens), a `provider` (`claude` or `grok`), a `name`, and `configDir`, the absolute path of a login directory that no other connection uses. For example, `{ "id": "claude-work", "provider": "claude", "name": "Work", "configDir": "/Users/you/.claude-work" }`. The bridge passes that directory as `CLAUDE_CONFIG_DIR` or `GROK_HOME`; sign in to the CLI once with the same variable set, then run `codexbridge add`. Google Antigravity supports one account. A model uses an additional account through its `connection` field, and models without that field keep using the provider's default login. Sessions, pending tool results and folder permissions are never shared between connections, and a connection that is unavailable reports an error instead of trying another one. To retire a connection, set `removed: true` and keep its entry, so its older chats get a clear message. Never put credentials in this file; unknown connection settings are rejected.
 - `hiddenModels`: optional upstream model slugs to hide from the picker. They remain in the catalog so existing chats can still use them. The example hides the three GPT-5.6 entries; the default is an empty list.
 - `permissionModes`: maps Codex's sandbox mode to a Claude Code permission mode.
 - `defaultPermissionMode`: the Claude permission mode when Codex omits sandbox information or sends an unrecognized mode. Defaults to `acceptEdits`, which can still deny commands needing approval in a non-interactive turn.
