@@ -33,6 +33,18 @@ final class BridgeControllerFixture {
     /// The model named by each command that shows or hides one, in order.
     private(set) var changedModels: [String] = []
 
+    /// The account and the model named by each command that adds one, in order.
+    private(set) var addedModels: [[String]] = []
+
+    /// Names given to models, by identifier.
+    private(set) var aliases: [String: String] = [:]
+
+    /// The port reported by the status script.
+    var port = 18787
+
+    /// Accounts reported by the status script, by identifier. Models belong to the default login.
+    var connections: [String] = []
+
     /// The exit status of every command that changes the bridge.
     var commandExitCode: Int32 = 0
 
@@ -79,24 +91,31 @@ final class BridgeControllerFixture {
             return .init(exitCode: commandExitCode, text: "")
         }
         let models = pickerModels
-            .map { #"{"id":"\#($0)","name":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0))}"# }
+            .map { #"{"id":"\#($0)","name":"\#(aliases[$0] ?? $0)","originalName":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0)),"reasoning":true,"images":true,"contextWindow":256000}"# }
+            .joined(separator: ",")
+        let accounts = connections
+            .map { #"{"id":"\#($0)","provider":"\#($0)","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"cli","billing":"subscription"}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
-            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"models":[\#(models)]}"#
+            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"connections":[\#(accounts)],"models":[\#(models)]}"#
         )
     }
 
-    /// Applies a successful command that shows or hides a model.
+    /// Records a command that changes a model, and applies it when it succeeds.
     private func changeModel(_ arguments: [String]) {
         guard arguments.count > 2 else { return }
+        if arguments[1] == "add" {
+            addedModels.append(Array(arguments[2...]))
+            return
+        }
         changedModels.append(arguments[2])
         if commandExitCode != 0 { return }
-        if arguments[1] == "show" {
-            hiddenModels.remove(arguments[2])
-        } else {
-            hiddenModels.insert(arguments[2])
+        switch arguments[1] {
+        case "show": hiddenModels.remove(arguments[2])
+        case "rename": aliases[arguments[2]] = arguments[3].isEmpty ? nil : arguments[3]
+        default: hiddenModels.insert(arguments[2])
         }
     }
 }

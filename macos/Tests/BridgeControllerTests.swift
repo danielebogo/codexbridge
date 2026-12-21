@@ -49,23 +49,24 @@ struct BridgeControllerTests {
     }
 
     /// Exercises the same catalog, status and picker commands used by the bundled app.
-    @Test func test_addModels_antigravity_refreshesProviderAndSupportsHiding() async throws {
+    @Test func test_addModel_antigravity_refreshesProviderAndSupportsHiding() async throws {
         fixture.provider = "antigravity"
         fixture.catalog = ["gemini"]
         let controller = await makeController()
         let catalogs = await controller.readCatalogs()
         fixture.pickerModels = ["antigravity-gemini"]
 
-        await controller.addModels()
-        let model = try #require(controller.providers.first?.models.first)
+        await controller.addModel(.init(provider: "antigravity", model: "gemini"))
+        let model = try #require(controller.snapshot?.models.first)
         controller.setVisibility(false, of: model)
         await controller.visibilityTask?.value
 
         #expect(catalogs?.first?.provider == "antigravity")
-        #expect(model.providerName == "Google Antigravity")
+        #expect(controller.accountName(of: model.identity) == "Google Antigravity")
         #expect(fixture.commands == ["add", "hide"])
+        #expect(fixture.addedModels == [["antigravity", "gemini"]])
         #expect(fixture.changedModels == ["antigravity-gemini"])
-        #expect(controller.providers.first?.models.first?.visible == false)
+        #expect(controller.snapshot?.models.first?.visible == false)
     }
 
     @Test func test_observer_modelChange_reportsOnlyTheStatusAfterIt() async {
@@ -73,7 +74,7 @@ struct BridgeControllerTests {
         var observed: [BridgeHealth] = []
         controller.healthObserver = { observed.append($0) }
 
-        await controller.addModels()
+        await controller.addModel(.init(provider: "claude", model: "fable"))
 
         #expect(observed == [.unresponsive])
     }

@@ -13,6 +13,18 @@ final class MockUserDefaults: UserDefaults {
         values[key] as? Bool ?? false
     }
 
+    override func object(forKey key: String) -> Any? {
+        values[key]
+    }
+
+    override func string(forKey key: String) -> String? {
+        values[key] as? String
+    }
+
+    override func removeObject(forKey key: String) {
+        values[key] = nil
+    }
+
     override func set(_ value: Any?, forKey key: String) {
         values[key] = value
     }

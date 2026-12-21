@@ -22,22 +22,15 @@ struct ModelHistory: Codable, Equatable {
         var fresh: [DiscoveredModel] = []
         for catalog in catalogs where !catalog.models.isEmpty {
             let current = Set(catalog.models.map(\.model))
-            let account = catalog.connection ?? catalog.provider
+            let account = catalog.account
             if let baseline = known[account] {
                 var found: Set<String> = []
-                for entry in catalog.models where !baseline.contains(entry.model) && found.insert(entry.model).inserted {
-                    fresh.append(DiscoveredModel(
-                        id: .init(
-                            provider: catalog.provider,
-                            connection: catalog.connection,
-                            model: entry.model
-                        ),
-                        name: entry.name
-                    ))
+                fresh += catalog.discoveredModels.filter {
+                    !baseline.contains($0.id.model) && found.insert($0.id.model).inserted
                 }
             }
             known[account, default: []].formUnion(current)
-            unseen.removeAll { ($0.id.connection ?? $0.id.provider) == account && !current.contains($0.id.model) }
+            unseen.removeAll { $0.id.account == account && !current.contains($0.id.model) }
         }
         fresh.removeAll { added.contains($0.id) }
         unseen += fresh

@@ -28,6 +28,22 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Matches GitHub's cache lifetime so frequent openings do not repeat the same request.
     private static let automaticCheckInterval: Duration = .seconds(60)
 
+    /// Where the choice to check without being asked is stored.
+    private static let automaticKey = "checksForUpdatesAutomatically"
+
+    /// Where the time of the last successful check is stored.
+    private static let lastCheckedKey = "lastUpdateCheck"
+
+    /// Whether the app may look for a new version on its own. A manual check always works.
+    @Published var checksAutomatically: Bool {
+        didSet { defaults.set(checksAutomatically, forKey: Self.automaticKey) }
+    }
+
+    /// When the latest release was last read, across launches.
+    @Published private(set) var lastChecked: Date? {
+        didSet { defaults.set(lastChecked, forKey: Self.lastCheckedKey) }
+    }
+
     /// Indicates that the app is checking for a release or running Sparkle.
     @Published private(set) var busy = false
 
@@ -65,19 +81,26 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Verifies a release's feed in place of Sparkle, or nil outside tests.
     private let verify: ((UpdateRelease) async -> VerifiedUpdate?)?
 
+    /// Stores the user's choices and what must survive a relaunch.
+    private let defaults: UserDefaults
+
     /// Checks GitHub and Sparkle unless tests supply their own release and verification.
     init(
         findRelease: @escaping () async throws -> UpdateRelease = { try await BridgeUpdates.latestRelease() },
-        verify: ((UpdateRelease) async -> VerifiedUpdate?)? = nil
+        verify: ((UpdateRelease) async -> VerifiedUpdate?)? = nil,
+        defaults: UserDefaults = .standard
     ) {
         self.findRelease = findRelease
         self.verify = verify
+        self.defaults = defaults
+        checksAutomatically = defaults.object(forKey: Self.automaticKey) as? Bool ?? true
+        lastChecked = defaults.object(forKey: Self.lastCheckedKey) as? Date
     }
 
     /// Looks for a newer stable release without showing a dialog or installing anything.
     /// - Parameter now: Monotonic time at which the check was requested.
     func check(_ trigger: Trigger, at now: ContinuousClock.Instant = ContinuousClock().now) async {
-        guard !busy else { return }
+        guard !busy, trigger == .manual || checksAutomatically else { return }
         if trigger != .manual, let lastCheck, lastCheck.duration(to: now) < Self.automaticCheckInterval {
             return
         }
@@ -88,12 +111,13 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         do {
             // Asking again overrides an earlier skip, which would otherwise hide the update from Sparkle.
             if trigger == .manual {
-                UserDefaults.standard.removeObject(forKey: Self.sparkleSkipKey)
-                UserDefaults.standard.removeObject(forKey: Self.skippedReleaseKey)
+                defaults.removeObject(forKey: Self.sparkleSkipKey)
+                defaults.removeObject(forKey: Self.skippedReleaseKey)
             }
             let release = try await findRelease()
             // Rejects an unusable tag before anything is compared with it or shown.
             _ = try release.version()
+            lastChecked = Date()
             if let installed = versionOnDisk, installed != runningVersion {
                 offer = nil
                 status = "Version \(installed) is already installed. Quit and reopen Codex Bridge to use it."
@@ -104,7 +128,7 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
                 offer = try UpdateOffer(
                     release: release,
                     update: await verifiedUpdate(in: release),
-                    skippedVersion: UserDefaults.standard.string(forKey: Self.skippedReleaseKey)
+                    skippedVersion: defaults.string(forKey: Self.skippedReleaseKey)
                 )
             }
         } catch {
@@ -147,13 +171,13 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Removes the offer when the user skips it in Sparkle.
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
         guard choice == .skip else { return }
-        UserDefaults.standard.set(item.displayVersionString, forKey: Self.skippedReleaseKey)
+        defaults.set(item.displayVersionString, forKey: Self.skippedReleaseKey)
         offer = nil
     }
 
     /// Remembers which version was accepted so the new app can reload its bundled service.
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
-        UserDefaults.standard.set(item.versionString, forKey: Self.restartKey)
+        defaults.set(item.versionString, forKey: Self.restartKey)
     }
 
     /// Ends a probe or an installation. Dismissing Sparkle keeps the offer in the panel.
@@ -171,17 +195,17 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Consumes the restart marker only once the installed app matches the selected update.
     func takeBridgeRestartRequest() -> Bool {
         guard
-            let pending = UserDefaults.standard.string(forKey: Self.restartKey),
+            let pending = defaults.string(forKey: Self.restartKey),
             pending == Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         else {
             return false
         }
-        UserDefaults.standard.removeObject(forKey: Self.restartKey)
+        defaults.removeObject(forKey: Self.restartKey)
         return true
     }
 
     /// The version of the running process.
-    private var runningVersion: String {
+    var runningVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 

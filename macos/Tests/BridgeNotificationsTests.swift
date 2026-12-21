@@ -9,6 +9,7 @@ import Testing
 // - New models dismissed or added while their notification is pending, or a monitor paused by sleep
 // - New models added by an action that has not read its result yet, or that failed
 // - Sleep while macOS is accepting new models, followed by a check that finds more
+// - An event the user turned off, before or while its notification is pending
 @MainActor
 struct BridgeNotificationsTests {
     /// Supplies failing checks and the results of user actions.
@@ -22,7 +23,7 @@ struct BridgeNotificationsTests {
 
     /// The notification text for new models, in the language of the Mac running the tests.
     private func announcement(_ names: String...) -> String {
-        "\(names.formatted(.list(type: .and))). Choose Add Models to use \(names.count == 1 ? "it" : "them") in Codex."
+        "\(names.formatted(.list(type: .and))). Open Settings to add \(names.count == 1 ? "it" : "them") to Codex."
     }
 
     /// Connects a monitor of an unresponsive bridge to the real notification code.
@@ -30,7 +31,10 @@ struct BridgeNotificationsTests {
         bridge.stubbedHealth = .unresponsive
         return BridgeMonitor(
             bridge: bridge,
-            notifier: BridgeNotifications(center: center),
+            notifier: BridgeNotifications(
+                center: center,
+                defaults: defaults
+            ),
             defaults: defaults
         )
     }
@@ -96,7 +100,10 @@ struct BridgeNotificationsTests {
     private func makeMonitor(of controller: BridgeController) -> BridgeMonitor {
         BridgeMonitor(
             bridge: controller,
-            notifier: BridgeNotifications(center: center),
+            notifier: BridgeNotifications(
+                center: center,
+                defaults: defaults
+            ),
             defaults: defaults
         )
     }
@@ -157,7 +164,7 @@ struct BridgeNotificationsTests {
         let check = Task { await monitor.check() }
         await permission.reached()
 
-        await controller.addModels()
+        await controller.addModel(.init(provider: "claude", model: "fable"))
         permission.release()
         await check.value
 
@@ -367,7 +374,7 @@ struct BridgeNotificationsTests {
         outcome()
         let status = MockSuspension()
         fixture.beforeAnswer = { if $0[0].hasSuffix("app-state.js") { await status.hold() } }
-        let action = Task { await controller.addModels() }
+        let action = Task { await controller.addModel(.init(provider: "claude", model: "fable")) }
         await status.reached()
 
         permission.release()
@@ -483,5 +490,47 @@ struct BridgeNotificationsTests {
             announcement("Fable", "Sonnet"),
             announcement("Fable", "Sonnet", "Haiku"),
         ])
+    }
+
+    @Test func test_choices_byDefault_allowEveryNotification() {
+        let notifications = BridgeNotifications(
+            center: center,
+            defaults: defaults
+        )
+
+        #expect(notifications.notifiesNewModels)
+        #expect(notifications.notifiesOutages)
+    }
+
+    @Test func test_outage_turnedOff_isReportedOnlyAfterItIsTurnedOn() async {
+        let choices = BridgeNotifications(
+            center: center,
+            defaults: defaults
+        )
+        choices.notifiesOutages = false
+        // A second instance reads the saved choice, as the app does after a relaunch.
+        let monitor = makeMonitor()
+        await checkTwice(monitor)
+        #expect(center.submitted.isEmpty)
+
+        choices.notifiesOutages = true
+        await checkTwice(makeMonitor())
+
+        #expect(center.submitted == ["bridge-outage"])
+    }
+
+    @Test func test_newModels_turnedOffWhilePending_areNotSubmitted() async {
+        let notifications = BridgeNotifications(
+            center: center,
+            defaults: defaults
+        )
+        center.duringPermissionCheck = { notifications.notifiesNewModels = false }
+
+        let accepted = await notifications.notifyNewModels {
+            [DiscoveredModel(id: .init(provider: "claude", model: "fable"), name: "Fable")]
+        }
+
+        #expect(!accepted)
+        #expect(center.submitted.isEmpty)
     }
 }

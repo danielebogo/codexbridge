@@ -1,0 +1,70 @@
+import AppKit
+import Testing
+
+// Failure modes:
+// - A section that cannot be opened, or a title and toolbar left over from another one
+// - A review of new models that keeps an old search or filter
+// - A read started by a closing alert that takes the place of the confirmed action
+// - A closed window that is released and cannot be opened again
+@MainActor
+struct SettingsWindowTests {
+    /// Builds a window over isolated services.
+    private func makeController() throws -> (SettingsWindowController, AppServices) {
+        _ = NSApplication.shared
+        let services = AppServices.isolated(bridge: try BridgeControllerFixture().makeController())
+        return (SettingsWindowController(services: services), services)
+    }
+
+    @Test func test_window_everySection_hasItsTitleAndOnlyModelsHasSearch() throws {
+        let (controller, services) = try makeController()
+        let window = try #require(controller.window)
+
+        for section in SettingsSection.allCases {
+            services.navigation.section = section
+            window.contentView?.layoutSubtreeIfNeeded()
+
+            #expect(window.title == section.rawValue)
+            #expect((window.toolbar?.items.contains { $0 is NSSearchToolbarItem } == true) == (section == .models))
+        }
+    }
+
+    @Test func test_search_typedAndReplaced_staysInStepWithTheFilter() throws {
+        let (controller, services) = try makeController()
+        services.navigation.section = .models
+        let item = controller.window?.toolbar?.items.first { $0 is NSSearchToolbarItem } as? NSSearchToolbarItem
+        let field = try #require(item?.searchField)
+        field.stringValue = "opus"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(services.navigation.modelFilter.search == "opus")
+
+        services.navigation.showNewModels()
+
+        #expect(services.navigation.modelFilter == ModelFilter(scope: .new))
+        #expect(field.stringValue.isEmpty)
+    }
+
+    @Test func test_window_closed_keepsItsSectionForTheNextOpening() throws {
+        let (controller, services) = try makeController()
+        services.navigation.section = .privacy
+
+        controller.window?.close()
+
+        #expect(controller.window?.title == "Privacy")
+        #expect(controller.window?.isReleasedWhenClosed == false)
+    }
+
+    @Test func test_window_keyAfterAnAlert_doesNotStartARead() async throws {
+        let (controller, services) = try makeController()
+        let window = try #require(controller.window)
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(services.bridge.snapshot == nil)
+        #expect(services.bridge.operation == nil)
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
+        for _ in 0..<100 where services.bridge.snapshot == nil { try await Task.sleep(for: .milliseconds(10)) }
+
+        #expect(services.bridge.snapshot != nil)
+    }
+}

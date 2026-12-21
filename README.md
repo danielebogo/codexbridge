@@ -39,18 +39,18 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 
 Download the Apple Silicon DMG from [GitHub Releases](https://github.com/danielebogo/codexbridge/releases/latest), drag **Codex Bridge** to **Applications**, then open the installed app. If macOS blocks it, see [First launch on macOS](#first-launch-on-macos). In the menu bar, choose **Install Bridge** for a new setup or **Migrate Existing Bridge** to adopt a healthy CLI installation. Migration keeps the existing Codex URL, port, credentials, provider settings and model visibility. Finish any active turns before clicking **Migrate Existing Bridge**. The app replaces the LaunchAgent runtime and tries to restore the old service if the replacement fails to start.
 
-Use **Models → Add Models** to discover supported CLIs you have installed and signed into. Point at a provider, or click it, to open its models, then use each switch to show or hide a model in the picker. Existing chats can keep using a hidden model's route. The bridge runs at login independently of the menu bar app.
+Choose **Settings…** in the menu bar panel, or press ⌘, while the app is active, then open **Models**. **All** lists the models of every supported CLI you have installed and signed into; the refresh button reads them again. Use each switch to add, show or hide one model, and **Name in Codex** to change its name in the picker. Existing chats can keep using a hidden model's route. The bridge runs at login independently of the menu bar app.
 
 **Stop** asks for confirmation, stops the service and switches the managed Codex route back to ChatGPT's direct endpoint. Quit and reopen Codex to remove bridge models from its picker and use OpenAI directly. The bridge stays stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Start verifies the service, then restores the bridge route; quit and reopen Codex to load its models again. Stopping or restarting can interrupt active turns.
 
 ### Notifications
 
-Choose **Turn On** next to **Notifications** in the panel to let Codex Bridge notify you while the menu bar app is open:
+Choose **Turn On** in **Settings → Notifications** to let Codex Bridge notify you while the menu bar app is open:
 
-- **New models.** The app reads the catalogs of installed providers a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens **Models**, where you decide whether to choose **Add Models**. These checks read metadata only and change no settings.
+- **New models.** The app reads the catalogs of installed providers a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
 - **Bridge not responding.** The app checks the bridge every minute and notifies you once after two failed checks in a row. A bridge you stopped yourself is not reported.
 
-The panel shows the same information when notifications are off. Quitting the menu bar app ends these checks and leaves the bridge running.
+You can turn off either notification in **Settings → Notifications**. The panel and the dot on the menu bar icon show the same information. Quitting the menu bar app ends these checks and leaves the bridge running.
 
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
 
@@ -92,7 +92,7 @@ macOS remembers the exception for the app. See [Apple's guide to opening apps sa
 
 ### In-app updates
 
-The app looks for a newer stable release at launch and when you open its menu bar panel, at most once a minute automatically. Choose **Check for Updates…** to check immediately. A GitHub account is not required. When a verified package is available, the panel shows its version and an **Update** button, which opens Sparkle to confirm and install it. A release without a package the app can install shows **View Release** instead. Finish active Codex turns before updating. The app restarts its bundled bridge after the update unless you had stopped it.
+The app looks for a newer stable release at launch and when you open its menu bar panel, at most once a minute automatically. You can turn this off in **Settings → General**. Choose **Check for Updates…** to check immediately. A GitHub account is not required. When a verified package is available, the panel shows its version and an **Install and Relaunch** button, which opens Sparkle to confirm and install it. A release without a package the app can install shows **View Release** instead. Finish active Codex turns before updating. The app restarts its bundled bridge after the update unless you had stopped it.
 
 The Homebrew cask is marked as self-updating, so an in-app update does not conflict with Homebrew. Current Homebrew versions compare the version of the installed app and leave a newer one in place.
 
@@ -159,7 +159,7 @@ The first installer run registers the command even if a provider still needs log
 
 ### Provider discovery and optional configuration
 
-For **Google Antigravity**, install the [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli), then run `agy login` in Terminal. In the menu bar app choose **Models → Add Models**, or run `codexbridge add`. Check `agy models` for the Gemini models and effort levels available to your account. For example, the variants of Gemini 4 Hydrogen appear as a single model with a reasoning selector. The bridge uses your existing CLI login and does not pass shell API keys to `agy`.
+For **Google Antigravity**, install the [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli), then run `agy login` in Terminal. In the menu bar app open **Settings → Models → All**, refresh the list and turn on the models you want, or run `codexbridge add`. Check `agy models` for the Gemini models and effort levels available to your account. For example, the variants of Gemini 4 Hydrogen appear as a single model with a reasoning selector. The bridge uses your existing CLI login and does not pass shell API keys to `agy`.
 
 Antigravity runs over ACP with the Codex tools offered for the current turn. The bridge declines native permission requests and checks the session, server and tool before approving an individual Codex MCP call. Codex still applies its own permissions. A side chat gets a separate native session. Compaction requires an existing session and an advertised `compact` command. If a model or reasoning level becomes unavailable, refresh the catalog and choose an available option.
 
@@ -249,7 +249,7 @@ You can chat in a protected project. The native CLI starts in an empty directory
 - **Allow for this chat** remembers the folder for the same provider and conversation across turns and restarts.
 - **Always allow** remembers the folder for that provider across conversations.
 
-Open **Folder Access** in the menu bar app to see and revoke remembered permissions. Revocation applies to subsequent calls. The bridge keeps these decisions in private files under `~/.codex-claude-bridge/folder-grants`. Claude Code, Grok and Google Antigravity each have separate grants.
+Open **Settings → Privacy** in the menu bar app to see and revoke remembered permissions. Revocation applies to subsequent calls. The bridge keeps these decisions in private files under `~/.codex-claude-bridge/folder-grants`. Claude Code, Grok and Google Antigravity each have separate grants.
 
 For work outside the project, use an explicit working directory. Recognized commands targeting a temporary file, including saving and opening an HTML mockup, do not request unrelated project access. The bridge checks literal protected paths but cannot identify every path computed by scripts. Ambiguous commands and the general JavaScript executor can still trigger a project confirmation.
 

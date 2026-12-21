@@ -10,6 +10,9 @@ struct DiscoveredModel: Codable, Equatable {
 
         /// The provider's own model identifier.
         let model: String
+
+        /// The connection that offers it. A provider's default login uses the provider's own name.
+        var account: String { connection ?? provider }
     }
 
     /// The identity used to decide whether the model is new.

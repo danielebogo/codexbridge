@@ -20,6 +20,12 @@ final class BridgeMonitor: ObservableObject {
     /// New models waiting for the user to add or dismiss them.
     @Published private(set) var newModels: [DiscoveredModel]
 
+    /// The latest catalog of each account that answered since the app opened.
+    @Published private(set) var catalogs: [ModelCatalog] = []
+
+    /// Whether provider catalogs are being read.
+    @Published private(set) var isDiscovering = false
+
     /// Whether the bridge failed two checks in a row and has not been seen to recover.
     @Published private(set) var isUnresponsive = false
 
@@ -115,6 +121,13 @@ final class BridgeMonitor: ObservableObject {
         return date.timeIntervalSince(lastDiscovery) >= Self.discoveryInterval
     }
 
+    /// Reads the provider catalogs now, for a user who is looking at them.
+    ///
+    /// - Returns: Whether any provider answered.
+    func discoverNow() async -> Bool {
+        await discoverModels(at: Date())
+    }
+
     /// Hides models the user does not want to add.
     func dismissNewModels() {
         history.dismissUnseen()
@@ -161,14 +174,24 @@ final class BridgeMonitor: ObservableObject {
     }
 
     /// Compares provider catalogs with the baseline and queues additions to be announced together.
-    private func discoverModels(at date: Date) async {
+    ///
+    /// Runs one discovery at a time, because each one launches every provider CLI.
+    /// - Returns: Whether any provider answered.
+    @discardableResult
+    private func discoverModels(at date: Date) async -> Bool {
+        if isDiscovering { return false }
+        isDiscovering = true
+        defer { isDiscovering = false }
         let catalogs = await bridge.readCatalogs()
-        guard let catalogs, !Task.isCancelled else { return }
+        guard let catalogs, !Task.isCancelled else { return false }
         lastDiscovery = date
+        let answered = Set(catalogs.map(\.account))
+        self.catalogs = self.catalogs.filter { !answered.contains($0.account) } + catalogs
         unannounced += history.record(
             catalogs,
             added: bridge.addedModels
         )
+        return !catalogs.isEmpty
     }
 
     /// Announces queued models the user has neither added nor dismissed by the time macOS gets the notification.

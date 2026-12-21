@@ -1,29 +1,47 @@
 import SwiftUI
-import UserNotifications
 
-/// Gathers what needs the user's attention: a newer version and missing notification permission.
+/// Gathers what needs the user's attention: an outage, a newer version and new models.
 struct PanelNotices: View {
-    /// Decides whether an update restarts the service.
+    /// Supplies the state of the service.
     @ObservedObject var bridge: BridgeController
 
     /// Supplies the newer version.
     @ObservedObject var updates: BridgeUpdates
 
-    /// Supplies the notification permission.
-    @ObservedObject var notifications: BridgeNotifications
+    /// New models the user has not added.
+    let newModels: [DiscoveredModel]
+
+    /// Opens the new models in Settings.
+    let reviewNewModels: () -> Void
+
+    /// Hides the new models without adding them.
+    let dismissNewModels: () -> Void
 
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        if updates.offer != nil || needsPermission {
-            PanelCard {
-                updateNotice
-                if updates.offer != nil && needsPermission {
-                    Divider().padding(.leading, 42)
-                }
-                notificationNotice
-            }
-            .disabled(bridge.operation != nil)
+        if bridge.status.kind == .notResponding { outageNotice }
+        updateNotice
+        if !newModels.isEmpty {
+            NewModelsNotice(
+                bridge: bridge,
+                models: newModels,
+                review: reviewNewModels,
+                dismiss: dismissNewModels
+            )
+        }
+    }
+
+    /// Explains an outage. The controls below offer the restart.
+    private var outageNotice: some View {
+        PanelNotice(
+            symbol: "xmark.octagon.fill",
+            tint: .red,
+            title: "The bridge isn’t responding",
+            message: "Codex can’t use bridge models right now. Restart the bridge, or check the logs if it happens again."
+        ) {
+            Button("View Logs") { bridge.openLog() }
+                .buttonStyle(PanelButtonStyle())
         }
     }
 
@@ -34,18 +52,18 @@ struct PanelNotices: View {
             PanelNotice(
                 symbol: "arrow.down.circle.fill",
                 tint: .accentColor,
-                title: "Version \(version) available",
+                title: "Version \(version) is available",
                 message: bridge.installation == .bundled ? updateConsequence : nil
             ) {
-                Button("Update") { updates.install() }
+                Button("Install and Relaunch") { updates.install() }
                     .buttonStyle(PanelButtonStyle(prominence: .primary))
-                    .disabled(updates.busy)
+                    .disabled(updates.busy || bridge.operation != nil)
             }
         case .releaseOnly(let version, let page):
             PanelNotice(
                 symbol: "arrow.down.circle.fill",
                 tint: .accentColor,
-                title: "Version \(version) available",
+                title: "Version \(version) is available",
                 message: "This version must be downloaded from GitHub."
             ) {
                 Button("View Release") { openURL(page) }
@@ -61,36 +79,5 @@ struct PanelNotices: View {
         bridge.restartsAfterUpdate
             ? "Finish active Codex turns first. The bridge restarts after the update."
             : "The bridge stays stopped after the update."
-    }
-
-    /// Offers notifications, or explains how to allow them after a refusal.
-    @ViewBuilder private var notificationNotice: some View {
-        if needsPermission {
-            PanelNotice(
-                symbol: notifications.permission == .denied ? "bell.slash.fill" : "bell.fill",
-                tint: .secondary,
-                title: notifications.permission == .denied ? "Notifications are off" : "Notifications",
-                message: notificationMessage
-            ) {
-                if notifications.permission == .denied {
-                    Button("Open Settings") { notifications.openSettings() }
-                        .buttonStyle(PanelButtonStyle())
-                } else {
-                    Button("Turn On") { Task { await notifications.requestPermission() } }
-                        .buttonStyle(PanelButtonStyle())
-                        .accessibilityLabel("Turn On Notifications")
-                }
-            }
-        }
-    }
-
-    /// Whether the user has not allowed notifications. False until macOS reports the permission.
-    private var needsPermission: Bool {
-        notifications.permission == .notDetermined || notifications.permission == .denied
-    }
-
-    /// What notifications are for, until the user decides.
-    private var notificationMessage: String? {
-        notifications.permission == .notDetermined ? "Get notified about new models and bridge problems." : nil
     }
 }

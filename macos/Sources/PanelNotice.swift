@@ -1,45 +1,43 @@
 import SwiftUI
 
-/// A message with an icon and the action that resolves it.
-struct PanelNotice<Action: View>: View {
+/// Something that needs attention, tinted by its urgency.
+struct PanelNotice<Content: View>: View {
     /// The icon's SF Symbol.
     let symbol: String
 
-    /// The icon's color.
+    /// The color of the icon and of the background.
     let tint: Color
 
     /// What needs attention.
     let title: String
 
-    /// What the action does, when that is not obvious.
-    var message: String?
+    /// What it means for the user.
+    let message: String?
 
-    /// The button that resolves the notice.
-    @ViewBuilder let action: Action
+    /// Details and the actions that resolve the notice.
+    @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 15))
-                    .foregroundStyle(tint)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .fontWeight(message == nil ? .regular : .semibold)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                action.fixedSize()
+        let shape = RoundedRectangle(cornerRadius: PanelLayout.cardRadius, style: .continuous)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15))
+                .foregroundStyle(tint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                if let message {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                }
+                content.padding(.top, 4)
             }
-            if let message {
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 30)
-            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, PanelLayout.rowInset)
-        .padding(.vertical, 9)
+        .padding(.vertical, 11)
+        .background(tint.opacity(0.12), in: shape)
+        .overlay(shape.strokeBorder(tint.opacity(0.35), lineWidth: 0.5))
     }
 }

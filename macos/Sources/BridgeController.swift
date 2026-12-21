@@ -14,8 +14,26 @@ struct BridgeModel: Decodable, Identifiable {
     let model: String
     let visible: Bool
 
-    /// Keeps unrecognized providers distinct when a newer service adds a model.
-    var providerName: String { BridgeProvider.names[provider] ?? provider }
+    /// The provider's own name for the model, or nil when an older service does not report it.
+    var originalName: String?
+
+    /// Whether the thinking effort can be adjusted.
+    var reasoning: Bool?
+
+    /// Whether prompts can include pictures.
+    var images: Bool?
+
+    /// Tokens the model can take into account, or nil until the provider reports them.
+    var contextWindow: Int?
+
+    /// The provider's identity for the model, shared with discovered models.
+    var identity: DiscoveredModel.ID {
+        .init(
+            provider: provider,
+            connection: connection,
+            model: model
+        )
+    }
 }
 
 struct BridgeSnapshot: Decodable {
@@ -35,15 +53,12 @@ struct BridgeSnapshot: Decodable {
     let modelsError: String?
     let models: [BridgeModel]
 
+    /// Accounts and endpoints in use, or nil when an older service does not report them.
+    var connections: [BridgeConnection]?
+
     /// Models shown in the Codex picker.
     var addedModels: Set<DiscoveredModel.ID> {
-        Set(models.filter(\.visible).map {
-            .init(
-                provider: $0.provider,
-                connection: $0.connection,
-                model: $0.model
-            )
-        })
+        Set(models.filter(\.visible).map(\.identity))
     }
 }
 
@@ -117,8 +132,34 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// The change in progress, or nil while idle or only reading the status.
     var change: String? { operation == Self.refreshTitle ? nil : operation }
 
-    /// Configured models grouped by provider, in the order the bridge lists them.
-    var providers: [BridgeProvider] { BridgeProvider.grouping(snapshot?.models ?? []) }
+    /// The state of the service and the actions that apply to it.
+    var status: ServiceStatus {
+        ServiceStatus(
+            installation: installation,
+            snapshot: snapshot,
+            isChecking: operation != nil,
+            inApplications: inApplications
+        )
+    }
+
+    /// The accounts and endpoints in use.
+    var connections: [BridgeConnection] { snapshot?.connections ?? [] }
+
+    /// The configured models of one connection, including hidden ones.
+    func models(of connection: BridgeConnection) -> [BridgeModel] {
+        snapshot?.models.filter { $0.identity.account == connection.id } ?? []
+    }
+
+    /// How many models the picker shows, counting choices that are still being applied.
+    var visibleModelCount: Int { snapshot?.models.filter(isVisible).count ?? 0 }
+
+    /// The name of the account that offers a model. Unknown providers and accounts keep their identifier.
+    func accountName(of model: DiscoveredModel.ID) -> String {
+        connections.first { $0.id == model.account }?.name
+            ?? model.connection
+            ?? BridgeProvider.names[model.provider]
+            ?? model.provider
+    }
 
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.10"
@@ -159,6 +200,16 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Stops the bridge until the user starts it again, including across login and app updates.
     func stop() async {
         await runBridgeCommand("stop", title: "Stopping bridge", proving: .notExpected)
+    }
+
+    /// Runs an action offered by `status`. The caller confirms a stop first.
+    func perform(_ action: ServiceStatus.Action) async {
+        switch action {
+        case .install, .migrate: await installOrMigrate()
+        case .start: await start()
+        case .restart: await restart()
+        case .stop: await stop()
+        }
     }
 
     /// Reloads the bundled service after an app update unless the user had stopped it.
@@ -208,8 +259,29 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         }
     }
 
-    func addModels() async {
-        await runBridgeCommand("add", title: "Discovering models")
+    /// Adds one discovered model to the picker and leaves other new or hidden models out.
+    func addModel(_ model: DiscoveredModel.ID) async {
+        await runBridgeCommand(
+            "add",
+            title: "Adding model",
+            arguments: [model.account, model.model]
+        )
+    }
+
+    /// Changes a model's name in the picker, or restores the original one when the name is empty.
+    ///
+    /// - Returns: False when another operation is running, in which case nothing changed.
+    func rename(
+        _ model: BridgeModel,
+        to name: String
+    ) async -> Bool {
+        guard operation == nil, installation == .bundled else { return false }
+        await runBridgeCommand(
+            "rename",
+            title: "Renaming model",
+            arguments: [model.id, name]
+        )
+        return true
     }
 
     /// Whether models can be shown or hidden now. A choice made while another is applied waits for it.
@@ -262,6 +334,15 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         } else if !NSWorkspace.shared.open(log) {
             issue = "Could not open the bridge log."
         }
+    }
+
+    /// Selects the log in the Finder.
+    func revealLog() {
+        if !FileManager.default.fileExists(atPath: log.path) {
+            issue = "A bridge log has not been created yet."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([log])
     }
 
     private func script(_ name: String) -> String {

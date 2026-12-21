@@ -2,82 +2,88 @@ import SwiftUI
 import Testing
 
 // Failure modes:
-// - A long model list that makes the panel taller
 // - A catalog large enough to push the panel's actions out of the popover
+// - A Stop that acts on the first click, or a confirmation left without a way out
+// - A panel command that does not reach Settings
 @MainActor
 struct BridgeMenuViewTests {
-    /// Hosts the Models section with the given number of new models.
-    private func panel(newModels count: Int) async throws -> NSHostingController<BridgeMenuView> {
-        let bridge = MockBridgeMonitoring()
-        let monitor = BridgeMonitor(
+    /// Services over a running bridge and the given number of new models.
+    private func makeServices(newModels count: Int) async throws -> AppServices {
+        let monitored = MockBridgeMonitoring()
+        let fixture = try BridgeControllerFixture()
+        fixture.state = "running"
+        fixture.pickerModels = ["opus"]
+        fixture.connections = ["claude"]
+        let bridge = fixture.makeController()
+        await bridge.refresh()
+        let services = AppServices.isolated(
             bridge: bridge,
-            notifier: MockBridgeNotifying(),
-            defaults: MockUserDefaults()
+            monitored: monitored
         )
-        bridge.stubbedCatalogs = [ModelCatalog(provider: "claude", models: [.init(model: "known", name: "Known")])]
-        await monitor.check(at: .distantPast)
-        bridge.stubbedCatalogs = [
+        monitored.stubbedCatalogs = [ModelCatalog(provider: "claude", models: [.init(model: "known", name: "Known")])]
+        await services.monitor.check(at: .distantPast)
+        monitored.stubbedCatalogs = [
             ModelCatalog(
                 provider: "claude",
                 models: (0..<count).map { .init(model: "model-\($0)", name: "A model name of 32 characters \(100 + $0)") }
             ),
         ]
-        await monitor.check()
-        let panel = BridgePanel()
-        panel.section = .models
-        let view = BridgeMenuView(
-            bridge: try BridgeControllerFixture().makeController(),
-            updates: BridgeUpdates(),
-            monitor: monitor,
-            notifications: BridgeNotifications(center: MockUserNotificationCenter()),
-            panel: panel,
-            disclosure: ProviderDisclosure()
-        )
-        try #require(monitor.newModels.count == count)
-        return NSHostingController(rootView: view)
+        await services.monitor.check()
+        try #require(services.newModels.count == count)
+        return services
     }
 
-    /// Measures the Models section with the given number of configured models.
-    private func height(configuredModels count: Int) async throws -> CGFloat {
+    /// The height of the panel.
+    private func height(
+        _ services: AppServices,
+        panel: BridgePanel
+    ) -> CGFloat {
+        NSHostingController(rootView: BridgeMenuView(
+            services: services,
+            panel: panel,
+            openSettings: {}
+        )).view.fittingSize.height
+    }
+
+    @Test func test_newModels_largeCatalog_addsABoundedHeight() async throws {
+        let few = height(try await makeServices(newModels: 4), panel: BridgePanel())
+        let many = height(try await makeServices(newModels: 50), panel: BridgePanel())
+
+        #expect(few == many)
+        // The panel must fit below the menu bar of the smallest supported display.
+        #expect(many <= 700)
+    }
+
+    @Test func test_stop_firstClick_onlyAsksForConfirmation() async throws {
         let fixture = try BridgeControllerFixture()
-        fixture.pickerModels = (0..<count).map { "model-\($0)" }
+        fixture.state = "running"
         let bridge = fixture.makeController()
         await bridge.refresh()
         let panel = BridgePanel()
-        panel.section = .models
-        let view = BridgeMenuView(
+        let window = PanelTestWindow(ServiceControls(
             bridge: bridge,
-            updates: BridgeUpdates(),
-            monitor: BridgeMonitor(
-                bridge: bridge,
-                notifier: MockBridgeNotifying(),
-                defaults: MockUserDefaults()
-            ),
-            notifications: BridgeNotifications(center: MockUserNotificationCenter()),
-            panel: panel,
-            disclosure: ProviderDisclosure()
-        )
-        return NSHostingController(rootView: view).view.fittingSize.height
+            panel: panel
+        ))
+
+        try window.click(CGPoint(x: 260, y: window.frame.height - 15))
+        for _ in 0..<100 where !panel.confirmingStop { try await Task.sleep(for: .milliseconds(10)) }
+
+        #expect(panel.confirmingStop)
+        #expect(fixture.commands.isEmpty)
     }
 
-    @Test func test_models_manyConfiguredModels_doNotMakeThePanelTaller() async throws {
-        let few = try await height(configuredModels: 1)
-        let many = try await height(configuredModels: 50)
+    @Test func test_menu_settings_opensTheWindow() async throws {
+        let services = try await makeServices(newModels: 0)
+        var openings = 0
+        let window = PanelTestWindow(PanelMenu(
+            bridge: services.bridge,
+            updates: services.updates,
+            openSettings: { openings += 1 }
+        ))
 
-        #expect(few == many)
-    }
+        try window.click(CGPoint(x: 100, y: window.frame.height - 6 - 14))
+        for _ in 0..<100 where openings == 0 { try await Task.sleep(for: .milliseconds(10)) }
 
-    @Test func test_models_largeNewCatalog_fitsASmallViewport() async throws {
-        let panel = try await panel(newModels: 50)
-
-        #expect(panel.sizeThatFits(in: CGSize(width: 340, height: 400)).height <= 400)
-    }
-
-    @Test func test_models_largeNewCatalog_addsABoundedHeight() async throws {
-        let small = try await panel(newModels: 1).view.fittingSize.height
-        let large = try await panel(newModels: 50).view.fittingSize.height
-
-        #expect(large > small)
-        #expect(large - small <= 72)
+        #expect(openings == 1)
     }
 }

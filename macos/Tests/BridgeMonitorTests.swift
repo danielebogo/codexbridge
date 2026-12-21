@@ -8,6 +8,8 @@ import Testing
 // - An outage resolved by a user action between checks, or while its notification is delivered
 // - A provider that disappears and comes back, or a baseline lost on relaunch
 // - Sleep or app exit while a check is in progress
+// - A provider that stops answering and takes its models off the list
+// - A manual refresh that starts while a discovery is running
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -292,5 +294,43 @@ struct BridgeMonitorTests {
         await monitor.check(at: start.addingTimeInterval(6 * 3600))
 
         #expect(bridge.catalogCallCount == 2)
+    }
+
+    @Test func test_catalogs_providerThatStopsAnswering_keepsItsLastCatalog() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus"), catalog("grok", "grok-5")])
+
+        await discover(monitor, [catalog("claude", "opus", "fable")])
+
+        #expect(monitor.catalogs == [catalog("grok", "grok-5"), catalog("claude", "opus", "fable")])
+    }
+
+    @Test func test_discoverNow_result_tellsWhetherAProviderAnswered() async {
+        let monitor = makeMonitor()
+        bridge.stubbedCatalogs = [catalog("claude", "opus")]
+        #expect(await monitor.discoverNow())
+
+        bridge.stubbedCatalogs = []
+        #expect(await !monitor.discoverNow())
+        bridge.stubbedCatalogs = nil
+        #expect(await !monitor.discoverNow())
+
+        #expect(!monitor.isDiscovering)
+        #expect(monitor.catalogs == [catalog("claude", "opus")])
+    }
+
+    @Test func test_discoverNow_duringAnotherDiscovery_doesNotLaunchProvidersAgain() async {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        bridge.duringDiscovery = { await suspension.hold() }
+        let first = Task { await monitor.discoverNow() }
+        await suspension.reached()
+
+        let second = await monitor.discoverNow()
+        suspension.release()
+        _ = await first.value
+
+        #expect(!second)
+        #expect(bridge.catalogCallCount == 1)
     }
 }

@@ -25,6 +25,9 @@ final class MockBridgeMonitoring: BridgeMonitoring {
     /// Runs while a health check is in progress.
     var duringHealthCheck: () -> Void = {}
 
+    /// Runs while a discovery is in progress.
+    var duringDiscovery: () async -> Void = {}
+
     func checkHealth() async -> BridgeHealth {
         duringHealthCheck()
         return stubbedHealth
@@ -32,6 +35,7 @@ final class MockBridgeMonitoring: BridgeMonitoring {
 
     func readCatalogs() async -> [ModelCatalog]? {
         catalogCallCount += 1
+        await duringDiscovery()
         return stubbedCatalogs
     }
 }

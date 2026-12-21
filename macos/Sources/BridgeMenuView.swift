@@ -1,48 +1,62 @@
 import SwiftUI
 
-/// The menu bar panel.
+/// The menu bar panel: the state of the service, its controls and the way to Settings.
 struct BridgeMenuView: View {
-    @ObservedObject var bridge: BridgeController
-    @ObservedObject var updates: BridgeUpdates
-    @ObservedObject var monitor: BridgeMonitor
-    @ObservedObject var notifications: BridgeNotifications
-    @ObservedObject var panel: BridgePanel
+    /// Supplies the service state and runs its actions.
+    @ObservedObject private var bridge: BridgeController
 
-    /// Decides which provider's model list is open beside the panel.
-    let disclosure: ProviderDisclosure
+    /// Supplies the newer version.
+    @ObservedObject private var updates: BridgeUpdates
+
+    /// Supplies the new models.
+    @ObservedObject private var monitor: BridgeMonitor
+
+    /// Remembers a pending confirmation.
+    @ObservedObject private var panel: BridgePanel
+
+    /// The services behind the observed objects.
+    private let services: AppServices
+
+    /// Closes the panel and opens the Settings window.
+    private let openSettings: () -> Void
+
+    /// Observes the services it presents.
+    init(
+        services: AppServices,
+        panel: BridgePanel,
+        openSettings: @escaping () -> Void
+    ) {
+        self.services = services
+        self.panel = panel
+        self.openSettings = openSettings
+        bridge = services.bridge
+        updates = services.updates
+        monitor = services.monitor
+    }
 
     var body: some View {
-        let newModels = newModels
+        let newModels = services.newModels
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 PanelHeader(bridge: bridge)
                 PanelNotices(
                     bridge: bridge,
                     updates: updates,
-                    notifications: notifications
+                    newModels: newModels,
+                    reviewNewModels: {
+                        services.navigation.showNewModels()
+                        openSettings()
+                    },
+                    dismissNewModels: monitor.dismissNewModels
                 )
-                SectionTabs(
-                    section: $panel.section,
-                    shownModels: shownModels,
+                ServiceTiles(
+                    bridge: bridge,
                     newModels: newModels.count
                 )
-                switch panel.section {
-                case .bridge:
-                    ServiceSection(
-                        bridge: bridge,
-                        panel: panel
-                    )
-                case .models:
-                    ModelsSection(
-                        bridge: bridge,
-                        disclosure: disclosure,
-                        newModels: newModels,
-                        dismissNewModels: monitor.dismissNewModels
-                    )
-                case .folderAccess:
-                    FolderAccessSection()
-                        .id(panel.opening)
-                }
+                ServiceControls(
+                    bridge: bridge,
+                    panel: panel
+                )
                 if let issue = bridge.issue {
                     message(issue).foregroundStyle(.orange)
                 }
@@ -54,24 +68,13 @@ struct BridgeMenuView: View {
             .padding(.top, 15)
             .padding(.bottom, 14)
             Divider()
-            PanelFooter(
+            PanelMenu(
                 bridge: bridge,
-                updates: updates
+                updates: updates,
+                openSettings: openSettings
             )
         }
         .frame(width: PanelLayout.width)
-    }
-
-    /// New models the user has not added since they were discovered.
-    private var newModels: [DiscoveredModel] {
-        let added = bridge.addedModels
-        return monitor.newModels.filter { !added.contains($0.id) }
-    }
-
-    /// How many configured models the picker shows, or nil when none is configured.
-    private var shownModels: Int? {
-        guard let models = bridge.snapshot?.models, !models.isEmpty else { return nil }
-        return models.filter(bridge.isVisible).count
     }
 
     /// The outcome of an action.

@@ -23,4 +23,21 @@ struct ModelCatalog: Decodable, Equatable {
 
     /// Every model in the catalog.
     let models: [Entry]
+
+    /// The connection that reported it. A provider's default login uses the provider's own name.
+    var account: String { connection ?? provider }
+
+    /// The same models, identified across catalogs.
+    var discoveredModels: [DiscoveredModel] {
+        models.map {
+            DiscoveredModel(
+                id: .init(
+                    provider: provider,
+                    connection: connection,
+                    model: $0.model
+                ),
+                name: $0.name
+            )
+        }
+    }
 }
