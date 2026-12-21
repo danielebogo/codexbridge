@@ -654,3 +654,20 @@ test('test_appState_models_describeTheirRouteWithoutLoginPaths', async (t) => {
   ]);
   assert.doesNotMatch(stdout, /private-login/);
 });
+
+test('test_status_codexRoute_tellsWhetherCodexUsesTheListener', async (t) => {
+  const f = fixture(t);
+  const { port } = await listen(t, f);
+  configure(f, port);
+  assert.equal((await statusFixture(f)).connected, true);
+
+  configure(f, port, { incorrect: true });
+  assert.equal((await statusFixture(f)).connected, false);
+  fs.writeFileSync(f.codexConfig, 'model = "gpt"\n');
+  assert.equal((await statusFixture(f)).connected, false);
+  // Neither of these says what Codex uses.
+  fs.writeFileSync(f.codexConfig, 'model = \n');
+  assert.equal((await statusFixture(f)).connected, null);
+  fs.rmSync(f.codexConfig);
+  assert.equal((await statusFixture(f)).connected, null);
+});

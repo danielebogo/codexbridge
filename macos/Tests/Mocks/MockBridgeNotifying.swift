@@ -1,32 +1,38 @@
-/// Records the notifications the monitor asked for.
+/// Records the notifications the app asked for.
 @MainActor
 final class MockBridgeNotifying: BridgeNotifying {
-    /// Outages announced, including those macOS refused.
-    private(set) var outages = 0
+    /// Everything announced, including what macOS refused.
+    private(set) var notices: [BridgeNotice] = []
+
+    /// Events withdrawn.
+    private(set) var withdrawn: [NotificationEvent] = []
 
     /// Whether notifications are accepted.
     var stubbedDelivery = true
 
-    /// Runs while an outage notification is being delivered.
+    /// Runs while a notification is being delivered.
     var duringDelivery: () -> Void = {}
 
+    /// Outages announced.
+    var outages: Int { notices.filter { $0 == .unresponsive || $0 == .stopped }.count }
+
     /// Outages withdrawn.
-    private(set) var recoveries = 0
+    var recoveries: Int { withdrawn.filter { $0 == .unresponsive || $0 == .stopped }.count }
 
     /// The models in each announcement.
-    private(set) var announcedModels: [[String]] = []
+    var announcedModels: [[String]] {
+        notices.compactMap { if case .newModels(let models) = $0 { models.map(\.id.model) } else { nil } }
+    }
 
-    func notifyOutage(while isCurrent: () -> Bool) async -> Bool {
-        guard isCurrent() else { return false }
-        outages += 1
+    func notify(
+        _ event: NotificationEvent,
+        _ notice: () -> BridgeNotice?
+    ) async -> Bool {
+        guard let notice = notice() else { return false }
+        notices.append(notice)
         duringDelivery()
         return stubbedDelivery
     }
 
-    func clearOutage() { recoveries += 1 }
-
-    func notifyNewModels(_ models: () -> [DiscoveredModel]) async -> Bool {
-        announcedModels.append(models().map(\.id.model))
-        return stubbedDelivery
-    }
+    func withdraw(_ event: NotificationEvent) { withdrawn.append(event) }
 }

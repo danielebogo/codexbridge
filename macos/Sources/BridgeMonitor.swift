@@ -17,6 +17,12 @@ final class BridgeMonitor: ObservableObject {
     /// Where a reported outage survives relaunches, so reopening the app does not repeat it.
     private static let outageKey = "reportedOutage"
 
+    /// Where a reported disconnection of Codex survives relaunches.
+    private static let disconnectionKey = "reportedDisconnection"
+
+    /// Where the accounts reported as signed out survive relaunches.
+    private static let signedOutKey = "reportedSignedOutAccounts"
+
     /// New models waiting for the user to add or dismiss them.
     @Published private(set) var newModels: [DiscoveredModel]
 
@@ -54,8 +60,19 @@ final class BridgeMonitor: ObservableObject {
         }
     }
 
-    /// Whether macOS has an outage notification it has not accepted or refused yet.
-    private var submittingOutage = false
+    /// Tracks whether Codex stopped being set up to use a bridge that answers.
+    private var disconnection: BridgeOutage {
+        didSet {
+            if disconnection.reported != oldValue.reported { defaults.set(disconnection.reported, forKey: Self.disconnectionKey) }
+        }
+    }
+
+    /// Signed-out accounts the user was told about, until they answer again.
+    private var reportedSignedOut: Set<String> {
+        didSet {
+            if reportedSignedOut != oldValue { defaults.set(reportedSignedOut.sorted(), forKey: Self.signedOutKey) }
+        }
+    }
 
     /// New models no notification covers yet. One being submitted owns its models and returns them if it fails.
     private var unannounced: [DiscoveredModel] = []
@@ -78,9 +95,11 @@ final class BridgeMonitor: ObservableObject {
         let saved = defaults.data(forKey: Self.historyKey).flatMap { try? JSONDecoder().decode(ModelHistory.self, from: $0) }
         history = saved ?? ModelHistory()
         outage = BridgeOutage(reported: defaults.bool(forKey: Self.outageKey))
+        disconnection = BridgeOutage(reported: defaults.bool(forKey: Self.disconnectionKey))
+        reportedSignedOut = Set(defaults.object(forKey: Self.signedOutKey) as? [String] ?? [])
         newModels = history.unseen
         bridge.healthObserver = { [weak self] in self?.observe($0) }
-        bridge.serviceChangeObserver = { [weak self] in self?.outage.pause() }
+        bridge.serviceChangeObserver = { [weak self] in self?.pauseOutages() }
     }
 
     /// Begins checking and follows sleep and wake until the app exits.
@@ -95,7 +114,13 @@ final class BridgeMonitor: ObservableObject {
     @objc func pause() {
         loop?.cancel()
         loop = nil
+        pauseOutages()
+    }
+
+    /// Makes both outages start counting again.
+    private func pauseOutages() {
         outage.pause()
+        disconnection.pause()
     }
 
     /// Restarts the loop, leaving the machine time to settle before the first check.
@@ -116,6 +141,7 @@ final class BridgeMonitor: ObservableObject {
         if Task.isCancelled { return }
         if isDiscoveryDue(at: date) { await discoverModels(at: date) }
         await announceModels()
+        await announceSignedOut()
     }
 
     /// Whether the provider catalogs are old enough to read again.
@@ -146,6 +172,7 @@ final class BridgeMonitor: ObservableObject {
         catalogs.removeAll { $0.account == account }
         accountStates[account] = nil
         unannounced.removeAll { $0.id.account == account }
+        reportedSignedOut.remove(account)
         history.forget(account)
     }
 
@@ -154,44 +181,88 @@ final class BridgeMonitor: ObservableObject {
         history.dismissUnseen()
     }
 
-    /// Reports an outage once and withdraws the report when it ends.
+    /// Reports an outage or a disconnection once and withdraws the report when it ends.
     private func checkHealth() async {
-        let episode = outage.episode
+        let episodes = (outage.episode, disconnection.episode)
         let health = await bridge.checkHealth()
         if Task.isCancelled { return }
         // A user action that settled the outage meanwhile makes this result out of date.
-        switch outage.record(episode == outage.episode ? health : .inconclusive) {
-        case .began: await reportOutage()
-        case .ended: notifier.clearOutage()
+        await record(
+            episodes.0 == outage.episode ? health : .inconclusive,
+            in: \.outage,
+            as: health == .notRunning ? .stopped : .unresponsive
+        )
+        if Task.isCancelled { return }
+        await record(
+            episodes.1 == disconnection.episode ? connectionHealth(health) : .inconclusive,
+            in: \.disconnection,
+            as: .disconnected
+        )
+        history.removeUnseen(bridge.addedModels)
+    }
+
+    /// Describes Codex's connection like the health of the bridge. Only a bridge that answers can lose Codex.
+    private func connectionHealth(_ health: BridgeHealth) -> BridgeHealth {
+        if health == .notExpected { return .notExpected }
+        guard health == .responding, let isConnected = bridge.isCodexConnected else { return .inconclusive }
+        return isConnected ? .responding : .unresponsive
+    }
+
+    /// Records one check and tells the user what changed.
+    ///
+    /// - Parameter incident: The outage the check belongs to.
+    /// - Parameter event: How the outage is announced.
+    private func record(
+        _ health: BridgeHealth,
+        in incident: ReferenceWritableKeyPath<BridgeMonitor, BridgeOutage>,
+        as event: NotificationEvent
+    ) async {
+        switch self[keyPath: incident].record(health) {
+        case .began:
+            await report(
+                incident,
+                as: event
+            )
+        case .ended: notifier.withdraw(event)
         case nil: break
         }
-        history.removeUnseen(bridge.addedModels)
     }
 
     /// Notifies the user unless the outage ends or the user changes the service first.
     ///
     /// Withdraws a notification already handed to macOS only once the outage is known to have ended.
     /// Only one is submitted at a time, even across sleep, so a late answer cannot concern a later outage.
-    private func reportOutage() async {
-        let episode = outage.episode
+    private func report(
+        _ incident: ReferenceWritableKeyPath<BridgeMonitor, BridgeOutage>,
+        as event: NotificationEvent
+    ) async {
+        let episode = self[keyPath: incident].episode
         var submitted = false
-        let accepted = await notifier.notifyOutage {
-            if Task.isCancelled || submittingOutage || !outage.isConfirmed || outage.episode != episode { return false }
+        let accepted = await notifier.notify(event) {
+            let current = self[keyPath: incident]
+            if Task.isCancelled || current.isSubmitting || !current.isConfirmed || current.episode != episode { return nil }
             submitted = true
-            submittingOutage = true
-            return true
+            self[keyPath: incident].isSubmitting = true
+            switch event {
+            case .stopped: return .stopped
+            case .disconnected: return .disconnected
+            default: return .unresponsive
+            }
         }
-        if submitted { submittingOutage = false }
+        if submitted { self[keyPath: incident].isSubmitting = false }
         guard accepted else { return }
-        if !outage.markReported(episode) { notifier.clearOutage() }
+        if !self[keyPath: incident].markReported(episode) { notifier.withdraw(event) }
     }
 
     /// Ends an outage that a user action resolved between checks.
     ///
     /// Failures seen this way are ignored, because only consecutive periodic checks may begin an outage.
     private func observe(_ health: BridgeHealth) {
-        guard health == .responding || health == .notExpected else { return }
-        if outage.record(health) == .ended { notifier.clearOutage() }
+        if health == .responding || health == .notExpected, outage.record(health) == .ended { notifier.withdraw(.unresponsive) }
+        let connection = connectionHealth(health)
+        if connection == .responding || connection == .notExpected, disconnection.record(connection) == .ended {
+            notifier.withdraw(.disconnected)
+        }
     }
 
     /// Compares provider catalogs with the baseline and queues additions to be announced together.
@@ -214,6 +285,10 @@ final class BridgeMonitor: ObservableObject {
         for catalog in catalogs { accountStates[catalog.account] = .signedIn }
         for problem in report.problems ?? [] { accountStates[problem.account] = problem.reason }
         let answered = Set(catalogs.map(\.account))
+        if !reportedSignedOut.isDisjoint(with: answered) {
+            reportedSignedOut.subtract(answered)
+            if reportedSignedOut.isEmpty { notifier.withdraw(.signIn) }
+        }
         self.catalogs = self.catalogs.filter { !answered.contains($0.account) } + catalogs
         unannounced += history.record(
             catalogs,
@@ -230,14 +305,33 @@ final class BridgeMonitor: ObservableObject {
     private func announceModels() async {
         if unannounced.isEmpty { return }
         var submitted: [DiscoveredModel] = []
-        let accepted = await notifier.notifyNewModels {
-            if Task.isCancelled || !bridge.isModelListCurrent { return [] }
+        let accepted = await notifier.notify(.newModels) {
+            if Task.isCancelled || !bridge.isModelListCurrent { return nil }
             let added = bridge.addedModels
             submitted = unannounced.filter { history.unseen.contains($0) && !added.contains($0.id) }
             unannounced = []
-            return submitted
+            return submitted.isEmpty ? nil : .newModels(submitted)
         }
         if !accepted { unannounced = submitted + unannounced }
+    }
+
+    /// Announces accounts that signed out while Codex offers their models, once until they answer again.
+    private func announceSignedOut() async {
+        if unreportedSignedOut.isEmpty { return }
+        var submitted: Set<String> = []
+        let accepted = await notifier.notify(.signIn) {
+            if Task.isCancelled || !bridge.isModelListCurrent { return nil }
+            submitted = unreportedSignedOut
+            // Taken off the list at once, so a check that starts before macOS answers does not repeat it.
+            reportedSignedOut.formUnion(submitted)
+            return submitted.isEmpty ? nil : .signIn(accounts: submitted.map(bridge.accountName).sorted())
+        }
+        if !accepted { reportedSignedOut.subtract(submitted) }
+    }
+
+    /// Signed-out accounts with models in the picker that the user has not been told about.
+    private var unreportedSignedOut: Set<String> {
+        Set(bridge.addedModels.map(\.account)).filter { accountStates[$0] == .signedOut && !reportedSignedOut.contains($0) }
     }
 
     /// Persists a changed baseline and refreshes the panel.

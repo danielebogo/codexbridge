@@ -13,13 +13,15 @@ struct ServiceStatusTests {
         enabled: Bool? = true,
         installation: BridgeController.Installation = .bundled,
         isChecking: Bool = false,
-        inApplications: Bool = true
+        inApplications: Bool = true,
+        connected: Bool? = nil
     ) throws -> ServiceStatus {
         let snapshot = try state.map {
             let enabled = enabled.map { "\($0)" } ?? "null"
+            let connected = connected.map { "\($0)" } ?? "null"
             return try JSONDecoder().decode(
                 BridgeSnapshot.self,
-                from: Data(#"{"state":"\#($0)","enabled":\#(enabled),"models":[]}"#.utf8)
+                from: Data(#"{"state":"\#($0)","enabled":\#(enabled),"connected":\#(connected),"models":[]}"#.utf8)
             )
         }
         return ServiceStatus(
@@ -62,6 +64,13 @@ struct ServiceStatusTests {
         #expect(try status("stopped").actions == [.start, .stop])
         #expect(try status("stopped", enabled: false).actions == [.start])
         #expect(try status("running", enabled: false).actions == [.start, .stop])
+    }
+
+    @Test func test_actions_codexNotUsingARunningBridge_offerToConnectIt() throws {
+        #expect(try status("running", connected: false).actions == [.connect, .stop])
+        #expect(try status("running", connected: true).actions == [.restart, .stop])
+        #expect(try status("unverified", connected: false).actions == [.restart, .stop])
+        #expect(try status("running", enabled: false, connected: false).actions == [.start, .stop])
     }
 
     @Test func test_actions_otherInstallations_offerSetup() throws {

@@ -46,6 +46,9 @@ struct BridgeSnapshot: Decodable {
     /// Chats with a turn running on a bridge model, or nil when the service does not report it.
     var activeTurns: Int?
 
+    /// Whether Codex is set up to use this bridge, or nil when that could not be read.
+    var connected: Bool?
+
     /// False after an intentional stop, or nil when launchd could not be read.
     let enabled: Bool?
 
@@ -161,10 +164,13 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     /// The name of the account that offers a model. Unknown providers and accounts keep their identifier.
     func accountName(of model: DiscoveredModel.ID) -> String {
-        connections.first { $0.id == model.account }?.name
-            ?? model.connection
-            ?? BridgeProvider.names[model.provider]
-            ?? model.provider
+        accountName(model.account)
+    }
+
+    func accountName(_ account: String) -> String {
+        connections.first { $0.id == account }?.name
+            ?? BridgeProvider.names[account]
+            ?? account
     }
 
     var version: String {
@@ -208,6 +214,15 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         await runBridgeCommand("stop", title: "Stopping bridge", proving: .notExpected)
     }
 
+    /// Points Codex at the running bridge again, without interrupting its turns.
+    func connectCodex() async {
+        await runBridgeCommand(
+            "connect",
+            title: "Connecting Codex",
+            explainsFailure: true
+        )
+    }
+
     /// Moves the bridge and Codex's route to another local port. A running bridge restarts.
     ///
     /// - Returns: Whether the bridge uses the new port. After a failure it returns to the old one.
@@ -227,6 +242,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         case .install, .migrate: await installOrMigrate()
         case .start: await start()
         case .restart: await restart()
+        case .connect: await connectCodex()
         case .stop: await stop()
         }
     }
@@ -246,6 +262,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     var stoppedByUser: Bool { snapshot?.enabled == false }
 
     var addedModels: Set<DiscoveredModel.ID> { snapshot?.addedModels ?? [] }
+
+    var isCodexConnected: Bool? { snapshot?.connected }
 
     var isModelListCurrent: Bool {
         guard operation == nil, let snapshot else { return false }

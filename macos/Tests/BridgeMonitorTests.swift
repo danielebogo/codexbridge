@@ -10,6 +10,8 @@ import Testing
 // - Sleep or app exit while a check is in progress
 // - A provider that stops answering and takes its models off the list
 // - A manual refresh that starts while a discovery is running
+// - Codex's configuration edited for a moment, unreadable, or changed by an intentional stop
+// - An account that never signed in, stays signed out across relaunches, or signs out again
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -294,6 +296,73 @@ struct BridgeMonitorTests {
         await monitor.check(at: start.addingTimeInterval(6 * 3600))
 
         #expect(bridge.catalogCallCount == 2)
+    }
+
+    @Test func test_health_bridgeThatIsNotRunning_isAnnouncedAsStopped() async {
+        await check(makeMonitor(), [.notRunning, .notRunning, .notRunning])
+
+        #expect(notifier.notices == [.stopped])
+    }
+
+    @Test func test_connection_lostTwiceInARow_isAnnouncedOnceUntilItReturns() async {
+        bridge.isCodexConnected = false
+        await check(makeMonitor(), [.responding])
+        #expect(notifier.notices.isEmpty)
+        let monitor = makeMonitor()
+        await check(monitor, [.responding, .responding, .responding])
+        #expect(notifier.notices == [.disconnected])
+
+        bridge.isCodexConnected = true
+        await check(makeMonitor(), [.responding])
+
+        #expect(notifier.withdrawn == [.disconnected])
+        #expect(!monitor.isUnresponsive)
+    }
+
+    @Test func test_connection_unknownOrBridgeNotAnswering_isNotAnnounced() async {
+        let monitor = makeMonitor()
+        bridge.isCodexConnected = nil
+        await check(monitor, [.responding, .responding])
+        bridge.isCodexConnected = false
+        await check(monitor, [.responding, .unresponsive, .responding, .notExpected, .responding])
+
+        #expect(notifier.notices.isEmpty)
+    }
+
+    @Test func test_signIn_accountWithModelsInCodex_isAnnouncedOnceUntilItAnswers() async {
+        bridge.addedModels = [.init(provider: "claude", model: "opus")]
+        bridge.stubbedProblems = [
+            AccountProblem(provider: "claude", reason: .signedOut),
+            AccountProblem(provider: "grok", reason: .signedOut),
+        ]
+        await discover(makeMonitor(), [])
+        let relaunched = makeMonitor()
+        await discover(relaunched, [])
+        #expect(notifier.notices == [.signIn(accounts: ["Claude Code"])])
+
+        bridge.stubbedProblems = []
+        await discover(relaunched, [catalog("claude", "opus")])
+        #expect(notifier.withdrawn == [.signIn])
+        bridge.stubbedProblems = [AccountProblem(provider: "claude", reason: .signedOut)]
+        await discover(relaunched, [])
+
+        #expect(notifier.notices.count == 2)
+    }
+
+    @Test func test_signIn_refusedOrFailedCheck_isNotMarkedAsAnnounced() async {
+        bridge.addedModels = [.init(provider: "claude", model: "opus")]
+        bridge.stubbedProblems = [AccountProblem(provider: "claude", reason: .failed)]
+        let monitor = makeMonitor()
+        await discover(monitor, [])
+        #expect(notifier.notices.isEmpty)
+
+        bridge.stubbedProblems = [AccountProblem(provider: "claude", reason: .signedOut)]
+        notifier.stubbedDelivery = false
+        await discover(monitor, [])
+        notifier.stubbedDelivery = true
+        await monitor.check(at: .distantPast)
+
+        #expect(notifier.notices.count == 2)
     }
 
     @Test func test_catalogs_providerThatStopsAnswering_keepsItsLastCatalog() async {

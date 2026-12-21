@@ -7,6 +7,9 @@ final class MockBridgeMonitoring: BridgeMonitoring {
     /// Whether the models in the picker are known.
     var isModelListCurrent = true
 
+    /// Whether Codex is set up to use the bridge.
+    var isCodexConnected: Bool? = true
+
     /// Passes the monitor what a user action revealed.
     var healthObserver: ((BridgeHealth) -> Void)?
 
@@ -33,6 +36,8 @@ final class MockBridgeMonitoring: BridgeMonitoring {
 
     /// Runs while a discovery is in progress.
     var duringDiscovery: () async -> Void = {}
+
+    func accountName(_ account: String) -> String { BridgeProvider.names[account] ?? account }
 
     func checkHealth() async -> BridgeHealth {
         duringHealthCheck()

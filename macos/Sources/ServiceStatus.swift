@@ -40,6 +40,9 @@ struct ServiceStatus: Equatable {
         /// Restarts the bridge.
         case restart
 
+        /// Points Codex at the running bridge again.
+        case connect
+
         /// Stops the bridge until the user starts it again. Always asks first.
         case stop
     }
@@ -107,6 +110,9 @@ struct ServiceStatus: Equatable {
         case .bundled where snapshot?.state == "stopped":
             actions = [.start, .stop]
             caption = nil
+        case .bundled where kind == .running && snapshot?.connected == false:
+            actions = [.connect, .stop]
+            caption = "Codex isn’t set up to use the bridge. Connect it, then quit and reopen Codex."
         case .bundled:
             actions = [.restart, .stop]
             caption = kind == .notResponding

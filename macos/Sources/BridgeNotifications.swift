@@ -4,36 +4,14 @@ import UserNotifications
 /// Asks for notification permission, delivers local notifications and opens what they refer to.
 @MainActor
 final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UNUserNotificationCenterDelegate {
-    /// Identifiers let a newer notification replace an older one about the same subject.
-    private enum Identifier {
-        /// The bridge stopped answering.
-        static let outage = "bridge-outage"
-
-        /// Provider catalogs gained models.
-        static let models = "new-models"
-    }
-
     /// Where a notification stores what to open.
     private nonisolated static let destinationKey = "section"
-
-    /// Where the choice to hear about new models is stored.
-    private static let newModelsKey = "notifiesNewModels"
-
-    /// Where the choice to hear about outages is stored.
-    private static let outagesKey = "notifiesOutages"
 
     /// The user's current choice, or nil until macOS reports it.
     @Published private(set) var permission: UNAuthorizationStatus?
 
-    /// Whether to announce new models. They stay marked in the app either way.
-    @Published var notifiesNewModels: Bool {
-        didSet { defaults.set(notifiesNewModels, forKey: Self.newModelsKey) }
-    }
-
-    /// Whether to announce that the bridge stopped responding.
-    @Published var notifiesOutages: Bool {
-        didSet { defaults.set(notifiesOutages, forKey: Self.outagesKey) }
-    }
+    /// Events the user turned off. Every other one is announced.
+    @Published private var mutedEvents: Set<NotificationEvent>
 
     /// Opens what a clicked notification is about.
     var open: ((BridgeDestination) -> Void)?
@@ -51,8 +29,16 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
     ) {
         self.center = center
         self.defaults = defaults
-        notifiesNewModels = defaults.object(forKey: Self.newModelsKey) as? Bool ?? true
-        notifiesOutages = defaults.object(forKey: Self.outagesKey) as? Bool ?? true
+        mutedEvents = Set(NotificationEvent.allCases.filter { defaults.object(forKey: $0.rawValue) as? Bool == false })
+    }
+
+    /// Whether an event is announced. The app shows it in its own windows either way.
+    subscript(event: NotificationEvent) -> Bool {
+        get { !mutedEvents.contains(event) }
+        set {
+            if newValue { mutedEvents.remove(event) } else { mutedEvents.insert(event) }
+            defaults.set(newValue, forKey: event.rawValue)
+        }
     }
 
     /// Receives clicks, including the one that launched the app. Call before launch finishes.
@@ -84,51 +70,35 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
         }
     }
 
-    func notifyOutage(while isCurrent: () -> Bool) async -> Bool {
-        guard notifiesOutages else { return false }
+    func notify(
+        _ event: NotificationEvent,
+        _ notice: () -> BridgeNotice?
+    ) async -> Bool {
+        guard self[event] else { return false }
         return await deliver {
-            guard notifiesOutages, isCurrent() else { return nil }
+            guard self[event], let notice = notice() else { return nil }
             return request(
-                Identifier.outage,
-                title: "Codex Bridge isn’t responding",
-                body: "Open Codex Bridge to check its status and log.",
-                destination: .panel
+                event.identifier,
+                notice: notice
             )
         }
     }
 
-    func clearOutage() {
-        center.removePendingNotificationRequests(withIdentifiers: [Identifier.outage])
-        center.removeDeliveredNotifications(withIdentifiers: [Identifier.outage])
-    }
-
-    func notifyNewModels(_ models: () -> [DiscoveredModel]) async -> Bool {
-        guard notifiesNewModels else { return false }
-        return await deliver {
-            guard notifiesNewModels else { return nil }
-            let models = models()
-            if models.isEmpty { return nil }
-            return request(
-                Identifier.models,
-                title: models.count == 1 ? "New model available" : "New models available",
-                body: "\(models.map(\.name).formatted(.list(type: .and))). Open Settings to add \(models.count == 1 ? "it" : "them") to Codex.",
-                destination: .newModels
-            )
-        }
+    func withdraw(_ event: NotificationEvent) {
+        center.removePendingNotificationRequests(withIdentifiers: [event.identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [event.identifier])
     }
 
     /// Describes a notification and what it opens.
     private func request(
         _ identifier: String,
-        title: String,
-        body: String,
-        destination: BridgeDestination
+        notice: BridgeNotice
     ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
+        content.title = notice.title
+        content.body = notice.body
         content.sound = .default
-        content.userInfo = [Self.destinationKey: destination.rawValue]
+        content.userInfo = [Self.destinationKey: notice.destination.rawValue]
         return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     }
 

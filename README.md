@@ -145,6 +145,7 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge stop` | Stop the macOS bridge, restore Codex's direct ChatGPT route, and keep it stopped until `codexbridge start` or `codexbridge install`. Restart Codex to hide bridge models. Interrupts in-flight turns. |
 | `codexbridge start` | Start a stopped bridge, verify it, and restore its Codex route. Leaves a running bridge alone. |
 | `codexbridge restart` | Reload the installed macOS LaunchAgent and wait for the bridge to respond. Interrupts in-flight turns. |
+| `codexbridge connect` | Point Codex at the running bridge again after its setting in `config.toml` was removed or changed. Leaves a custom endpoint alone and does not interrupt turns. Quit and reopen Codex afterwards. |
 | `codexbridge port <number>` | Move the bridge and its Codex route to another local port, from 1024 to 65535. Restarts a running bridge; if it does not become healthy, the old port is restored. Quit and reopen Codex afterwards. |
 | `codexbridge status` | Show whether the bridge responds, with port, PID, uptime, and running revision when available. Read-only. |
 | `codexbridge doctor` | Check the launcher, running bridge, Codex route and configured provider executables. Read-only. |

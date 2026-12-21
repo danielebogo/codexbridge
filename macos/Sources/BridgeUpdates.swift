@@ -9,6 +9,9 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         /// The app just opened. Only a newer release is worth showing.
         case launch
 
+        /// The app has been open since the last scheduled check.
+        case scheduled
+
         /// The menu bar panel opened, possibly after the app had been running for a while.
         case panelOpened
 
@@ -27,6 +30,12 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     /// Matches GitHub's cache lifetime so frequent openings do not repeat the same request.
     private static let automaticCheckInterval: Duration = .seconds(60)
+
+    /// How often an open app looks for a release, which is not urgent.
+    private static let scheduledCheckInterval: Duration = .seconds(6 * 60 * 60)
+
+    /// Where the version the user already knows about is stored, so each one is announced once.
+    private static let announcedKey = "announcedUpdate"
 
     /// Where the choice to check without being asked is stored.
     private static let automaticKey = "checksForUpdatesAutomatically"
@@ -84,17 +93,36 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// Stores the user's choices and what must survive a relaunch.
     private let defaults: UserDefaults
 
+    /// Announces a release found while nobody is looking.
+    private let notifier: BridgeNotifying?
+
+    /// Repeats the check until the app exits.
+    private var schedule: Task<Void, Never>?
+
     /// Checks GitHub and Sparkle unless tests supply their own release and verification.
     init(
         findRelease: @escaping () async throws -> UpdateRelease = { try await BridgeUpdates.latestRelease() },
         verify: ((UpdateRelease) async -> VerifiedUpdate?)? = nil,
+        notifier: BridgeNotifying? = nil,
         defaults: UserDefaults = .standard
     ) {
         self.findRelease = findRelease
         self.verify = verify
+        self.notifier = notifier
         self.defaults = defaults
         checksAutomatically = defaults.object(forKey: Self.automaticKey) as? Bool ?? true
         lastChecked = defaults.object(forKey: Self.lastCheckedKey) as? Date
+    }
+
+    /// Checks now and then regularly while the app stays open.
+    func start() {
+        schedule = Task { [weak self] in
+            await self?.check(.launch)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.scheduledCheckInterval)
+                await self?.check(.scheduled)
+            }
+        }
     }
 
     /// Looks for a newer stable release without showing a dialog or installing anything.
@@ -107,7 +135,6 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         lastCheck = now
         busy = true
         status = nil
-        defer { busy = false }
         do {
             // Asking again overrides an earlier skip, which would otherwise hide the update from Sparkle.
             if trigger == .manual {
@@ -134,6 +161,18 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         } catch {
             if trigger == .manual { status = (error as? UpdateFailure ?? .releaseUnavailable).localizedDescription }
         }
+        busy = false
+        await announceOffer(after: trigger)
+    }
+
+    /// Announces each version once, unless the user already saw it in the app.
+    private func announceOffer(after trigger: Trigger) async {
+        guard let version = offer?.version, version != defaults.string(forKey: Self.announcedKey) else { return }
+        if trigger == .launch || trigger == .scheduled {
+            let accepted = await notifier?.notify(.update) { offer.map { .update(version: $0.version) } }
+            guard accepted == true else { return }
+        }
+        defaults.set(version, forKey: Self.announcedKey)
     }
 
     /// Opens Sparkle to verify, confirm and install the offered update.

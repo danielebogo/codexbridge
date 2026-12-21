@@ -1,8 +1,10 @@
 /// Decides when consecutive failed checks amount to an outage worth one notification.
+///
+/// The bridge's own health and Codex's connection to it each have one.
 struct BridgeOutage {
     /// What the monitor should tell the user after a check.
     enum Event: Equatable {
-        /// The bridge failed two checks in a row.
+        /// Two checks in a row failed.
         case began
 
         /// The bridge answered again or is no longer expected to run.
@@ -17,6 +19,9 @@ struct BridgeOutage {
 
     /// Whether the user has been notified of the current outage.
     private(set) var reported: Bool
+
+    /// Whether macOS has a notification of this outage it has not accepted or refused yet.
+    var isSubmitting = false
 
     /// Whether a confirmed outage has not been seen to end. Unlike `isConfirmed`, a check that proves nothing keeps it.
     private(set) var isOngoing = false
@@ -34,7 +39,7 @@ struct BridgeOutage {
     /// An outage keeps returning `began` until `markReported(_:)` confirms that a notification went out.
     mutating func record(_ health: BridgeHealth) -> Event? {
         switch health {
-        case .unresponsive:
+        case .unresponsive, .notRunning:
             failures += 1
             if isConfirmed { isOngoing = true }
             guard isConfirmed, !reported else { return nil }

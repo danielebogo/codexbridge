@@ -7,4 +7,10 @@ enum BridgeDestination: String {
 
     /// The new models in Settings.
     case newModels = "Models"
+
+    /// The update in the General section of Settings.
+    case updates = "General"
+
+    /// The accounts in Settings.
+    case providers = "Providers"
 }

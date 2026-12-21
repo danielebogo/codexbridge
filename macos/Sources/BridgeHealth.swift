@@ -3,8 +3,11 @@ enum BridgeHealth: Equatable {
     /// The authenticated health check succeeded.
     case responding
 
-    /// An installed bridge that should be running did not answer.
+    /// An installed bridge runs without answering.
     case unresponsive
+
+    /// An installed bridge that should be running is not.
+    case notRunning
 
     /// The bridge is absent or was stopped on purpose.
     case notExpected
@@ -29,7 +32,7 @@ enum BridgeHealth: Equatable {
         } else if snapshot.enabled == nil || snapshot.verifiable != true {
             self = .inconclusive
         } else {
-            self = .unresponsive
+            self = snapshot.state == "stopped" ? .notRunning : .unresponsive
         }
     }
 }

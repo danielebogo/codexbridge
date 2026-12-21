@@ -7,6 +7,7 @@ extension ServiceStatus.Action {
         case .migrate: return "Migrate Existing Bridge"
         case .start: return "Start Bridge"
         case .restart: return "Restart"
+        case .connect: return "Connect Codex"
         case .stop: return "Stop…"
         }
     }
@@ -17,6 +18,7 @@ extension ServiceStatus.Action {
         case .install: return "square.and.arrow.down"
         case .migrate, .restart: return "arrow.triangle.2.circlepath"
         case .start: return "play.fill"
+        case .connect: return "link"
         case .stop: return "stop.fill"
         }
     }

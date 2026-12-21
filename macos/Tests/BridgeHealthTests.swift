@@ -25,10 +25,10 @@ struct BridgeHealthTests {
         )
     }
 
-    @Test func test_health_installedBridgeThatDoesNotAnswer_isUnresponsive() {
-        #expect(health("stopped") == .unresponsive)
+    @Test func test_health_installedBridgeThatDoesNotAnswer_tellsWhetherItRuns() {
+        #expect(health("stopped") == .notRunning)
         #expect(health("unverified") == .unresponsive)
-        #expect(health("stopped", installation: .previous) == .unresponsive)
+        #expect(health("stopped", installation: .previous) == .notRunning)
     }
 
     @Test func test_health_stoppedOrMissingBridge_isNotExpected() {
@@ -52,7 +52,7 @@ struct BridgeHealthTests {
 
         let snapshot = try JSONDecoder().decode(BridgeSnapshot.self, from: Data(json.utf8))
 
-        #expect(BridgeHealth(installation: .bundled, snapshot: snapshot) == .unresponsive)
+        #expect(BridgeHealth(installation: .bundled, snapshot: snapshot) == .notRunning)
         #expect(snapshot.modelsError == "unreadable")
     }
 

@@ -21,7 +21,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'port.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'config-lock.js', 'accounts.js', 'codexbridge.js', 'node-runtime.js']) {
+  for (const name of ['install.sh', 'start.sh', 'stop.sh', 'restart.sh', 'port.sh', 'connect.sh', 'launch-agent.sh', 'uninstall.sh', 'configure-route.js', 'bridge-endpoint.js', 'health-probe.js', 'discover-models.js', 'config-lock.js', 'accounts.js', 'codexbridge.js', 'node-runtime.js']) {
     const source = fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
     fs.writeFileSync(path.join(scripts, name), source.replace(/\$HOME\b/g, '$TEST_INSTALLER_HOME')); // Redirect script paths in the test copy without changing HOME or touching the user's service/config.
   }
@@ -422,6 +422,7 @@ esac
     status: () => ({ loaded: fs.existsSync(loaded), disabled: fs.existsSync(disabled) }),
     port: () => JSON.parse(fs.readFileSync(files[2], 'utf8')).port,
     route: () => fs.readFileSync(installer.config, 'utf8'),
+    setRoute: (text) => fs.writeFileSync(installer.config, text),
     configuration: () => files.map((file) => fs.readFileSync(file, 'utf8')),
     takeCalls: () => { const text = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''; fs.rmSync(calls, { force: true }); return text; },
   };
@@ -772,4 +773,37 @@ test('test_port_invalidOrUsed_changesNothing', launchd, async (t) => {
   assert.match(used.stderr, /already uses port/);
   assert.deepEqual(service.configuration(), configuration);
   assert.doesNotMatch(service.takeCalls(), /^(bootout|bootstrap)/m);
+});
+
+test('test_connect_routeLost_restoresItWithoutRestarting', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const route = service.route();
+  service.setRoute('model = "gpt"\n');
+  service.takeCalls();
+
+  const result = await service.run('connect.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /reopen Codex/);
+  assert.ok(service.route().startsWith(route.split('\n')[0]));
+  assert.match(service.route(), /^model = "gpt"$/m);
+  assert.doesNotMatch(service.takeCalls(), /^(bootout|bootstrap|enable)/m);
+});
+
+test('test_connect_customEndpointOrStoppedBridge_changesNothing', launchd, async (t) => {
+  const service = await isolatedService(t);
+  const route = service.route();
+  const custom = 'openai_base_url = "https://proxy.example.com/v1"\n';
+  service.setRoute(custom);
+  const refused = await service.run('connect.sh');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Error: Codex's route could not be restored/);
+  assert.equal(service.route(), custom);
+
+  service.setRoute(route);
+  await service.run('stop.sh');
+  const paused = service.route();
+  const stopped = await service.run('connect.sh');
+  assert.match(stopped.stderr, /The bridge is stopped/);
+  assert.equal(service.route(), paused);
 });

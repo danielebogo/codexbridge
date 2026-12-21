@@ -59,7 +59,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let restartNeeded = services.updates.takeBridgeRestartRequest()
         Task {
             if restartNeeded { await services.bridge.restartAfterUpdate() }
-            await services.updates.check(.launch)
+            services.updates.start()
         }
     }
 
@@ -110,6 +110,12 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         switch destination {
         case .newModels:
             services.navigation.showNewModels()
+            showSettings()
+        case .updates:
+            services.navigation.section = .general
+            showSettings()
+        case .providers:
+            services.navigation.showProviders()
             showSettings()
         case .panel:
             NSApp.activate(ignoringOtherApps: true)

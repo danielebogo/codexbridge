@@ -10,24 +10,58 @@ struct NotificationSettings: View {
         Form {
             Section { permission }
             Section("Models") {
-                Toggle(isOn: $notifications.notifiesNewModels) {
-                    SettingsRowLabel(
-                        title: "New models discovered",
-                        detail: "When a provider you use adds a model. Nothing is added to Codex without you."
-                    )
-                }
+                toggle(
+                    .newModels,
+                    title: "New models discovered",
+                    detail: "When a provider you use adds a model. Nothing is added to Codex without you."
+                )
             }
             Section("Bridge") {
-                Toggle(isOn: $notifications.notifiesOutages) {
-                    SettingsRowLabel(
-                        title: "Bridge not responding",
-                        detail: "After two failed checks in a row, about two minutes. Never sent after you stop it yourself."
-                    )
-                }
+                toggle(
+                    .update,
+                    title: "Update available",
+                    detail: "Shown once per version."
+                )
+                toggle(
+                    .stopped,
+                    title: "Bridge stopped unexpectedly",
+                    detail: "When it hasn’t restarted on its own within about two minutes. Never sent after you stop it yourself."
+                )
+                toggle(
+                    .unresponsive,
+                    title: "Bridge not responding",
+                    detail: "When it runs but fails two checks in a row, about two minutes."
+                )
+                toggle(
+                    .disconnected,
+                    title: "Disconnected from Codex",
+                    detail: "When Codex’s configuration no longer points to the bridge."
+                )
+            }
+            Section("Accounts") {
+                toggle(
+                    .signIn,
+                    title: "Sign-in needed",
+                    detail: "When an account with models in Codex is signed out. Checked every six hours."
+                )
             }
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
+    }
+
+    /// The choice for one event.
+    private func toggle(
+        _ event: NotificationEvent,
+        title: String,
+        detail: String
+    ) -> some View {
+        Toggle(isOn: $notifications[event]) {
+            SettingsRowLabel(
+                title: title,
+                detail: detail
+            )
+        }
     }
 
     /// What macOS allows and how to change it.

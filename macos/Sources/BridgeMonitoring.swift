@@ -8,6 +8,12 @@ protocol BridgeMonitoring: AnyObject {
     /// picker already, or after the list could not be read.
     var isModelListCurrent: Bool { get }
 
+    /// Whether Codex is set up to use the bridge, as read by the last status, or nil when that is not known.
+    var isCodexConnected: Bool? { get }
+
+    /// The name the user knows an account by.
+    func accountName(_ account: String) -> String
+
     /// Receives the bridge's health when a user action reveals it between checks.
     var healthObserver: ((BridgeHealth) -> Void)? { get set }
 

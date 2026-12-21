@@ -100,6 +100,7 @@ struct GeneralSettings: View {
         guard bridge.status.kind == .running, let snapshot = bridge.snapshot else { return nil }
         let models = bridge.visibleModelCount
         return [
+            snapshot.connected == true ? "Codex connected" : nil,
             snapshot.port.map { "localhost:\($0)" },
             snapshot.uptimeSeconds.map { "up \(Uptime.text($0))" },
             "\(models) model\(models == 1 ? "" : "s") in Codex",
@@ -131,7 +132,7 @@ struct GeneralSettings: View {
 
     /// When the latest release was last read.
     private var lastCheck: String {
-        let occasion = "When the app opens and when you open its panel"
+        let occasion = "When the app opens, every six hours and when you open its panel"
         guard let date = updates.lastChecked else { return occasion }
         return "\(occasion) · last checked \(date.formatted(date: .abbreviated, time: .shortened))"
     }

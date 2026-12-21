@@ -31,6 +31,7 @@ const HELP = `Usage:
   codexbridge start       Start the bridge and restore its Codex route
   codexbridge stop        Stop the bridge and restore Codex's direct ChatGPT route
   codexbridge restart     Restart the installed macOS bridge and verify it is healthy
+  codexbridge connect     Point Codex at the running bridge again
   codexbridge port <number>  Move the bridge and its Codex route to another local port
   codexbridge status      Show whether the installed bridge is responding
   codexbridge doctor      Inspect the bridge installation and configured providers
@@ -154,7 +155,7 @@ async function main() {
     process.exitCode = result.exitCode;
     return;
   }
-  if (['install', 'start', 'stop', 'restart', 'uninstall', 'port'].includes(command)) { process.exitCode = await runScript(command, args); return; }
+  if (['install', 'start', 'stop', 'restart', 'uninstall', 'port', 'connect'].includes(command)) { process.exitCode = await runScript(command, args); return; }
   if (!['add', 'list', 'account', 'sign-in', 'locate', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');

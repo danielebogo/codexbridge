@@ -6,6 +6,7 @@ import Testing
 // - An offer that only links to the release after its package was published
 // - A menu bar app that stays open while a new release is published
 // - An automatic check the user turned off, or a manual one blocked with it
+// - A version announced again after every check or relaunch, or although the user saw it in the app
 // - Repeated panel openings or a manual check during the automatic check interval
 @MainActor
 struct BridgeUpdatesTests {
@@ -30,6 +31,9 @@ struct BridgeUpdatesTests {
         }
     }
 
+    /// Records announced versions.
+    private let notifier = MockBridgeNotifying()
+
     /// Makes an updater that reads the publication instead of GitHub and Sparkle.
     private func makeUpdates(_ publication: Publication) -> BridgeUpdates {
         BridgeUpdates(
@@ -44,8 +48,33 @@ struct BridgeUpdatesTests {
                     archive: publication.hasPackage ? UpdateRelease.archive : nil
                 )
             },
+            notifier: notifier,
             defaults: defaults
         )
+    }
+
+    @Test func test_check_unattended_announcesEachVersionOnce() async {
+        let publication = Publication(hasPackage: true)
+        notifier.stubbedDelivery = false
+        await makeUpdates(publication).check(.launch)
+        notifier.stubbedDelivery = true
+
+        let updates = makeUpdates(publication)
+        await updates.check(.launch)
+        await updates.check(.scheduled, at: ContinuousClock().now.advanced(by: .seconds(3600)))
+        await makeUpdates(publication).check(.launch)
+
+        #expect(notifier.notices == Array(repeating: .update(version: "9999.0.0"), count: 2), "the first one was refused")
+    }
+
+    @Test(arguments: [BridgeUpdates.Trigger.panelOpened, .manual])
+    func test_check_updateSeenInTheApp_isNotAnnounced(_ trigger: BridgeUpdates.Trigger) async {
+        let publication = Publication(hasPackage: true)
+        await makeUpdates(publication).check(trigger)
+
+        await makeUpdates(publication).check(.launch)
+
+        #expect(notifier.notices.isEmpty)
     }
 
     /// Finds an update on reopening the panel without restarting the process.

@@ -33,7 +33,19 @@ struct BridgeControllerTests {
         await controller.restart()
         await controller.stop()
 
-        #expect(observed == [.responding, .unresponsive, .responding, .unresponsive, .notExpected, .unresponsive])
+        #expect(observed == [.responding, .notRunning, .responding, .notRunning, .notExpected, .notRunning])
+    }
+
+    @Test func test_connect_codexNotUsingTheBridge_runsOnlyThatCommand() async {
+        fixture.state = "running"
+        fixture.isConnected = false
+        let controller = await makeController()
+        #expect(controller.isCodexConnected == false)
+
+        await controller.perform(.connect)
+
+        #expect(fixture.commands == ["connect"])
+        #expect(controller.issue == nil)
     }
 
     @Test func test_changePort_failure_explainsItAndReportsTheRealState() async {
@@ -58,7 +70,7 @@ struct BridgeControllerTests {
         await controller.start()
         await controller.stop()
 
-        #expect(observed == [.unresponsive, .unresponsive])
+        #expect(observed == [.notRunning, .notRunning])
     }
 
     /// Exercises the same catalog, status and picker commands used by the bundled app.
@@ -89,7 +101,7 @@ struct BridgeControllerTests {
 
         await controller.addModel(.init(provider: "claude", model: "fable"))
 
-        #expect(observed == [.unresponsive])
+        #expect(observed == [.notRunning])
     }
 
     @Test func test_observer_refreshThatFindsARunningBridge_reportsIt() async {
@@ -110,7 +122,7 @@ struct BridgeControllerTests {
 
         let health = await controller.checkHealth()
 
-        #expect(health == .unresponsive)
+        #expect(health == .notRunning)
         #expect(observed.isEmpty)
     }
 

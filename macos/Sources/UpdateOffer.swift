@@ -8,6 +8,13 @@ enum UpdateOffer: Equatable {
     /// The release exists, but must be downloaded from its GitHub page.
     case releaseOnly(version: String, page: URL)
 
+    /// The version offered.
+    var version: String {
+        switch self {
+        case .installable(let version), .releaseOnly(let version, _): return version
+        }
+    }
+
     /// Chooses the action a newer release supports.
     ///
     /// - Parameter update: What Sparkle verified in the release's feed, if anything.

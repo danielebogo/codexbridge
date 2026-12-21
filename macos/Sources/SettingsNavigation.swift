@@ -25,6 +25,12 @@ final class SettingsNavigation: ObservableObject {
         section = .models
     }
 
+    /// Shows the list of accounts.
+    func showProviders() {
+        section = .providers
+        connection = nil
+    }
+
     /// Shows the details of one connection.
     func showConnection(_ id: BridgeConnection.ID) {
         section = .providers

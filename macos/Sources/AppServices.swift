@@ -54,7 +54,7 @@ final class AppServices {
         )
         self.init(
             bridge: bridge,
-            updates: BridgeUpdates(),
+            updates: BridgeUpdates(notifier: notifications),
             notifications: notifications,
             loginItem: LoginItem(),
             folderAccess: FolderAccess(),

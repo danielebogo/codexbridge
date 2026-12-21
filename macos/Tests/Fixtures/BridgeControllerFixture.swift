@@ -9,6 +9,9 @@ final class BridgeControllerFixture {
     /// Launchd's enabled state, or nil when the status cannot read it.
     var enabled: Bool? = true
 
+    /// Whether the status script finds Codex set up to use the bridge.
+    var isConnected = true
+
     /// The provider reported by both discovery and the status script.
     var provider = "claude"
 
@@ -119,7 +122,7 @@ final class BridgeControllerFixture {
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
-            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"connections":[\#(accounts)],"models":[\#(models)]}"#
+            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"connected":\#(isConnected),"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"connections":[\#(accounts)],"models":[\#(models)]}"#
         )
     }
 

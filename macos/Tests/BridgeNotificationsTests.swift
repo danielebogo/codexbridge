@@ -498,8 +498,7 @@ struct BridgeNotificationsTests {
             defaults: defaults
         )
 
-        #expect(notifications.notifiesNewModels)
-        #expect(notifications.notifiesOutages)
+        #expect(NotificationEvent.allCases.allSatisfy { notifications[$0] })
     }
 
     @Test func test_outage_turnedOff_isReportedOnlyAfterItIsTurnedOn() async {
@@ -507,13 +506,13 @@ struct BridgeNotificationsTests {
             center: center,
             defaults: defaults
         )
-        choices.notifiesOutages = false
+        choices[.unresponsive] = false
         // A second instance reads the saved choice, as the app does after a relaunch.
         let monitor = makeMonitor()
         await checkTwice(monitor)
         #expect(center.submitted.isEmpty)
 
-        choices.notifiesOutages = true
+        choices[.unresponsive] = true
         await checkTwice(makeMonitor())
 
         #expect(center.submitted == ["bridge-outage"])
@@ -524,10 +523,10 @@ struct BridgeNotificationsTests {
             center: center,
             defaults: defaults
         )
-        center.duringPermissionCheck = { notifications.notifiesNewModels = false }
+        center.duringPermissionCheck = { notifications[.newModels] = false }
 
-        let accepted = await notifications.notifyNewModels {
-            [DiscoveredModel(id: .init(provider: "claude", model: "fable"), name: "Fable")]
+        let accepted = await notifications.notify(.newModels) {
+            .newModels([DiscoveredModel(id: .init(provider: "claude", model: "fable"), name: "Fable")])
         }
 
         #expect(!accepted)

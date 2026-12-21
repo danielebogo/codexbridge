@@ -9,7 +9,7 @@ import { readLocalAuth } from '../src/localAuth.js';
 import { modelRoutesFromConfig } from '../src/modelConfig.js';
 import { checkoutRevision } from '../src/revision.js';
 import { findOnPath, providerLabels, providerStatus } from '../src/providerStatus.js';
-import { parse } from 'smol-toml';
+import { parse, TomlError } from 'smol-toml';
 import { probeBridge } from './health-probe.js';
 
 const label = 'com.codex-claude-bridge';
@@ -134,6 +134,15 @@ export function configuredRoutePort(codexHome, auth) {
   return port;
 }
 
+/** Tells whether Codex is set up to use this listener, or null when its configuration cannot be read. */
+function usesListener(codexHome, auth, listenerPort) {
+  try {
+    return configuredRoutePort(codexHome, auth) === listenerPort;
+  } catch (error) {
+    return error.syscall || error instanceof TomlError ? null : false;
+  }
+}
+
 function usesDirectChatGPTRoute(codexHome) {
   try {
     const config = parse(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), { integersAsBigInt: true });
@@ -184,10 +193,11 @@ export async function serviceStatus({
   let configuredPort;
   let routePort;
   let auth;
+  const codexHome = env.CODEX_HOME || path.join(home, '.codex');
   try { configuredPort = bridgePort(readBridgeConfig(directory), mac ? {} : env); } catch { /* A valid Codex route can still identify the running port. */ }
   try { auth = readLocalAuth(directory); } catch { /* Report an unverified service if credentials are unavailable. */ }
   if (auth) {
-    try { routePort = configuredRoutePort(env.CODEX_HOME || path.join(home, '.codex'), auth); } catch { /* Status can still check the installed port. */ }
+    try { routePort = configuredRoutePort(codexHome, auth); } catch { /* Status can still check the installed port. */ }
   }
 
   const ports = new Set([routePort, configuredPort].filter(Boolean));
@@ -213,6 +223,7 @@ export async function serviceStatus({
     // Consumers must not report an outage unless the service is meant to run and its identity could be checked.
     enabled: disabled === null ? null : !disabled,
     verifiable: Boolean(auth && ports.size),
+    connected: listenerPort ? usesListener(codexHome, auth, listenerPort) : null,
   };
 }
 
