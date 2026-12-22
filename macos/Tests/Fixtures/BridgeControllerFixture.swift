@@ -134,7 +134,7 @@ final class BridgeControllerFixture {
             .map { #"{"id":"\#($0)","name":"\#(aliases[$0] ?? $0)","originalName":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0)),"reasoning":true,"images":true,"contextWindow":256000}"# }
             .joined(separator: ",")
         let accounts = connections
-            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"\#(method(of: $0))","billing":"subscription","enabled":\#(!disabledAccounts.contains($0))}"# }
+            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"\#(method(of: $0))",\#(method(of: $0) == "cli" ? "" : "\"hasKey\":true,")"billing":"subscription","enabled":\#(!disabledAccounts.contains($0))}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
@@ -175,6 +175,7 @@ final class BridgeControllerFixture {
         case "add": connections.append("\(arguments[1])-\(arguments[2].lowercased())")
         case "remove": connections.removeAll { $0 == arguments[1] }
         case "enable": disabledAccounts.remove(arguments[1])
+        case "key": break
         default: disabledAccounts.insert(arguments[1])
         }
     }

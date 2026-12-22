@@ -32,6 +32,9 @@ struct ConnectionSettings: View {
     /// Whether the removal is waiting for confirmation.
     @State private var isConfirmingRemoval = false
 
+    /// Whether the sheet that replaces an API key is open.
+    @State private var isReplacingKey = false
+
     /// Observes the services it presents.
     init(
         connection: BridgeConnection,
@@ -51,10 +54,20 @@ struct ConnectionSettings: View {
                 LabeledContent("Method") {
                     HStack(spacing: 7) {
                         MethodChip(method: connection.knownMethod)
-                        Text("Command-line tool")
+                        Text(connection.methodName)
                     }
                 }
-                LabeledContent("Login", value: AccountSummary.login(of: connection))
+                if connection.usesApiKey {
+                    LabeledContent("API key") {
+                        HStack(spacing: 10) {
+                            Text(AccountSummary.login(of: connection))
+                            Button("Replace…") { isReplacingKey = true }
+                                .disabled(bridge.installation != .bundled || bridge.operation != nil)
+                        }
+                    }
+                } else {
+                    LabeledContent("Login", value: AccountSummary.login(of: connection))
+                }
                 if let location = tool?.location {
                     LabeledContent("Tool") {
                         Text(location).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
@@ -79,6 +92,13 @@ struct ConnectionSettings: View {
         .formStyle(.grouped)
         .task {
             tool = await bridge.readTools()?.first { $0.provider == connection.provider }
+        }
+        .sheet(isPresented: $isReplacingKey) {
+            ReplaceApiKeySheet(
+                connection: connection,
+                bridge: bridge,
+                monitor: monitor
+            )
         }
         .alert("Remove \(connection.name)?", isPresented: $isConfirmingRemoval) {
             Button("Remove Provider", role: .destructive) {
@@ -130,7 +150,7 @@ struct ConnectionSettings: View {
                     }
                 }
                 .disabled(isChecking || monitor.isDiscovering || bridge.operation != nil)
-                if state == .signedOut {
+                if state == .signedOut && !connection.usesApiKey {
                     Button("Sign In…") { signIn.start(connection.id) }
                 }
                 Spacer()
@@ -151,7 +171,7 @@ struct ConnectionSettings: View {
             } else {
                 switch state {
                 case .signedIn: Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                case .signedOut: Label("Not signed in", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                case .signedOut: Label(connection.usesApiKey ? AccountSummary.text(for: connection, state: state, pausedModels: 0) : "Not signed in", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 case .notInstalled: Label("Tool not found", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                 case .failed: Label("No answer. Check your connection and try again.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 case nil: EmptyView()
@@ -196,6 +216,7 @@ struct ConnectionSettings: View {
     private var removalConsequence: String {
         let count = visible.count
         let models = count == 0 ? "" : "\(count) model\(count == 1 ? " disappears" : "s disappear") from Codex the next time it loads models. "
-        return "\(models)Existing chats with this provider stop working. You stay signed in to the command-line tool."
+        let kept = connection.usesApiKey ? "Its API key is deleted." : "You stay signed in to the command-line tool."
+        return "\(models)Existing chats with this provider stop working. \(kept)"
     }
 }

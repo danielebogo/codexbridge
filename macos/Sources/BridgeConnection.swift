@@ -30,6 +30,9 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     /// Whether its models are offered to Codex, or nil when an older service does not report it.
     var enabled: Bool?
 
+    /// Whether an API connection's key is saved, or nil for a command-line tool and for older services.
+    var hasKey: Bool?
+
     /// Whether the user left it turned on.
     var isEnabled: Bool { enabled ?? true }
 
@@ -49,4 +52,17 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
 
     /// The method, or nil when this app does not know it.
     var knownMethod: Method? { Method(rawValue: method) }
+
+    /// Whether it reaches its provider with an API key rather than a signed-in tool.
+    var usesApiKey: Bool { knownMethod == .api || knownMethod == .openRouter }
+
+    /// How the bridge reaches it, in words. A method this app does not know keeps its identifier.
+    var methodName: String {
+        switch knownMethod {
+        case .cli: return "Command-line tool"
+        case .api: return "Direct API"
+        case .openRouter: return "OpenRouter"
+        case nil: return method
+        }
+    }
 }

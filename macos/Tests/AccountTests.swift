@@ -146,4 +146,32 @@ struct AccountTests {
         #expect(text(.signedOut, paused: 1) == "Not signed in · 1 model paused")
         #expect(text(.failed).hasPrefix("Could not check the sign-in"))
     }
+
+    @Test func test_summary_apiAccount_talksAboutItsKey() {
+        var router = BridgeConnection(
+            id: "openrouter-work",
+            provider: "openrouter",
+            name: "Work",
+            method: "openrouter",
+            billing: "credits",
+            enabled: true,
+            hasKey: true
+        )
+        func text(_ state: AccountState?, paused: Int = 0) -> String {
+            AccountSummary.text(
+                for: router,
+                state: state,
+                pausedModels: paused
+            )
+        }
+
+        #expect(text(nil) == "API key saved")
+        #expect(text(.signedIn) == "Connected · API key saved")
+        #expect(text(.signedOut) == "API key refused")
+        #expect(text(.signedOut, paused: 2) == "API key refused · 2 models paused")
+        #expect(text(.failed) == "Could not reach it · API key saved")
+        router.hasKey = false
+        #expect(text(.signedOut) == "No API key")
+        #expect(router.methodName == "OpenRouter")
+    }
 }

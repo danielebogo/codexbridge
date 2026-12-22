@@ -36,6 +36,23 @@ struct BridgeControllerTests {
         #expect(observed == [.responding, .notRunning, .responding, .notRunning, .notExpected, .notRunning])
     }
 
+    @Test func test_replaceApiKey_sendsItOnlyOnStandardInput() async throws {
+        fixture.connections = ["openrouter-work"]
+        let controller = await makeController()
+        let router = try #require(controller.connections.first)
+
+        let isSaved = await controller.replaceApiKey(
+            of: router,
+            with: "sk-test-new"
+        )
+
+        #expect(isSaved)
+        #expect(router.hasKey == true)
+        #expect(fixture.accountCommands == [["key", "openrouter-work"]])
+        #expect(fixture.inputs == ["sk-test-new"])
+        #expect(controller.connections.first?.isEnabled == true)
+    }
+
     @Test func test_connect_codexNotUsingTheBridge_runsOnlyThatCommand() async {
         fixture.state = "running"
         fixture.isConnected = false

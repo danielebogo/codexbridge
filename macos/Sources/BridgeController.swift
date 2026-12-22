@@ -411,6 +411,22 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return isAdded ? connections.first { !previous.contains($0.id) && $0.provider == provider }?.id : nil
     }
 
+    /// Replaces an API account's key. The key reaches the bridge on standard input, never in the arguments.
+    ///
+    /// - Returns: Whether the bridge saved it.
+    func replaceApiKey(
+        of connection: BridgeConnection,
+        with apiKey: String
+    ) async -> Bool {
+        await runBridgeCommand(
+            "account",
+            title: "Replacing API key",
+            arguments: ["key", connection.id],
+            input: Data(apiKey.utf8),
+            explainsFailure: true
+        )
+    }
+
     /// Removes an account and its models. Its login stays in the CLI.
     ///
     /// - Returns: Whether it was removed.

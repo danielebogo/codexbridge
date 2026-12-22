@@ -10,6 +10,15 @@ enum AccountSummary {
         pausedModels: Int
     ) -> String {
         if !connection.isEnabled { return "Turned off · \(login(of: connection))" }
+        let paused = pausedModels > 0 ? " · \(pausedModels) model\(pausedModels == 1 ? "" : "s") paused" : ""
+        if connection.usesApiKey {
+            switch state {
+            case .signedIn: return "Connected · \(login(of: connection))"
+            case .signedOut: return "\(connection.hasKey == false ? "No API key" : "API key refused")\(paused)"
+            case .notInstalled, .failed: return "Could not reach it · \(login(of: connection))"
+            case nil: return login(of: connection)
+            }
+        }
         switch state {
         case .signedIn: return "Signed in · \(login(of: connection))"
         case .signedOut where pausedModels > 0: return "Not signed in · \(pausedModels) model\(pausedModels == 1 ? "" : "s") paused"
@@ -20,8 +29,9 @@ enum AccountSummary {
         }
     }
 
-    /// Which login an account uses.
+    /// Which login an account uses, or whether an API account's key is saved.
     static func login(of connection: BridgeConnection) -> String {
+        if connection.usesApiKey { return connection.hasKey == false ? "No API key" : "API key saved" }
         if connection.isDefaultLogin { return "Default login" }
         return "\(BridgeProvider.names[connection.provider] ?? connection.provider), separate login"
     }
