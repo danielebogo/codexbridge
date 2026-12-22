@@ -10,9 +10,16 @@ import { readCredential } from '../src/credentials.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
 import { readUsage, USAGE_FILE } from '../src/usageStore.js';
+import { readCredits } from '../src/apiCredits.js';
+import { redactLog } from '../src/redact.js';
+import { probeBridge } from './health-probe.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const home = os.homedir();
 const directory = path.join(home, '.codex-claude-bridge');
+const logFile = path.join(home, 'Library/Logs/codex-claude-bridge.log');
+const exportedLogLines = 500;
 
 /** Returns null before the first installation and hides file details from the app. */
 function readConfig() {
@@ -63,6 +70,46 @@ function describeModel(connections, model) {
   };
 }
 
+/**
+ * The running bridge's resource report, with each CLI's own CPU and memory added from ps.
+ * A stopped bridge gives `{ running: false }` rather than an error, so the app can say so.
+ */
+async function readDiagnostics() {
+  const service = await serviceStatus();
+  if (service.state !== 'running') return { running: false };
+  const report = await probeBridge(readLocalAuth(directory), service.port, { diagnostics: true });
+  const diagnostics = report?.diagnostics;
+  if (!diagnostics) return { running: false };
+  const pids = (diagnostics.turns ?? []).map((turn) => turn.pid).filter(Number.isSafeInteger);
+  if (pids.length) {
+    const usage = await processUsage(pids);
+    for (const turn of diagnostics.turns) Object.assign(turn, usage.get(turn.pid) ?? {});
+  }
+  return { running: true, ...diagnostics };
+}
+
+/** CPU percent and resident memory per process. A process that already ended is left out. */
+async function processUsage(pids) {
+  try {
+    const { stdout } = await promisify(execFile)('/bin/ps', ['-o', 'pid=,%cpu=,rss=', '-p', pids.join(',')], { timeout: 2000 });
+    return new Map(stdout.trim().split('\n').filter(Boolean).map((line) => {
+      const [pid, cpu, rss] = line.trim().split(/\s+/).map(Number);
+      return [pid, { cpuPercent: cpu, rssBytes: rss * 1024 }];
+    }));
+  } catch {
+    return new Map(); // ps exits non-zero when none of the processes remain.
+  }
+}
+
+/** The last lines of the bridge log with keys, the access token and the home path removed. */
+function redactedLog() {
+  let text;
+  try { text = fs.readFileSync(logFile, 'utf8'); } catch { return []; }
+  let token;
+  try { token = readLocalAuth(directory).token; } catch { /* Keys and the home path are still removed. */ }
+  return redactLog(text, { home, token }).split('\n').filter(Boolean).slice(-exportedLogLines);
+}
+
 try {
   if (process.argv[2] === 'check-migration') {
     let port;
@@ -95,6 +142,37 @@ try {
     let usage;
     try { usage = readUsage(path.join(directory, USAGE_FILE)); } catch { throw new Error('The usage record could not be read. The bridge keeps it aside and starts a new one at the next turn.'); }
     console.log(JSON.stringify(usage));
+  } else if (process.argv[2] === 'diagnostics') {
+    console.log(JSON.stringify(await readDiagnostics()));
+  } else if (process.argv[2] === 'credits') {
+    // Only OpenRouter reports a balance. A failed read names the account, never the key or the reply.
+    const config = readConfig() ?? {};
+    const accounts = connectionsFromConfig(config).filter((connection) => connection.provider === 'openrouter' && !connection.removed && !connection.disabled);
+    const credits = await Promise.all(accounts.flatMap((connection) => {
+      const apiKey = readCredential(directory, connection);
+      return apiKey ? [readCredits({ connection, apiKey })] : [];
+    }));
+    console.log(JSON.stringify({ credits }));
+  } else if (process.argv[2] === 'export') {
+    // For bug reports: identifiers, counts and a redacted log tail. No addresses, keys or login folders.
+    const config = readConfig() ?? { models: [] };
+    const saved = connectionsFromConfig(config);
+    const problems = {};
+    const connections = describeConnections(saved, modelsFromConfig(config), problems)
+      .map(({ id, provider, method, billing, enabled, hasKey }) => ({ id, provider, method, billing, enabled, hasKey }));
+    const models = modelsFromConfig(config).map((model) => ({ slug: model.slug, provider: providerForModel(model), connection: model.connection, visible: isModelSelectable({ connections: saved }, model) }));
+    let diagnostics;
+    try { diagnostics = await readDiagnostics(); } catch (error) { diagnostics = { running: null, error: redactLog(error.message, { home }) }; }
+    let usage = null;
+    try { usage = readUsage(path.join(directory, USAGE_FILE)); } catch { /* An unreadable record is left out. */ }
+    const { state, port, revision, uptimeSeconds, enabled, connected } = await serviceStatus();
+    console.log(JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      platform: { os: process.platform, release: os.release(), arch: process.arch, node: process.version },
+      service: { state, port, revision, uptimeSeconds, enabled, connected },
+      connections, models, diagnostics, usage, ...problems,
+      log: redactedLog(),
+    }, null, 2));
   } else if (process.argv[2] === 'tools') {
     console.log(JSON.stringify({ tools: await findTools(readConfig() ?? {}, { home }) }));
   } else {

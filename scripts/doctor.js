@@ -224,6 +224,8 @@ export async function serviceStatus({
     enabled: disabled === null ? null : !disabled,
     verifiable: Boolean(auth && ports.size),
     connected: listenerPort ? usesListener(codexHome, auth, listenerPort) : null,
+    // Accounts whose latest API turn failed: refused key, no credit left or no answer.
+    problems: Array.isArray(health?.problems) ? health.problems : [],
   };
 }
 

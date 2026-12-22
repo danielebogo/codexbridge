@@ -127,10 +127,12 @@ export function chatRequest(body, model, route = {}) {
 }
 
 /** A failure the user can act on. `code` tells Codex whether retrying could help. */
+// kind names a problem the app shows on the account: 'auth', 'credits' or 'unavailable'.
 class TurnError extends Error {
-  constructor(message, code = 'invalid_prompt') {
+  constructor(message, code = 'invalid_prompt', kind = null) {
     super(message);
     this.code = code;
+    this.kind = kind;
   }
 }
 
@@ -143,11 +145,12 @@ function detail(text, apiKey) {
 
 function statusError(status, text, { name, apiKey, model }) {
   const reason = detail(text, apiKey);
-  if (status === 401 || status === 403) return new TurnError(`${name} refused its API key. Replace the key in Codex Bridge.`);
+  if (status === 401 || status === 403) return new TurnError(`${name} refused its API key. Replace the key in Codex Bridge.`, 'invalid_prompt', 'auth');
+  if (status === 402) return new TurnError(`${name} has run out of credit. Add credit with the provider, then try again.`, 'invalid_prompt', 'credits');
   if (status === 404) return new TurnError(`${name} does not offer ${model}${reason ? `: ${reason}` : '.'}`);
   if (status === 429) return new TurnError(`${name} is limiting requests. Try again in a moment.${reason ? ` ${reason}` : ''}`);
   if (status >= 300 && status < 400) return new TurnError(`${name} redirected the request to another address. Check the address saved for it.`);
-  if (status >= 500) return new TurnError(`${name} is unavailable (HTTP ${status}). Try again later.`, 'server_error');
+  if (status >= 500) return new TurnError(`${name} is unavailable (HTTP ${status}). Try again later.`, 'server_error', 'unavailable');
   return new TurnError(`${name} rejected the request (HTTP ${status})${reason ? `: ${reason}` : '.'}`);
 }
 
@@ -188,9 +191,10 @@ function handOver(calls, catalog, stream, name) {
 /**
  * Runs one Codex turn on `connection` and streams the reply through `stream`, which it always
  * finishes unless `signal` cancels the turn first. The key is sent only to the connection's own
- * address: redirects are refused rather than followed.
+ * address: redirects are refused rather than followed. `onProblem` hears how the provider
+ * answered: a problem kind, or null when it answered at all. A cancelled turn tells it nothing.
  */
-export async function runApiTurn({ body, stream, connection, apiKey, model, efforts = [], signal, idleTimeoutMs = IDLE_TIMEOUT_MS, keepAliveMs = 15_000 }) {
+export async function runApiTurn({ body, stream, connection, apiKey, model, efforts = [], signal, idleTimeoutMs = IDLE_TIMEOUT_MS, keepAliveMs = 15_000, onProblem = () => {} }) {
   const { name } = connection;
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -220,7 +224,7 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
       });
     } catch (error) {
       if (controller.signal.aborted) throw error;
-      throw new TurnError(`Could not reach ${name}. Check the connection and the address saved for it.`, 'server_error');
+      throw new TurnError(`Could not reach ${name}. Check the connection and the address saved for it.`, 'server_error', 'unavailable');
     }
     if (!response.ok) throw statusError(response.status, await response.text().catch(() => ''), { name, apiKey, model });
 
@@ -262,16 +266,26 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
       if (!summary.trim()) throw new TurnError(`${name} returned an empty summary. The chat was not compacted; try again.`, 'server_error');
       stream.compaction(summaryCompaction(summary.trim()));
       stream.complete(used, { consumed });
+      onProblem(null);
       return;
     }
     const requested = calls.filter(Boolean);
     handOver(requested, catalog, stream, name);
     stream.complete(used, { endTurn: !requested.length, consumed });
+    onProblem(null);
   } catch (error) {
-    if (timedOut) stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error');
-    else if (controller.signal.aborted) return; // Codex cancelled the turn and no longer reads it.
-    else if (error instanceof TurnError) stream.fail(error.message, error.code);
-    else stream.fail(`${name} failed unexpectedly. Try again.`, 'server_error');
+    if (timedOut) {
+      stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error');
+      onProblem('unavailable');
+    } else if (controller.signal.aborted) {
+      return; // Codex cancelled the turn and no longer reads it.
+    } else if (error instanceof TurnError) {
+      stream.fail(error.message, error.code);
+      onProblem(error.kind);
+    } else {
+      stream.fail(`${name} failed unexpectedly. Try again.`, 'server_error');
+      onProblem(null);
+    }
   } finally {
     clearTimeout(idle);
     clearInterval(keepAlive);

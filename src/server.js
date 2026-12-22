@@ -34,6 +34,8 @@ import { runApiTurn } from './chatCompletions.js';
 import { readCredential } from './credentials.js';
 import { isOnDemand, standDown, startedByLogin } from './onDemand.js';
 import { createUsageStore } from './usageStore.js';
+import { noteProviderOutcome, providerProblems } from './providerHealth.js';
+import { IDLE_TIMEOUT_MS } from './chatCompletions.js';
 
 export { decodeBody } from './requestLimits.js';
 
@@ -344,8 +346,18 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     }
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, efforts: modelCfg.reasoningEfforts ?? [], signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000 });
+    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, efforts: modelCfg.reasoningEfforts ?? [], signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000, onProblem: (kind) => noteProviderOutcome(connection.id, kind) });
     stream.end(); // A turn Codex cancelled ends here without a reply, and counts as incomplete.
+  }
+
+  /** The resource snapshot with the limits in force and the providers' latest problems. */
+  function currentDiagnostics() {
+    const { maxConcurrentRequests, maxNativeProcesses, maxBufferedBytes, maxWebSockets, maxWebSocketQueueMessages, bodyTimeoutMs, toolWaitTimeoutMs } = limits;
+    return diagnosticsSnapshot({
+      state,
+      limits: { maxConcurrentRequests, maxNativeProcesses, maxBufferedBytes: resources.capacity ?? maxBufferedBytes, maxWebSockets, maxWebSocketQueueMessages, bodyTimeoutMs, toolWaitTimeoutMs, apiIdleTimeoutMs: IDLE_TIMEOUT_MS, keepAliveSeconds: config.keepAliveSeconds },
+      providers: providerProblems(),
+    });
   }
 
   /** Counts how a response on a route ended, for the Usage page. */
@@ -960,6 +972,11 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       res.writeHead(401, { connection: 'close' });
       return res.end();
     }
+    if (pathname === '/health' && req.headers['x-codexbridge-health-diagnostics'] === '1') {
+      // For the app's Advanced page: counts, sizes and identifiers only, without refreshing model routes.
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, diagnostics: currentDiagnostics() }));
+    }
     if (pathname === '/health' && req.headers['x-codexbridge-health-snapshot'] === '1') {
       // Read the loaded state without refreshing model routes or pruning diagnostics.
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -970,12 +987,13 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         activeTurns: countActiveNativeTurns(),
         runtime,
         providers: providerStatus(config, process.env, claudeSlugs.values(), { cwd: process.cwd() }),
+        problems: providerProblems().slice(0, 20),
       }));
     }
     refreshModels();
     if (pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({ ok: true, models: config.models.map((m) => m.slug), diagnostics: diagnosticsSnapshot({ state }) }));
+      return res.end(JSON.stringify({ ok: true, models: config.models.map((m) => m.slug), diagnostics: currentDiagnostics() }));
     }
     if (pathname !== BASE_PATH && !pathname.startsWith(`${BASE_PATH}/`)) {
       res.writeHead(404);

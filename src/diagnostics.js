@@ -29,6 +29,19 @@ const totals = {
   forcedStdioClose: 0,
 };
 let httpActive = 0;
+let cpuSample = { usage: process.cpuUsage(), at: performance.now(), percent: 0 };
+
+// The bridge's share of one core since the previous snapshot, so each reader sees recent load.
+// Snapshots closer than a tenth of a second reuse the last figure, which would otherwise be noise.
+function cpuPercent() {
+  const at = performance.now();
+  const elapsedMs = at - cpuSample.at;
+  if (elapsedMs < 100) return cpuSample.percent;
+  const used = process.cpuUsage(cpuSample.usage);
+  const percent = Math.round(((used.user + used.system) / 1000 / elapsedMs) * 1000) / 10;
+  cpuSample = { usage: process.cpuUsage(), at, percent };
+  return percent;
+}
 
 function queueTotals() {
   return { episodes: 0, drained: 0, closed: 0, peakBytes: 0, longestMs: 0, longestAboveThresholdMs: 0 };
@@ -232,7 +245,7 @@ function mib(bytes) {
 }
 
 /** Plain-data snapshot used by /health, tests and the resource log line. */
-export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
+export function diagnosticsSnapshot({ state = null, now = Date.now(), limits = null, providers = [] } = {}) {
   const memory = process.memoryUsage();
   const live = counts();
   const turns = [...processes.values()]
@@ -278,6 +291,7 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
   return {
     pid: process.pid,
     uptimeSeconds: Math.round(process.uptime()),
+    cpu: { percent: cpuPercent() },
     memory: {
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
@@ -294,6 +308,8 @@ export function diagnosticsSnapshot({ state = null, now = Date.now() } = {}) {
     websockets: { clients, unusedClients, upstreams, bufferedBytes, maxBufferedBytes, ...directions, cachedContexts: contexts.size, cachedContextBytes: contextBytes },
     http: { active: httpActive },
     state: state?.stats ? state.stats() : null,
+    limits,
+    providers,
   };
 }
 

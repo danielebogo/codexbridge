@@ -4,6 +4,7 @@
 // - A tool result over WebSocket that arrives without the history it belongs to
 // - Compaction that replaces the history without a summary of it
 // - Usage and cost lost, or estimated when the provider reported its own cost
+// - A provider problem the app cannot see, or one that stays after the provider answers again
 import { localAuth, securePath } from './fixtures/local-auth.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,6 +30,7 @@ const userTurn = (text) => ({ type: 'message', role: 'user', content: [{ type: '
 let provider;
 let providerRequests = [];
 let providerReplies = [];
+let providerStatuses = [];
 let bridge;
 let port;
 
@@ -37,6 +39,12 @@ before(async () => {
     let body = '';
     for await (const chunk of req) body += chunk;
     providerRequests.push({ url: req.url, headers: req.headers, body: JSON.parse(body) });
+    const status = providerStatuses.shift();
+    if (status) {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end('{"error":{"message":"Insufficient credits"}}');
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const chunk of providerReplies.shift() ?? []) res.write(`data: ${JSON.stringify(chunk)}\n\n`);
     res.end('data: [DONE]\n\n');
@@ -183,4 +191,28 @@ test('test_apiRoute_usage_isRecordedWithTheReportedOrEstimatedCost', async () =>
   assert.equal(route.output, 200);
   assert.equal(route.cost, 0.2534);
   assert.equal(route.billing, 'metered');
+});
+
+function statusSnapshot() {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: securePath('/health'), headers: { 'x-codexbridge-health-snapshot': '1' } }, (res) => {
+      let data = '';
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve(JSON.parse(data)));
+    }).on('error', reject);
+  });
+}
+
+test('test_apiRoute_exhaustedCredit_isReportedUntilTheProviderAnswersAgain', async () => {
+  providerStatuses = [402];
+  providerReplies = [[{ choices: [{ index: 0, delta: { content: 'Back.' } }] }]];
+
+  const failed = await postTurn({ model: 'lab--model', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+  const during = await statusSnapshot();
+  await postTurn({ model: 'lab--model', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+  const after = await statusSnapshot();
+
+  assert.match(failed.find((event) => event.type === 'response.failed').response.error.message, /Lab has run out of credit/);
+  assert.deepEqual(during.problems.map(({ connection, kind }) => ({ connection, kind })), [{ connection: 'custom-lab', kind: 'credits' }]);
+  assert.deepEqual(after.problems, []);
 });

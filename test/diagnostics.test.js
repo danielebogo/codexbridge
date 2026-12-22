@@ -269,3 +269,25 @@ test('a closing socket discards an outstanding send even if the transport report
   assert.equal(lines.length, 1);
   assert.match(lines[0], /result=closed/);
 });
+
+test('test_diagnosticsSnapshot_reportsCpuLimitsAndProviderProblems', () => {
+  diagnosticsSnapshot();
+  const started = Date.now();
+  while (Date.now() - started < 30) Math.sqrt(started);
+
+  const snapshot = diagnosticsSnapshot({ limits: { maxNativeProcesses: 4 }, providers: [{ connection: 'custom-lab', kind: 'credits', since: 1 }] });
+
+  assert.equal(typeof snapshot.cpu.percent, 'number');
+  assert.ok(snapshot.cpu.percent >= 0);
+  assert.deepEqual(snapshot.limits, { maxNativeProcesses: 4 });
+  assert.deepEqual(snapshot.providers, [{ connection: 'custom-lab', kind: 'credits', since: 1 }]);
+});
+
+test('test_diagnosticsSnapshot_manyTurnsAndSockets_staysCheap', () => {
+  const started = performance.now();
+
+  for (let index = 0; index < 1000; index++) diagnosticsSnapshot();
+
+  // A snapshot is taken when the app looks, never on an idle timer, so even a slow Mac stays far below 1 ms each.
+  assert.ok(performance.now() - started < 1000);
+});

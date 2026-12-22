@@ -4,6 +4,7 @@
 // - A refused key, a rate limit, a missing model, an outage, a malformed stream or a silent server
 // - A key sent to another origin through a redirect, or quoted in an error message
 // - A turn that keeps the request open after Codex cancels it
+// - A refused key, exhausted credit or outage that the app never hears about, or one that stays after a success
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -221,25 +222,38 @@ for (const [name, chunks, message] of [
   assert.doesNotMatch(JSON.stringify(failed), new RegExp(apiKey));
 });
 
-for (const [status, message, code] of [
-  [401, /Lab refused its API key\. Replace the key in Codex Bridge\./, 'invalid_prompt'],
-  [403, /Lab refused its API key\. Replace the key in Codex Bridge\./, 'invalid_prompt'],
-  [404, /Lab does not offer vendor\/model: no such model/, 'invalid_prompt'],
-  [429, /Lab is limiting requests\. Try again in a moment\./, 'invalid_prompt'],
-  [503, /Lab is unavailable \(HTTP 503\)/, 'server_error'],
+for (const [status, message, code, problem] of [
+  [401, /Lab refused its API key\. Replace the key in Codex Bridge\./, 'invalid_prompt', 'auth'],
+  [402, /Lab has run out of credit\. Add credit with the provider, then try again\./, 'invalid_prompt', 'credits'],
+  [403, /Lab refused its API key\. Replace the key in Codex Bridge\./, 'invalid_prompt', 'auth'],
+  [404, /Lab does not offer vendor\/model: no such model/, 'invalid_prompt', null],
+  [429, /Lab is limiting requests\. Try again in a moment\./, 'invalid_prompt', null],
+  [503, /Lab is unavailable \(HTTP 503\)/, 'server_error', 'unavailable'],
 ]) test(`test_runApiTurn_http${status}_explainsWithoutTheKey`, async (t) => {
   const { baseUrl } = await server(t, (res) => {
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: { message: status === 404 ? 'no such model' : `bad key ${apiKey}` } }));
   });
   const { stream, outcome } = codex();
+  const problems = [];
 
-  await runApiTurn({ ...turn(baseUrl), stream });
+  await runApiTurn({ ...turn(baseUrl), stream, onProblem: (kind) => problems.push(kind) });
 
   const failed = outcome();
   assert.match(failed.response.error.message, message);
   assert.equal(failed.response.error.code, code);
   assert.doesNotMatch(JSON.stringify(failed), new RegExp(apiKey));
+  assert.deepEqual(problems, [problem]);
+});
+
+test('test_runApiTurn_unreachableOrAnswered_reportsTheProblemOrItsEnd', async (t) => {
+  const { baseUrl } = await server(t, sse([delta({ content: 'Hi' })]));
+  const problems = [];
+
+  await runApiTurn({ ...turn('http://127.0.0.1:9/v1'), stream: codex().stream, onProblem: (kind) => problems.push(kind) });
+  await runApiTurn({ ...turn(baseUrl), stream: codex().stream, onProblem: (kind) => problems.push(kind) });
+
+  assert.deepEqual(problems, ['unavailable', null]);
 });
 
 test('test_runApiTurn_silentServer_failsAfterTheIdleTimeout', async (t) => {
