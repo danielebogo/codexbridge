@@ -26,8 +26,8 @@ enum BridgeNotice: Equatable {
     /// The name of an API account and what went wrong with its latest turn.
     case providerProblem(account: String, kind: ProviderProblem.Kind)
 
-    /// The name of a prepaid account and the dollars left on it.
-    case lowCredit(account: String, remaining: Double)
+    /// The name of a prepaid account and the dollars left on it, or under its key’s spending cap when `cap` is set.
+    case lowCredit(account: String, remaining: Double, cap: Double?)
 
     /// The first line.
     var title: String {
@@ -46,7 +46,8 @@ enum BridgeNotice: Equatable {
             case .unavailable: return "\(account) isn’t answering"
             case .other: return "\(account) failed a request"
             }
-        case .lowCredit(let account, _): return "\(account) is low on credit"
+        case .lowCredit(let account, _, let cap):
+            return cap == nil ? "\(account) is low on credit" : "\(account)’s API key is near its spending cap"
         }
     }
 
@@ -71,8 +72,11 @@ enum BridgeNotice: Equatable {
             case .unavailable: return "Its models fail in Codex for now. The bridge tries again at the next request."
             case .other: return "Open Codex Bridge to check the account and the log."
             }
-        case .lowCredit(_, let remaining):
-            return "\(Self.dollars(remaining)) left. Add credit with the provider so its models keep answering."
+        case .lowCredit(_, let remaining, let cap):
+            guard let cap else {
+                return "\(Self.dollars(remaining)) left. Add credit with the provider so its models keep answering."
+            }
+            return "\(Self.dollars(remaining)) of \(Self.dollars(cap)) left on this key. Raise its limit with the provider so its models keep answering."
         }
     }
 

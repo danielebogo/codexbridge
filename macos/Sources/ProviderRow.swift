@@ -71,15 +71,15 @@ struct ProviderRow: View {
         bridge.isEnabled(connection) ? alerts.problems[connection.id] : nil
     }
 
-    /// The dollars left on a prepaid account, or nil when unknown.
-    private var remaining: Double? { alerts.credits[connection.id]?.remaining }
+    /// What is left on a prepaid account and under its key’s cap, or nil before the first read.
+    private var credit: ProviderCredit? { alerts.credits[connection.id] }
 
     /// Whether the line under the name asks for the user's attention.
     private var needsAttention: Bool {
-        isSignedOut || problem != nil || remaining.map { $0 < alerts.lowCreditThreshold } == true
+        isSignedOut || problem != nil || credit?.dollarsLeft.map { $0.amount < alerts.lowCreditThreshold } == true
     }
 
-    /// The account's state, its API problem, or its summary with the credit left.
+    /// The account's state, its API problem, or its summary with the credit and the key’s cap left, kept apart.
     private var detail: String {
         if let problem { return problem.label }
         let summary = AccountSummary.text(
@@ -87,9 +87,18 @@ struct ProviderRow: View {
             state: state,
             pausedModels: visible
         )
-        guard let remaining else { return summary }
-        let amount = remaining.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
-        return "\(summary) · \(amount) credit left"
+        guard let credit else { return summary }
+        var parts = [summary]
+        if let remaining = credit.remaining { parts.append("\(credit.formatted(remaining)) credit left") }
+        if let keyRemaining = credit.keyRemaining, let keyLimit = credit.keyLimit {
+            parts.append("key cap \(Self.dollars(keyRemaining)) of \(Self.dollars(keyLimit)) left")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// An amount in US dollars, the currency of an OpenRouter key's cap.
+    private static func dollars(_ amount: Double) -> String {
+        amount.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
     }
 
     /// How many of its models Codex shows.

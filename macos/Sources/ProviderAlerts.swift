@@ -97,21 +97,24 @@ final class ProviderAlerts: ObservableObject {
 
     /// Reads the balances and announces the ones that fell below the threshold.
     ///
-    /// A balance that could not be read is shown as such and announced neither way.
+    /// An OpenRouter key counts with what is left under its spending cap when that is lower. A balance that could
+    /// not be read, or one in another currency, is shown as such and announced neither way.
     func refreshCredits() async {
         let read = await readCredits()
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
         let hadLowAccounts = !lowAccounts.isEmpty
         for credit in read {
-            guard let remaining = credit.remaining else { continue }
-            if remaining >= lowCreditThreshold {
+            // Only dollars are compared with the threshold, which is set in dollars.
+            guard let left = credit.dollarsLeft else { continue }
+            if left.amount >= lowCreditThreshold {
                 lowAccounts.remove(credit.account)
             } else if lowAccounts.insert(credit.account).inserted {
                 let account = accountName(credit.account)
                 _ = await notifier.notify(.lowCredit) {
                     .lowCredit(
                         account: account,
-                        remaining: remaining
+                        remaining: left.amount,
+                        cap: left.cap
                     )
                 }
             }

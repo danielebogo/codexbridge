@@ -363,14 +363,14 @@ struct BridgeControllerTests {
 
     @Test func test_readCredits_balances_areDecoded() async throws {
         let fixture = try BridgeControllerFixture()
-        fixture.creditsAnswer = .init(exitCode: 0, text: #"{"credits":[{"account":"openrouter-work","remaining":3.2},{"account":"openrouter-home","problem":"signedOut"}]}"#)
+        fixture.creditsAnswer = .init(exitCode: 0, text: #"{"credits":[{"account":"openrouter-work","currency":"USD","remaining":3.2,"keyLimit":10,"keyRemaining":4},{"account":"openrouter-home","currency":"USD","problem":"signedOut"}]}"#)
         let controller = fixture.makeController()
 
         let credits = await controller.readCredits()
 
         #expect(credits == [
-            ProviderCredit(account: "openrouter-work", remaining: 3.2),
-            ProviderCredit(account: "openrouter-home", problem: "signedOut"),
+            ProviderCredit(account: "openrouter-work", currency: "USD", remaining: 3.2, keyLimit: 10, keyRemaining: 4),
+            ProviderCredit(account: "openrouter-home", currency: "USD", problem: "signedOut"),
         ])
     }
 

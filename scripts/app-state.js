@@ -10,7 +10,7 @@ import { readCredential } from '../src/credentials.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
 import { readUsage, USAGE_FILE } from '../src/usageStore.js';
-import { readCredits } from '../src/apiCredits.js';
+import { creditSource, readCredits } from '../src/apiCredits.js';
 import { redactLog } from '../src/redact.js';
 import { probeBridge } from './health-probe.js';
 import { execFile } from 'node:child_process';
@@ -145,9 +145,9 @@ try {
   } else if (process.argv[2] === 'diagnostics') {
     console.log(JSON.stringify(await readDiagnostics()));
   } else if (process.argv[2] === 'credits') {
-    // Only OpenRouter reports a balance. A failed read names the account, never the key or the reply.
+    // OpenRouter and the custom hosts whose balance CodexBar reads. A failed read names the account, never the key or the reply.
     const config = readConfig() ?? {};
-    const accounts = connectionsFromConfig(config).filter((connection) => connection.provider === 'openrouter' && !connection.removed && !connection.disabled);
+    const accounts = connectionsFromConfig(config).filter((connection) => creditSource(connection) && !connection.removed && !connection.disabled);
     const credits = await Promise.all(accounts.flatMap((connection) => {
       const apiKey = readCredential(directory, connection);
       return apiKey ? [readCredits({ connection, apiKey })] : [];

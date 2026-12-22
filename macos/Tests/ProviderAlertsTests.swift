@@ -7,6 +7,8 @@ import Testing
 // - Low credit announced again and again while the balance stays low
 // - A balance that could not be read treated as empty
 // - A threshold that is lost when the app restarts
+// - An OpenRouter key near its spending cap left unannounced because the account balance is high
+// - A balance in yuan compared with a threshold in dollars
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -70,11 +72,30 @@ struct ProviderAlertsTests {
         await alerts.refreshCredits()
 
         #expect(notifier.notices == [
-            .lowCredit(account: "OpenRouter", remaining: 3.2),
-            .lowCredit(account: "OpenRouter", remaining: 1),
+            .lowCredit(account: "OpenRouter", remaining: 3.2, cap: nil),
+            .lowCredit(account: "OpenRouter", remaining: 1, cap: nil),
         ])
         #expect(notifier.withdrawn == [.lowCredit])
         #expect(alerts.credits["openrouter-work"]?.remaining == 1)
+    }
+
+    @Test func test_refreshCredits_keyCapBelowThreshold_announcesTheCap() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1.25)]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == [.lowCredit(account: "OpenRouter", remaining: 1.25, cap: 10)])
+    }
+
+    @Test func test_refreshCredits_balanceInYuan_isNotComparedWithDollars() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "custom-lab", currency: "CNY", remaining: 1)]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.isEmpty)
+        #expect(alerts.credits["custom-lab"]?.currency == "CNY")
     }
 
     @Test func test_refreshCredits_unreadableBalance_announcesNothing() async {

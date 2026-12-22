@@ -56,7 +56,7 @@ struct NotificationSettings: View {
                     HStack {
                         SettingsRowLabel(
                             title: "Low credit",
-                            detail: "When OpenRouter credit falls below this amount. Checked every ten minutes."
+                            detail: "When a dollar balance or an OpenRouter key’s spending cap falls below this amount. Checked every ten minutes."
                         )
                         Spacer()
                         TextField(
