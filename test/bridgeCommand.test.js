@@ -17,7 +17,7 @@ function fixture(t) {
   for (const folder of [scripts, source, bin]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js', 'config-lock.js', 'accounts.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
-  for (const name of ['connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
+  for (const name of ['apiModels.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
   for (const name of ['install.sh', 'restart.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');

@@ -13,6 +13,8 @@ import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, 
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
+import { listApiModels } from '../src/apiModels.js';
+import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -261,13 +263,28 @@ function modelsForConnection({ id, name }, models) {
   return models.map((model) => ({ ...model, slug: routeSlug(id, model.model), displayName: `${model.displayName} (${name})`, connection: id }));
 }
 
+/** Reads an API account's catalog with the key saved in `options.credentialsDirectory`. */
+async function discoverApiAccount(connection, options) {
+  const source = { provider: connection.provider, connection };
+  let apiKey;
+  try { apiKey = readCredential(options.credentialsDirectory, connection); }
+  catch (error) { return { ...source, warning: error.message, reason: 'failed' }; }
+  if (!apiKey) return { ...source, warning: `${connection.name} has no API key. Add it with codexbridge account key ${connection.id}.`, reason: 'signedOut' };
+  try { return { ...source, models: await listApiModels({ connection, apiKey, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) }) }; }
+  catch (error) { return { ...source, warning: error.message, reason: error.signedOut ? 'signedOut' : 'failed' }; }
+}
+
 /**
  * Reads the catalog of each provider's own login, then of each named CLI account.
  * One that is not ready reports a warning and a reason instead of models. Names stay as the CLI
  * reports them. An account that is turned off or removed is not asked, unless `options.only` names it.
+ * An API account is asked only when `options.only` names it: its catalog can list hundreds of
+ * models, which the user adds one by one.
  */
 export async function discoverProviders(config, options = {}) {
-  const saved = connectionsFromConfig(config).filter((connection) => connection.method === 'cli');
+  const all = connectionsFromConfig(config);
+  const api = all.filter((connection) => connection.method !== 'cli' && !connection.removed && connection.id === options.only?.account);
+  const saved = all.filter((connection) => connection.method === 'cli');
   const accounts = saved.filter((connection) => !isProviderLogin(connection) && !connection.removed);
   const isOff = (id) => saved.some((connection) => connection.id === id && (connection.disabled || connection.removed));
   const targets = [...Object.keys(providerCommands).map((provider) => ({ provider })), ...accounts.map((connection) => ({ provider: connection.provider, connection }))]
@@ -275,14 +292,14 @@ export async function discoverProviders(config, options = {}) {
       const id = connection?.id ?? provider;
       return options.only ? options.only.account === id : !isOff(id);
     });
-  return Promise.all(targets.map(async ({ provider, connection }) => {
+  return Promise.all([...api.map((connection) => discoverApiAccount(connection, options)), ...targets.map(async ({ provider, connection }) => {
     const source = { provider, ...(connection ? { connection } : {}) };
     const account = connection ? ` (${connection.name})` : '';
     const executable = findExecutable(provider, config, options);
     if (!executable) return { ...source, warning: `${LABELS[provider]}${account} CLI not found; skipped.`, reason: 'notInstalled' };
     try { return { ...source, executable, models: await discoverProvider(provider, executable, { ...options, connection }) }; }
     catch (error) { return { ...source, warning: `${error.message}${account}`, reason: error.signedOut ? 'signedOut' : 'failed' }; }
-  }));
+  })]);
 }
 
 /** Reads the current configuration and the models it routes, without changing it. */
@@ -304,7 +321,7 @@ function readInstallation(configFile, port) {
 async function discoverInstallation(configFile, port, options) {
   const installation = readInstallation(configFile, port);
   if (options.only) requireTurnedOn(installation.config, options.only.account);
-  const results = await discoverProviders(installation.config, options);
+  const results = await discoverProviders(installation.config, { credentialsDirectory: path.dirname(path.resolve(configFile)), ...options });
   if (options.only) return { installation, results: [wantedModels(options.only, results)] };
   // Without any provider there is nothing to install, unless the user turned one off.
   const isOff = connectionsFromConfig(installation.config).some(({ disabled, removed }) => disabled || removed);
@@ -352,7 +369,7 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results, on
     if (!only && model.discovered && (config.models === undefined || answered.has(connectionOf(model)))) model.discoveryHidden = true;
   }
   for (const result of available) {
-    config[`${providerCommands[result.provider]}Path`] = result.executable;
+    if (result.executable) config[`${providerCommands[result.provider]}Path`] = result.executable;
     for (const model of result.connection ? modelsForConnection(result.connection, result.models) : result.models) {
       const matches = models.filter((old) => connectionOf(old) === connectionOf(model) && (old.model ?? old.claudeModel) === model.model);
       if (matches.length) {

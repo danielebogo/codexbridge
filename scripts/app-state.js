@@ -73,7 +73,7 @@ try {
   } else if (process.argv[2] === 'catalogs') {
     // Metadata only, and never written back: new models stay out of the picker until the user adds them.
     const account = process.argv[3];
-    const results = await discoverProviders(readConfig() ?? {}, { home, ...(account ? { only: { account } } : {}) });
+    const results = await discoverProviders(readConfig() ?? {}, { home, credentialsDirectory: directory, ...(account ? { only: { account } } : {}) });
     console.log(JSON.stringify({
       catalogs: results.filter((result) => result.models).map(({ provider, connection, models }) => ({
         provider,

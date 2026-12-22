@@ -137,7 +137,7 @@ When upgrading from a version without local authentication, rerun the installer 
 | `codexbridge show <id>` | Show one hidden model ID in the picker again, without contacting providers. Also ends an explicit `hidden` flag on that model. |
 | `codexbridge add <account> <model>...` | Add only the named models that `claude`, `grok`, `antigravity` or a named account offers, leaving other new and hidden models out. |
 | `codexbridge account add <claude\|grok> <name>` | Add a separate account with its own login directory. Google Antigravity supports one account. |
-| `pbpaste \| codexbridge account add openrouter <name>` | Add an OpenRouter account. The API key is read from standard input, never from an argument. |
+| `pbpaste \| codexbridge account add openrouter <name>` | Add an OpenRouter account. The API key is read from standard input, never from an argument. Then choose its models with `codexbridge add <account> <model>...`: an API account can offer hundreds, so none are added on their own. |
 | `pbpaste \| codexbridge account add custom <name> <url>` | Add an OpenAI-compatible API at `url`, which must use https unless it runs on this Mac. The key is read from standard input. |
 | `pbpaste \| codexbridge account key <account>` | Replace an API account's key. |
 | `codexbridge account disable <account>` | Turn off a provider or named account. Its models leave the picker, and existing chats can still use them. `account enable` restores the same models. |
