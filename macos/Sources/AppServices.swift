@@ -22,6 +22,9 @@ final class AppServices {
     /// Opens the sign-in of a provider's CLI.
     let signIn: AccountSignIn
 
+    /// Reads usage and keeps the monthly budget.
+    let usage: UsageMonitor
+
     /// Chooses what Settings shows.
     let navigation = SettingsNavigation()
 
@@ -33,7 +36,8 @@ final class AppServices {
         loginItem: LoginItem,
         folderAccess: FolderAccess,
         monitor: BridgeMonitor,
-        signIn: AccountSignIn
+        signIn: AccountSignIn,
+        usage: UsageMonitor
     ) {
         self.bridge = bridge
         self.updates = updates
@@ -42,6 +46,7 @@ final class AppServices {
         self.folderAccess = folderAccess
         self.monitor = monitor
         self.signIn = signIn
+        self.usage = usage
     }
 
     /// Creates the services that manage the current user's bridge.
@@ -62,6 +67,11 @@ final class AppServices {
             signIn: AccountSignIn(
                 bridge: bridge,
                 monitor: monitor
+            ),
+            usage: UsageMonitor(
+                read: { await bridge.readUsage() },
+                notifier: notifications,
+                pausePaidAccounts: { await bridge.turnOffPaidAccounts() }
             )
         )
     }

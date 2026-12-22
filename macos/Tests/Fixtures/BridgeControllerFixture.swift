@@ -60,6 +60,9 @@ final class BridgeControllerFixture {
     /// Every command that changes an account, with its arguments.
     private(set) var accountCommands: [[String]] = []
 
+    /// What `app-state.js usage` answers.
+    var usageAnswer = AppCommand.Result(exitCode: 0, text: #"{"version":1,"days":{}}"#)
+
     /// What a failed command prints.
     var failureText = ""
 
@@ -115,6 +118,7 @@ final class BridgeControllerFixture {
             return .init(exitCode: 0, text: #"{"tools":[{"provider":"claude","path":"/test/claude","version":"2.1.4","multipleAccounts":true},{"provider":"grok","multipleAccounts":true},{"provider":"antigravity","path":"/test/agy","multipleAccounts":false}]}"#)
         }
         if arguments.count == 3, arguments[1] == "catalogs" { return answer(of: arguments[2]) }
+        if arguments.last == "usage" { return usageAnswer }
         if arguments.last == "catalogs" {
             let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
             return .init(exitCode: 0, text: #"{"catalogs":[{"provider":"\#(provider)","models":[\#(models)]}]}"#)
@@ -134,7 +138,7 @@ final class BridgeControllerFixture {
             .map { #"{"id":"\#($0)","name":"\#(aliases[$0] ?? $0)","originalName":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0)),"reasoning":true,"images":true,"contextWindow":256000}"# }
             .joined(separator: ",")
         let accounts = connections
-            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"\#(method(of: $0))",\#(method(of: $0) == "cli" ? "" : "\"hasKey\":true,")"billing":"subscription","enabled":\#(!disabledAccounts.contains($0))}"# }
+            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"\#(method(of: $0))",\#(method(of: $0) == "cli" ? "" : "\"hasKey\":true,")"billing":"\#(billing(of: $0))","enabled":\#(!disabledAccounts.contains($0))}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
@@ -149,6 +153,16 @@ final class BridgeControllerFixture {
         case "openrouter": return "openrouter"
         case "custom", "nim": return "api"
         default: return "cli"
+        }
+    }
+
+    /// Who pays for an account, as the bridge reports it for its provider.
+    private func billing(of account: String) -> String {
+        switch owner(of: account) {
+        case "openrouter": return "credits"
+        case "custom": return "metered"
+        case "nim": return "free"
+        default: return "subscription"
         }
     }
 

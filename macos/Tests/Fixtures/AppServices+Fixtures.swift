@@ -35,6 +35,12 @@ extension AppServices {
                 monitor: monitor,
                 interval: 0.01,
                 open: openTerminal
+            ),
+            usage: UsageMonitor(
+                read: { await bridge.readUsage() },
+                notifier: MockBridgeNotifying(),
+                defaults: defaults,
+                pausePaidAccounts: {}
             )
         )
     }

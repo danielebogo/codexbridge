@@ -40,7 +40,10 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     var isDefaultLogin: Bool { id == provider }
 
     /// Who pays for it in words, or nil when this app does not know the type.
-    var billingName: String? {
+    var billingName: String? { Self.name(ofBilling: billing) }
+
+    /// A billing type in words, such as `Subscription`, or nil when this app does not know it.
+    static func name(ofBilling billing: String) -> String? {
         switch billing {
         case "subscription": return "Subscription"
         case "metered": return "Metered"

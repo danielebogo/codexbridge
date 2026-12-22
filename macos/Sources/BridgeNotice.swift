@@ -20,6 +20,9 @@ enum BridgeNotice: Equatable {
     /// The names of the accounts that are signed out.
     case signIn(accounts: [String])
 
+    /// The share of the monthly budget that paid routes reached, and whether their accounts were turned off.
+    case budget(percent: Int, spent: Double, limit: Double, paused: Bool)
+
     /// The first line.
     var title: String {
         switch self {
@@ -29,6 +32,7 @@ enum BridgeNotice: Equatable {
         case .unresponsive: return "Codex Bridge isn’t responding"
         case .disconnected: return "Codex is disconnected from the bridge"
         case .signIn(let accounts): return "\(Self.list(accounts)) \(accounts.count == 1 ? "needs" : "need") you to sign in"
+        case .budget(let percent, _, _, _): return percent >= 100 ? "Monthly budget reached" : "\(percent)% of the monthly budget used"
         }
     }
 
@@ -43,6 +47,9 @@ enum BridgeNotice: Equatable {
         case .disconnected: return "Bridge models are missing from Codex. Open Codex Bridge to connect it again."
         case .signIn(let accounts):
             return "\(accounts.count == 1 ? "Its" : "Their") models don’t answer in Codex until you sign in."
+        case .budget(_, let spent, let limit, let paused):
+            let amounts = "\(Self.dollars(spent)) of \(Self.dollars(limit)) this month on metered and credit routes."
+            return paused ? "\(amounts) Their accounts are turned off until you turn them on in Providers." : amounts
         }
     }
 
@@ -53,7 +60,13 @@ enum BridgeNotice: Equatable {
         case .update: return .updates
         case .stopped, .unresponsive, .disconnected: return .panel
         case .signIn: return .providers
+        case .budget: return .usage
         }
+    }
+
+    /// An amount in US dollars, as the providers bill it.
+    private static func dollars(_ amount: Double) -> String {
+        amount.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
     }
 
     /// Joins names in the user's language.

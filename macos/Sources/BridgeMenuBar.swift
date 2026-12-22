@@ -56,6 +56,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         services.notifications.open = { [weak self] in self?.open($0) }
         services.notifications.start()
         services.monitor.start()
+        services.usage.start()
         let restartNeeded = services.updates.takeBridgeRestartRequest()
         Task {
             if restartNeeded { await services.bridge.restartAfterUpdate() }
@@ -97,6 +98,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Ends unattended checks with the app. The bridge service keeps running.
     func applicationWillTerminate(_ notification: Notification) {
         services.monitor.pause()
+        services.usage.stop()
     }
 
     /// Closes the panel and brings the Settings window to the front.
@@ -116,6 +118,9 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             showSettings()
         case .providers:
             services.navigation.showProviders()
+            showSettings()
+        case .usage:
+            services.navigation.section = .usage
             showSettings()
         case .panel:
             NSApp.activate(ignoringOtherApps: true)

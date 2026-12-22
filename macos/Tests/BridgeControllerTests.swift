@@ -8,6 +8,8 @@ import Testing
 // - A background check reported as a user action
 // - A background check that finishes after a newer refresh
 // - An app update that promises to restart a bridge this app does not run
+// - A usage record that cannot be read, decoded as empty instead of explained
+// - A budget pause that turns off subscription or free accounts
 @MainActor
 struct BridgeControllerTests {
     /// Isolates the controller from the real home and service.
@@ -317,5 +319,36 @@ struct BridgeControllerTests {
 
         #expect(notifier.recoveries == 1)
         #expect(notifier.outages == 2)
+    }
+
+    @Test func test_readUsage_record_isDecoded() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.usageAnswer = .init(exitCode: 0, text: #"{"version":1,"days":{"2026-12-22":{"opus":{"provider":"claude","connection":"claude","model":"opus","name":"Opus","billing":"subscription","turns":2,"failed":0,"incomplete":0,"withoutUsage":0,"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":0,"unpriced":0}}}}"#)
+        let controller = fixture.makeController()
+
+        let record = try await controller.readUsage().get()
+
+        #expect(record.days["2026-12-22"]?["opus"]?.turns == 2)
+    }
+
+    @Test func test_readUsage_unreadable_explainsWithTheBridgesMessage() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.usageAnswer = .init(exitCode: 1, text: "The usage record could not be read. The bridge keeps it aside and starts a new one at the next turn.")
+        let controller = fixture.makeController()
+
+        let result = await controller.readUsage()
+
+        #expect(result == .failure(UsageReadError(message: "The usage record could not be read. The bridge keeps it aside and starts a new one at the next turn.")))
+    }
+
+    @Test func test_turnOffPaidAccounts_leavesSubscriptionsAndFreeAccountsOn() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude", "custom-lab", "openrouter-work", "nim-trial"]
+        let controller = fixture.makeController()
+        await controller.refresh()
+
+        await controller.turnOffPaidAccounts()
+
+        #expect(fixture.accountCommands == [["disable", "custom-lab"], ["disable", "openrouter-work"]])
     }
 }

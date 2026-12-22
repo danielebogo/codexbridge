@@ -44,6 +44,11 @@ struct NotificationSettings: View {
                     title: "Sign-in needed",
                     detail: "When an account with models in Codex is signed out. Checked every six hours."
                 )
+                toggle(
+                    .budget,
+                    title: "Budget thresholds",
+                    detail: "At 50%, 80% and 100% of the monthly budget set in Usage. Checked every ten minutes."
+                )
             }
         }
         .formStyle(.grouped)

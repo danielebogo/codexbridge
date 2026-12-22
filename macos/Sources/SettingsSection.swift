@@ -11,6 +11,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// Models and their names in Codex.
     case models = "Models"
 
+    /// Tokens, costs and the monthly budget.
+    case usage = "Usage"
+
     /// What macOS notifications to receive.
     case notifications = "Notifications"
 
@@ -32,6 +35,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .providers: return "puzzlepiece.extension"
         case .models: return "square.stack.3d.up"
+        case .usage: return "chart.bar.xaxis"
         case .notifications: return "bell.badge"
         case .privacy: return "hand.raised"
         case .advanced: return "slider.horizontal.3"
@@ -45,6 +49,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general, .about: return .gray
         case .providers, .privacy: return .blue
         case .models: return .purple
+        case .usage: return .green
         case .notifications: return .red
         case .advanced: return Color(nsColor: .darkGray)
         }

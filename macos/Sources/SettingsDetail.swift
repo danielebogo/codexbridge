@@ -40,6 +40,7 @@ struct SettingsDetail: View {
         case .general: GeneralSettings(services: services)
         case .providers: ProvidersSettings(services: services)
         case .models: ModelsSettings(services: services)
+        case .usage: UsageSettings(services: services)
         case .notifications: NotificationSettings(notifications: services.notifications)
         case .privacy: PrivacySettings(services: services)
         case .advanced: AdvancedSettings(bridge: services.bridge)

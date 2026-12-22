@@ -20,6 +20,9 @@ enum NotificationEvent: String, CaseIterable {
     /// An account with models in Codex is signed out.
     case signIn = "notifiesSignIns"
 
+    /// Paid routes reached a share of the monthly budget.
+    case budget = "notifiesBudget"
+
     /// Lets a newer notification replace an older one about the same subject.
     var identifier: String {
         switch self {
@@ -28,6 +31,7 @@ enum NotificationEvent: String, CaseIterable {
         case .stopped, .unresponsive: return "bridge-outage"
         case .disconnected: return "bridge-disconnected"
         case .signIn: return "sign-in"
+        case .budget: return "budget"
         }
     }
 }

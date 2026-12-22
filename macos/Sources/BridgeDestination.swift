@@ -13,4 +13,7 @@ enum BridgeDestination: String {
 
     /// The accounts in Settings.
     case providers = "Providers"
+
+    /// Usage and the budget in Settings.
+    case usage = "Usage"
 }

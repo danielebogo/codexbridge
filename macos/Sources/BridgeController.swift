@@ -349,6 +349,33 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         )
     }
 
+    /// Reads the bridge's usage record, which holds counts only.
+    func readUsage() async -> Result<UsageRecord, UsageReadError> {
+        guard let result = try? await execute(runtime, arguments: [script("app-state.js"), "usage"], timeout: 30) else {
+            return .failure(UsageReadError(message: "Could not read the usage record. Try again."))
+        }
+        guard result.exitCode == 0 else {
+            return .failure(UsageReadError(message: failureReason(in: result.text) ?? "Could not read the usage record. Try again."))
+        }
+        guard let record = try? JSONDecoder().decode(UsageRecord.self, from: Data(result.text.utf8)) else {
+            return .failure(UsageReadError(message: "The usage record is from a different version of the bridge. Update Codex Bridge."))
+        }
+        return .success(record)
+    }
+
+    /// Turns off every metered and credit account that is on, once the monthly budget is reached.
+    ///
+    /// Waits for a running change first. Each account stays off until the user turns it on in Providers.
+    func turnOffPaidAccounts() async {
+        await waitUntilIdle()
+        for connection in connections where ["metered", "credits"].contains(connection.billing) && isEnabled(connection) {
+            await setEnabled(
+                false,
+                of: connection
+            )
+        }
+    }
+
     /// Lists the supported command-line tools, or nil when they could not be looked up.
     func readTools() async -> [ProviderTool]? {
         guard let result = try? await execute(runtime, arguments: [script("app-state.js"), "tools"], timeout: 60) else { return nil }
