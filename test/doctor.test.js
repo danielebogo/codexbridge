@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { healthProof, prepareLocalAuth } from '../src/localAuth.js';
 import { findOnPath, providerStatus } from '../src/providerStatus.js';
+import { saveCredential } from '../src/credentials.js';
 
 const checkout = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const run = promisify(execFile);
@@ -653,6 +654,31 @@ test('test_appState_models_describeTheirRouteWithoutLoginPaths', async (t) => {
     { id: 'work', name: 'Grok (Work)', originalName: 'Grok (Work)', provider: 'grok', connection: 'grok-work', model: 'grok-5', visible: true, reasoning: true, images: true, contextWindow: 256000 },
   ]);
   assert.doesNotMatch(stdout, /private-login/);
+});
+
+test('test_appState_apiConnections_tellWhetherAKeyIsSavedWithoutIt', async (t) => {
+  const f = fixture(t);
+  fs.symlinkSync(f.env.CODEX_HOME, path.join(f.home, '.codex'));
+  const connections = [
+    { id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl: 'https://api.example.com/v1' },
+    { id: 'custom-moved', provider: 'custom', name: 'Moved', baseUrl: 'https://new.example.com/v1' },
+    { id: 'openrouter-router', provider: 'openrouter', name: 'Router' },
+  ];
+  fs.writeFileSync(f.configFile, JSON.stringify({ connections, models: [] }));
+  const bridge = path.dirname(f.configFile);
+  saveCredential(bridge, { ...connections[0], method: 'api' }, 'sk-test-saved-key', { exclude: () => {} });
+  saveCredential(bridge, { ...connections[1], method: 'api', baseUrl: 'https://old.example.com/v1' }, 'sk-test-saved-key', { exclude: () => {} });
+  const appState = async () => JSON.parse((await run(process.execPath, [path.join(checkout, 'scripts/app-state.js')], { env: { ...f.env, CODEX_HOME: '' } })).stdout);
+
+  const saved = await appState();
+  fs.chmodSync(path.join(bridge, 'credentials.json'), 0o644);
+  const exposed = await appState();
+
+  assert.deepEqual(saved.connections.map(({ id, hasKey }) => [id, hasKey]), [['custom-lab', true], ['custom-moved', false], ['openrouter-router', false]]);
+  assert.equal(saved.credentialsError, undefined);
+  assert.doesNotMatch(JSON.stringify(saved), /sk-test-saved-key/);
+  assert.deepEqual(exposed.connections.map(({ id, hasKey }) => [id, hasKey]), [['custom-lab', false], ['custom-moved', false], ['openrouter-router', false]]);
+  assert.match(exposed.credentialsError, /other users/);
 });
 
 test('test_status_codexRoute_tellsWhetherCodexUsesTheListener', async (t) => {

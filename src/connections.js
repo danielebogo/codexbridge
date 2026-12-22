@@ -50,7 +50,7 @@ function parseConnection(entry) {
   const isLogin = isProviderLogin(entry) && providerRegistry[entry.id]?.method === 'cli' && Object.keys(entry).every((key) => LOGIN_SETTINGS.has(key));
   if (Object.hasOwn(providerRegistry, entry.id) && !isLogin) fail('this id is reserved for the built-in provider');
   // Names only: a value here may be a credential pasted into the wrong file.
-  for (const key of Object.keys(entry)) if (!SETTINGS.has(key)) fail(`unsupported setting ${key}. Credentials belong in the Keychain, not in config.json`);
+  for (const key of Object.keys(entry)) if (!SETTINGS.has(key)) fail(`unsupported setting ${key}. Save API keys with codexbridge account key ${entry.id}, which keeps them in credentials.json`);
   if (typeof entry.provider !== 'string' || !Object.hasOwn(providerRegistry, entry.provider)) fail('unsupported provider');
   if (!isLogin && (typeof entry.name !== 'string' || !entry.name.trim())) fail('a name is required');
   if (entry.billing !== undefined && !BILLING_TYPES.includes(entry.billing)) fail(`billing must be one of ${BILLING_TYPES.join(', ')}`);

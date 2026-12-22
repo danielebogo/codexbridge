@@ -106,6 +106,7 @@ test('test_connections_credentialInConfiguration_isRejectedWithoutRepeatingIt', 
   for (const key of ['apiKey', 'token', 'headers']) {
     assert.throws(() => connectionsFromConfig({ connections: [{ ...custom, [key]: 'secret-value' }] }), (error) => {
       assert.match(error.message, new RegExp(key));
+      assert.match(error.message, /credentials\.json/);
       assert.doesNotMatch(error.message, /secret-value/);
       return true;
     });

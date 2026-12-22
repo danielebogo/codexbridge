@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { connectionsFromConfig } from '../src/connections.js';
+import { readCredential } from '../src/credentials.js';
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ccb command's test "));
@@ -15,7 +17,7 @@ function fixture(t) {
   for (const folder of [scripts, source, bin]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js', 'config-lock.js', 'accounts.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
-  for (const name of ['connections.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
+  for (const name of ['connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
   for (const name of ['install.sh', 'restart.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');
@@ -27,8 +29,9 @@ function fixture(t) {
     CODEX_CLAUDE_BRIDGE_AGY: path.join(directory, 'missing'),
     CLI_SCRIPT_RECORD: record, DISCOVERY_FIXTURE: '{}',
   };
-  const run = (args, extra = {}, executable = process.execPath) => new Promise((resolve, reject) => {
-    const child = spawn(executable, executable === process.execPath ? [path.join(scripts, 'codexbridge.js'), ...args] : args, { env: { ...env, ...extra }, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
+  const run = (args, extra = {}, executable = process.execPath, input = '') => new Promise((resolve, reject) => {
+    const child = spawn(executable, executable === process.execPath ? [path.join(scripts, 'codexbridge.js'), ...args] : args, { env: { ...env, ...extra }, cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdin.end(input);
     let stdout = '', stderr = '';
     child.stdout.on('data', (data) => { stdout += data; });
     child.stderr.on('data', (data) => { stderr += data; });
@@ -258,7 +261,8 @@ for (const [name, args, message] of [
   ['providerName', ['grok', 'Grok'], /already uses the name/],
   ['emptyName', ['grok', ' '], /name/],
   ['singleAccountProvider', ['antigravity', 'Second'], /does not support more than one account/],
-  ['apiProvider', ['openrouter', 'Router'], /claude or grok/],
+  ['apiAccountWithoutKey', ['openrouter', 'Router'], /standard input/],
+  ['unknownProvider', ['gemini', 'Work'], /Choose claude, grok, openrouter or custom/],
 ]) test(`test_command_accountAdd_${name}_explainsAndChangesNothing`, async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [], connections: [{ id: 'grok-work', provider: 'grok', name: 'Work', configDir: '/accounts/work' }] });
@@ -339,6 +343,86 @@ test('test_command_accountRemove_unusedAccount_leavesNoEntryAndKeepsItsLogin', a
   assert.deepEqual(readConfig(f).connections, []);
   assert.equal(fs.existsSync(empty.configDir), false);
   assert.equal(fs.existsSync(path.join(signedIn.configDir, 'auth.json')), true, 'a login is never deleted for the user');
+});
+
+// Failure modes of API accounts:
+// - A key in config.json, in the output, or in an error message
+// - An account saved without its key, or a key left behind after its account is removed
+// - An endpoint that is not https, or an address given where the provider has its own
+const apiKey = 'sk-test-0123456789abcdef';
+const savedKey = (f, id) => readCredential(f.bridgeHome, connectionsFromConfig(readConfig(f)).find((connection) => connection.id === id));
+
+test('test_command_accountAdd_apiAccount_keepsTheKeyOutOfConfigAndOutput', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const custom = await f.run(['account', 'add', 'custom', 'Lab', 'http://127.0.0.1:8080/v1/'], {}, undefined, `${apiKey}\n`);
+  const router = await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+
+  for (const result of [custom, router]) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(apiKey));
+  }
+  assert.deepEqual(readConfig(f).connections, [
+    { id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl: 'http://127.0.0.1:8080/v1' },
+    { id: 'openrouter-router', provider: 'openrouter', name: 'Router' },
+  ]);
+  assert.doesNotMatch(fs.readFileSync(f.configFile, 'utf8'), new RegExp(apiKey));
+  assert.equal(savedKey(f, 'custom-lab'), apiKey);
+  assert.equal(savedKey(f, 'openrouter-router'), apiKey);
+});
+
+for (const [name, args, input, message] of [
+  ['emptyKey', ['custom', 'Lab', 'https://api.example.com/v1'], ' \n', /standard input/],
+  ['keyWithSpaces', ['custom', 'Lab', 'https://api.example.com/v1'], `${apiKey} extra`, /without spaces/],
+  ['insecureEndpoint', ['custom', 'Lab', 'http://api.example.com/v1'], apiKey, /https/],
+  ['missingEndpoint', ['custom', 'Lab'], apiKey, /address of the API/],
+  ['endpointForOpenRouter', ['openrouter', 'Router', 'https://api.example.com/v1'], apiKey, /OpenRouter uses its own address/],
+  ['endpointForCli', ['grok', 'Work', 'https://api.example.com/v1'], apiKey, /Grok signs in with its CLI/],
+]) test(`test_command_accountAdd_${name}_explainsAndSavesNothing`, async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  const before = fs.readFileSync(f.configFile, 'utf8');
+
+  const result = await f.run(['account', 'add', ...args], {}, undefined, input);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, message);
+  assert.doesNotMatch(result.stdout + result.stderr, new RegExp(apiKey));
+  assert.equal(fs.readFileSync(f.configFile, 'utf8'), before);
+  assert.equal(fs.existsSync(path.join(f.bridgeHome, 'credentials.json')), false);
+});
+
+test('test_command_accountKey_replacesOnlyAnApiAccountsKey', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+
+  const replaced = await f.run(['account', 'key', 'openrouter-router'], {}, undefined, 'sk-test-replacement');
+  const cli = await f.run(['account', 'key', 'grok'], {}, undefined, apiKey);
+  const unknown = await f.run(['account', 'key', 'openrouter-other'], {}, undefined, apiKey);
+
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.equal(savedKey(f, 'openrouter-router'), 'sk-test-replacement');
+  assert.match(cli.stderr, /does not use an API key/);
+  assert.match(unknown.stderr, /No account/);
+});
+
+test('test_command_accountRemove_apiAccount_deletesItsKeyEvenWhenChatsKeepIt', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'custom', 'Lab', 'https://api.example.com/v1'], {}, undefined, apiKey);
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+  const config = readConfig(f);
+  fs.writeFileSync(f.configFile, JSON.stringify({ ...config, models: [{ slug: 'routed', displayName: 'Routed', provider: 'openrouter', connection: 'openrouter-router', model: 'vendor/model' }] }));
+
+  for (const id of ['custom-lab', 'openrouter-router']) {
+    const result = await f.run(['account', 'remove', id]);
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-router', provider: 'openrouter', name: 'Router', removed: true }]);
+  assert.doesNotMatch(fs.readFileSync(path.join(f.bridgeHome, 'credentials.json'), 'utf8'), new RegExp(apiKey));
 });
 
 test('test_command_signIn_usesOnlyTheChosenLogin', async (t) => {

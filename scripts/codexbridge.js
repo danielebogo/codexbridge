@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { withConfigLock } from './config-lock.js';
 import { publishInstallation, writeModelConfig } from './discover-models.js';
-import { ACCOUNT_ACTIONS, locateTool, manageAccounts, signIn } from './accounts.js';
+import { ACCOUNT_ACTIONS, locateTool, manageAccounts, signIn, takesApiKey } from './accounts.js';
 import { connectionForModel, connectionProblem, connectionsFromConfig } from '../src/connections.js';
 import { isModelSelectable, modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { nodeRuntime } from './node-runtime.js';
@@ -25,6 +25,9 @@ const HELP = `Usage:
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
   codexbridge account add <claude|grok> <name>  Add a separate account with its own login
+  codexbridge account add openrouter <name>  Add an OpenRouter account, with its API key on standard input
+  codexbridge account add custom <name> <url>  Add an OpenAI-compatible API, with its key on standard input
+  codexbridge account key <account>  Replace an API account's key with the one on standard input
   codexbridge account <enable|disable|remove> <account>  Turn an account on or off, or remove it
   codexbridge sign-in <account>  Open the CLI's own sign-in for a provider or named account
   codexbridge locate <path>  Use a CLI installed in an unusual place
@@ -63,6 +66,13 @@ export function installCommand(directory = path.join(os.homedir(), '.local/bin')
   if (!(process.env.PATH || '').split(path.delimiter).includes(destination)) console.log(`Add this directory to your shell PATH:\n  export PATH=${quote(destination)}:"$PATH"`);
 }
 
+/** Reads the API key piped to a command. Arguments would show it to every process on this Mac. */
+function readApiKey() {
+  const key = process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8');
+  if (!key.trim()) throw new Error('Give the API key on standard input, for example by piping it from pbpaste.');
+  return key;
+}
+
 function runScript(command, args = []) {
   return new Promise((resolve, reject) => {
     const child = spawn('/bin/bash', [path.join(ROOT, 'scripts', `${command}.sh`), ...args], { stdio: 'inherit' });
@@ -77,7 +87,7 @@ const MODEL_COMMANDS = { remove: 1, hide: 1, show: 1, rename: 2 };
 /** Whether a command received the arguments it needs. The first one always names something. */
 function hasValidArguments(command, args) {
   if (command === 'add') return args.length !== 1 && args.every((arg) => arg.trim());
-  if (command === 'account') return Object.hasOwn(ACCOUNT_ACTIONS, args[0] ?? '') && args.length === ACCOUNT_ACTIONS[args[0]] + 1;
+  if (command === 'account') return Object.hasOwn(ACCOUNT_ACTIONS, args[0] ?? '') && ACCOUNT_ACTIONS[args[0]].includes(args.length - 1);
   const expected = ['sign-in', 'locate', 'port', 'keep-running'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
   return args.length === expected && (!expected || Boolean(args[0].trim()));
 }
@@ -164,7 +174,11 @@ async function main() {
   if (command === 'list') { manageCatalog(command, configFile); return; }
   if (command === 'sign-in') { process.exitCode = await signIn(configFile, args[0]); return; }
   if (command === 'locate') { await withConfigLock(configFile, () => locateTool(configFile, args[0])); return; }
-  if (command === 'account') { await withConfigLock(configFile, () => manageAccounts(configFile, ...args)); return; }
+  if (command === 'account') {
+    const apiKey = takesApiKey(args[0], args[1]) ? readApiKey() : undefined;
+    await withConfigLock(configFile, () => manageAccounts(configFile, args, apiKey));
+    return;
+  }
   if (command !== 'add') { await withConfigLock(configFile, () => manageCatalog(command, configFile, ...args)); return; }
   const only = args.length ? { account: args[0], models: args.slice(1) } : undefined;
   const result = await publishInstallation(configFile, undefined, { only });

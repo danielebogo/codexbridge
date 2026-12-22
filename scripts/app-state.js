@@ -6,6 +6,7 @@ import { discoverProviders, findTools } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
 import { connectionForModel, connectionsFromConfig } from '../src/connections.js';
+import { readCredential } from '../src/credentials.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
 
@@ -24,12 +25,23 @@ function readConfig() {
   }
 }
 
-/** Lists the provider logins some model uses, then every saved connection. Login directories stay out. */
-function describeConnections(saved, models) {
+/**
+ * Lists the provider logins some model uses, then every saved connection. Login directories stay
+ * out, and an API connection reports only whether its key is saved. A credentials file the bridge
+ * refuses to read is reported once, through `problems`.
+ */
+function describeConnections(saved, models, problems) {
   const used = models.map((model) => connectionForModel({ connections: saved }, model));
   const all = new Map([...used, ...saved].map((connection) => [connection.id, connection]));
+  const hasKey = (connection) => {
+    try { return readCredential(directory, connection) !== null; }
+    catch (error) { problems.credentialsError = error.message; return false; }
+  };
   return [...all.values()].filter((connection) => !connection.removed)
-    .map(({ id, provider, name, method, billing, disabled }) => ({ id, provider, name, method, billing, enabled: !disabled }));
+    .map((connection) => {
+      const { id, provider, name, method, billing, disabled } = connection;
+      return { id, provider, name, method, billing, enabled: !disabled, ...(method === 'cli' ? {} : { hasKey: hasKey(connection) }) };
+    });
 }
 
 /** Describes a route and what it supports, using the same defaults as the catalog Codex reads. */
@@ -78,16 +90,17 @@ try {
     let models = [];
     let connections = [];
     let modelsError;
+    const problems = {};
     // A broken catalog must not hide the health of the service from the app's monitor.
     try {
       const config = readConfig() ?? { models: [] };
       const saved = connectionsFromConfig(config);
       const configured = modelsFromConfig(config);
-      connections = describeConnections(saved, configured);
+      connections = describeConnections(saved, configured, problems);
       // A removed account's routes only explain themselves to older chats.
       models = configured.filter((model) => !connectionForModel({ connections: saved }, model).removed).map((model) => describeModel(saved, model));
     } catch (error) { modelsError = error.message; }
-    console.log(JSON.stringify({ ...service, connections, models, modelsError }));
+    console.log(JSON.stringify({ ...service, connections, models, modelsError, ...problems }));
   }
 } catch (error) {
   console.error(error.message);

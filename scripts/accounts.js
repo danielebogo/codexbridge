@@ -1,6 +1,7 @@
 // Adds, turns off and removes the accounts the bridge uses, and opens a CLI's own sign-in.
 // Failure modes: a new account that inherits an old login, two accounts with one name, an
-// account other chats still use, and ambient settings that sign in to the wrong login.
+// account other chats still use, ambient settings that sign in to the wrong login, an API
+// account saved without its key, and a key left behind after its account is removed.
 //
 // A login always belongs to its CLI: the bridge creates an empty directory for it, and
 // never reads, copies or deletes what the CLI stores there.
@@ -8,13 +9,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, withConnectionState } from '../src/connections.js';
+import { removeCredential, saveCredential } from '../src/credentials.js';
 import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { providerRegistry } from '../src/providerRegistry.js';
 import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
 
-/** The number of arguments each account action needs. */
-export const ACCOUNT_ACTIONS = Object.freeze({ add: 2, enable: 1, disable: 1, remove: 1 });
+/** The numbers of arguments each account action accepts. Only an API account is added with an address. */
+export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3], key: [1], enable: [1], disable: [1], remove: [1] });
+
+/** Whether an account action needs an API key on standard input. */
+export function takesApiKey(action, provider) {
+  return action === 'key' || (action === 'add' && Object.hasOwn(providerRegistry, provider) && providerRegistry[provider].method !== 'cli');
+}
 
 function readConfig(configFile) {
   let config;
@@ -42,21 +49,44 @@ function newAccountDirectory(accounts, provider, name, connections) {
   }
 }
 
-function addAccount(configFile, provider, givenName) {
+function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
   const { config, connections, models } = readConfig(configFile);
-  if (!Object.hasOwn(providerCommands, provider)) throw new Error('Choose claude or grok for a separate account.');
-  if (!providerRegistry[provider].accountVariable) throw new Error(`${providerRegistry[provider].label} does not support more than one account.`);
+  if (!Object.hasOwn(providerRegistry, provider)) throw new Error('Choose claude, grok, openrouter or custom.');
+  const { label, method, accountVariable } = providerRegistry[provider];
+  if (method === 'cli' && !accountVariable) throw new Error(`${label} does not support more than one account.`);
+  if (method === 'cli' && baseUrl !== undefined) throw new Error(`${label} signs in with its CLI and does not take an address.`);
+  if (method === 'openrouter' && baseUrl !== undefined) throw new Error('OpenRouter uses its own address. Leave it out.');
+  if (method === 'api' && baseUrl === undefined) throw new Error('Give the address of the API, such as https://api.example.com/v1.');
   const name = givenName.trim();
   if (!name) throw new Error('Give the account a name.');
   const names = [...Object.values(providerRegistry).map(({ label }) => label), ...connections.filter(({ removed }) => !removed).map((connection) => connection.name)];
   if (names.some((used) => used.toLowerCase() === name.toLowerCase())) throw new Error(`Another account already uses the name ${name}. Choose another one.`);
 
-  const { id, configDir } = newAccountDirectory(path.join(path.dirname(path.resolve(configFile)), 'accounts'), provider, name, connections);
+  const directory = path.dirname(path.resolve(configFile));
+  const { id, configDir } = newAccountDirectory(path.join(directory, 'accounts'), provider, name, connections);
+  if (method !== 'cli') {
+    const [connection] = connectionsFromConfig({ connections: [{ id, provider, name, ...(baseUrl === undefined ? {} : { baseUrl }) }] });
+    const entry = { id, provider, name, ...(baseUrl === undefined ? {} : { baseUrl: connection.baseUrl }) };
+    const updated = { ...config, models, connections: [...config.connections ?? [], entry] };
+    connectionsFromConfig(updated);
+    // The key comes first, so that the account never appears without it.
+    saveCredential(directory, connection, apiKey);
+    try { writeModelConfig(configFile, updated); } catch (error) { removeCredential(directory, id); throw error; }
+    console.log(`Added ${name}. Run codexbridge add to discover its models.`);
+    return;
+  }
   const updated = { ...config, models, connections: [...config.connections ?? [], { id, provider, name, configDir }] };
   connectionsFromConfig(updated);
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   writeModelConfig(configFile, updated);
   console.log(`Added ${name}. Run codexbridge sign-in ${id}, then codexbridge add.`);
+}
+
+function replaceKey(configFile, id, apiKey) {
+  const { connections } = readConfig(configFile);
+  const account = findAccount(connections, id);
+  saveCredential(path.dirname(path.resolve(configFile)), account, apiKey);
+  console.log(`Saved a new API key for ${account.name}.`);
 }
 
 function removeAccount(configFile, id) {
@@ -74,13 +104,20 @@ function removeAccount(configFile, id) {
     // This login can come back, and must then show only what the user chooses.
     if (isProviderLogin(account)) for (const model of routes) model.discoveryHidden = true;
   }
+  // A removed account cannot be turned on again, so its key has no further use.
+  if (account.method !== 'cli') removeCredential(path.dirname(path.resolve(configFile)), id);
   writeModelConfig(configFile, { ...config, models, connections: entries });
-  console.log(`Removed ${account.name}. Its login stays in the CLI. Changes apply when Codex refreshes its model list.`);
+  const kept = account.method === 'cli' ? 'Its login stays in the CLI.' : 'Its API key was deleted.';
+  console.log(`Removed ${account.name}. ${kept} Changes apply when Codex refreshes its model list.`);
 }
 
-/** Changes the accounts in config.json. Call it under the configuration lock. */
-export function manageAccounts(configFile, action, id, name) {
-  if (action === 'add') { addAccount(configFile, id, name); return; }
+/**
+ * Changes the accounts in config.json, and their API keys in credentials.json. Call it under the
+ * configuration lock. `apiKey` is what the user piped in, for the actions that take one.
+ */
+export function manageAccounts(configFile, [action, id, name, baseUrl], apiKey) {
+  if (action === 'add') { addAccount(configFile, id, name, baseUrl, apiKey); return; }
+  if (action === 'key') { replaceKey(configFile, id, apiKey); return; }
   if (action === 'remove') { removeAccount(configFile, id); return; }
   const { config, connections, models } = readConfig(configFile);
   const account = findAccount(connections, id);
