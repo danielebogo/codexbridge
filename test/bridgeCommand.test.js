@@ -574,6 +574,18 @@ test('test_command_signIn_removedProviderLogin_signsInAgainButNotARemovedAccount
   assert.match((await f.run(['list'])).stdout, /grok-4\.7\tgrok\thidden/);
 });
 
+test('test_command_signIn_apiAccount_pointsToItsKey', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+
+  const result = await f.run(['sign-in', 'openrouter-router']);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Router uses an API key, not a sign-in\. Replace its key in Codex Bridge, or with codexbridge account key openrouter-router\./);
+  assert.doesNotMatch(result.stderr, /toUpperCase/);
+});
+
 test('test_command_locate_savesOnlyASupportedExecutable', async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [] });

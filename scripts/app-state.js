@@ -5,7 +5,7 @@ import path from 'node:path';
 import { discoverProviders, findTools } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
-import { connectionForModel, connectionsFromConfig } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig, isProviderLogin } from '../src/connections.js';
 import { readCredential } from '../src/credentials.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
@@ -181,6 +181,7 @@ try {
     const service = await serviceStatus();
     let models = [];
     let connections = [];
+    let removedLogins;
     let modelsError;
     const problems = {};
     // A broken catalog must not hide the health of the service from the app's monitor.
@@ -189,10 +190,12 @@ try {
       const saved = connectionsFromConfig(config);
       const configured = modelsFromConfig(config);
       connections = describeConnections(saved, configured, problems);
+      // A provider's own login is listed nowhere else once removed, and an unlisted one is in use.
+      removedLogins = saved.filter((connection) => connection.removed && isProviderLogin(connection)).map(({ id }) => id);
       // A removed account's routes only explain themselves to older chats.
       models = configured.filter((model) => !connectionForModel({ connections: saved }, model).removed).map((model) => describeModel(saved, model));
-    } catch (error) { modelsError = error.message; }
-    console.log(JSON.stringify({ ...service, connections, models, modelsError, ...problems }));
+    } catch (error) { modelsError = error.message; removedLogins = undefined; }
+    console.log(JSON.stringify({ ...service, connections, models, removedLogins, modelsError, ...problems }));
   }
 } catch (error) {
   console.error(error.message);

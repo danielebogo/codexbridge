@@ -32,6 +32,9 @@ struct SettingsDetail: View {
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        // Owned here, above the sections, so that a notification opening another section keeps the sheet and the
+        // account it may have created.
+        .sheet(isPresented: $navigation.isAddingProvider) { AddProviderSheet(services: services) }
     }
 
     /// The visible section.

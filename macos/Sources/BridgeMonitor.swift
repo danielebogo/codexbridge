@@ -183,12 +183,14 @@ final class BridgeMonitor: ObservableObject {
 
     /// Forgets the named accounts a status no longer lists, such as one removed with the CLI while the app was closed.
     ///
-    /// A status that could not read the configuration, or one from a service that does not list accounts, changes
-    /// nothing: its empty list says nothing about the accounts.
+    /// A provider's default login is forgotten once the status names it as removed. A status that could not read
+    /// the configuration, or one from a service that does not list accounts, changes nothing: its empty list says
+    /// nothing about the accounts.
     /// - Parameter snapshot: The latest status.
     func forgetAccounts(missingFrom snapshot: BridgeSnapshot) {
         guard snapshot.modelsError == nil, let connections = snapshot.connections else { return }
         forgetAccounts(notIn: Set(connections.map(\.id)))
+        for login in snapshot.removedLogins ?? [] { forget(login) }
     }
 
     /// Forgets the named accounts the bridge no longer lists.
@@ -312,6 +314,13 @@ final class BridgeMonitor: ObservableObject {
         if account == nil { lastDiscovery = date }
         for catalog in catalogs { accountStates[catalog.account] = .signedIn }
         for problem in report.problems ?? [] { accountStates[problem.account] = problem.reason }
+        // A check of one account that neither lists it nor reports a problem, such as after the CLI removed it,
+        // proves nothing, so the account is no longer shown as working.
+        if let account,
+           !catalogs.contains(where: { $0.account == account }),
+           !(report.problems ?? []).contains(where: { $0.account == account }) {
+            accountStates[account] = .failed
+        }
         let answered = Set(catalogs.map(\.account))
         if !reportedSignedOut.isDisjoint(with: answered) {
             reportedSignedOut.subtract(answered)

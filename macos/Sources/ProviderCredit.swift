@@ -47,20 +47,31 @@ struct ProviderCredit: Decodable, Equatable {
         self.keyProblem = keyProblem
     }
 
-    /// The same balance with the cap of an earlier read, when this read could not reach the key's cap.
+    /// Whether `remaining` comes from an earlier read, because this one could not read the balance.
+    var isBalanceFromAnEarlierRead: Bool { problem != nil && remaining != nil }
+
+    /// Whether `keyRemaining` comes from an earlier read, because this one could not read what is left of the cap.
+    var isCapFromAnEarlierRead: Bool { keyProblem != nil && keyRemaining != nil }
+
+    /// The same read, with the balance and what is left of the key's cap of an earlier read where this one could
+    /// not read them.
     ///
-    /// A cap that could not be read is not a key without a cap: keeping the last one known stops a temporary failure
-    /// from hiding a low cap, or from announcing a recovery that did not happen.
-    /// - Parameter previous: The last balance read for the same account, if any.
-    func keepingCap(of previous: ProviderCredit?) -> ProviderCredit {
-        guard keyProblem != nil, keyLimit == nil, let previous else { return self }
+    /// A value that could not be read is not a missing or a recovered one: keeping the last one known stops a
+    /// temporary failure from hiding a low balance or cap, or from announcing a recovery that did not happen. The
+    /// problems stay, so the kept values can be shown as earlier ones.
+    /// - Parameter previous: The last read for the same account, if any.
+    func keepingLastKnown(of previous: ProviderCredit?) -> ProviderCredit {
+        guard let previous else { return self }
+        let keepsBalance = problem != nil && remaining == nil && previous.remaining != nil
+        let keepsCap = keyProblem != nil && keyRemaining == nil && previous.keyRemaining != nil
+        if !keepsBalance && !keepsCap { return self }
         return ProviderCredit(
             account: account,
-            currency: currency,
-            remaining: remaining,
+            currency: keepsBalance ? previous.currency : currency,
+            remaining: keepsBalance ? previous.remaining : remaining,
             problem: problem,
-            keyLimit: previous.keyLimit,
-            keyRemaining: previous.keyRemaining,
+            keyLimit: keepsCap ? keyLimit ?? previous.keyLimit : keyLimit,
+            keyRemaining: keepsCap ? previous.keyRemaining : keyRemaining,
             keyProblem: keyProblem
         )
     }

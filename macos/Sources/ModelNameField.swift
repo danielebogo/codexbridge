@@ -42,7 +42,8 @@ struct ModelNameField: View {
             isFocused = false
         }
         .onChange(of: isFocused) { if !$0 { save() } }
-        .onChange(of: model.name) { if !isFocused { draft = $0 } }
+        // A name the bridge reports during a save is older than what the user may be typing.
+        .onChange(of: model.name) { if !isFocused && !isSaving { draft = $0 } }
         // A name entered while the bridge was busy is saved once it is free.
         .onChange(of: bridge.operation == nil) { if $0 && !isFocused { save() } }
         .disabled(bridge.installation != .bundled)
@@ -50,10 +51,16 @@ struct ModelNameField: View {
         .help("Leave empty to use the original name")
     }
 
+    /// The name the bridge holds now. It is newer than `model` while a save runs, because the view that started the
+    /// save keeps the model it had then.
+    private var currentName: String {
+        bridge.snapshot?.models.first(where: { $0.id == model.id })?.name ?? model.name
+    }
+
     /// Saves a changed name, then shows the one the bridge kept, unless the user typed another one meanwhile.
     private func save() {
         let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isSaving || name == model.name { return }
+        if isSaving || name == currentName { return }
         isSaving = true
         Task {
             let hasRun = await bridge.rename(
@@ -66,7 +73,7 @@ struct ModelNameField: View {
                 if !isFocused { save() }
                 return
             }
-            if hasRun, let saved = bridge.snapshot?.models.first(where: { $0.id == model.id }) { draft = saved.name }
+            if hasRun { draft = currentName }
         }
     }
 }

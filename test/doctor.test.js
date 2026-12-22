@@ -626,6 +626,7 @@ test('app state reports service health even when the model configuration is unre
   assert.ok(state.state);
   assert.deepEqual(state.models, []);
   assert.equal(state.modelsError, 'The bridge model configuration could not be read.');
+  assert.equal(state.removedLogins, undefined); // Unknown, so the app must not forget any login.
 });
 
 test('test_appState_models_describeTheirRouteWithoutLoginPaths', async (t) => {
@@ -679,6 +680,28 @@ test('test_appState_apiConnections_tellWhetherAKeyIsSavedWithoutIt', async (t) =
   assert.doesNotMatch(JSON.stringify(saved), /sk-test-saved-key/);
   assert.deepEqual(exposed.connections.map(({ id, hasKey }) => [id, hasKey]), [['custom-lab', false], ['custom-moved', false], ['openrouter-router', false]]);
   assert.match(exposed.credentialsError, /other users/);
+});
+
+test('test_appState_removedProviderLogin_isListedApartFromAnUnlistedOne', async (t) => {
+  const f = fixture(t);
+  fs.symlinkSync(f.env.CODEX_HOME, path.join(f.home, '.codex'));
+  const appState = async () => JSON.parse((await run(process.execPath, [path.join(checkout, 'scripts/app-state.js')], { env: { ...f.env, CODEX_HOME: '' } })).stdout);
+  fs.writeFileSync(f.configFile, JSON.stringify({ connections: [], models: [] }));
+  const none = await appState();
+  fs.writeFileSync(f.configFile, JSON.stringify({
+    connections: [
+      { id: 'grok', provider: 'grok', removed: true },
+      { id: 'claude', provider: 'claude', disabled: true },
+      { id: 'grok-old', provider: 'grok', name: 'Old', configDir: '/private-login/old', removed: true },
+    ],
+    models: [],
+  }));
+
+  const removed = await appState();
+
+  assert.deepEqual(none.removedLogins, []);
+  assert.deepEqual(removed.removedLogins, ['grok']);
+  assert.equal(removed.connections.some(({ id }) => id === 'grok'), false);
 });
 
 test('test_status_codexRoute_tellsWhetherCodexUsesTheListener', async (t) => {

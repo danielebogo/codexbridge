@@ -20,7 +20,6 @@ struct ProvidersSettings: View {
 
     var body: some View {
         content
-            .sheet(isPresented: $navigation.isAddingProvider) { AddProviderSheet(services: services) }
             // The account can also be removed in Terminal. A failed read proves nothing.
             .onChange(of: bridge.connections) { connections in
                 if bridge.snapshot != nil, !connections.contains(where: { $0.id == navigation.connection }) {

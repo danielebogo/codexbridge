@@ -220,6 +220,7 @@ struct UsageMonitorTests {
         await monitor.refresh()
 
         #expect(source.pauses == 0)
+        #expect(notifier.notices.isEmpty)
     }
 
     @Test func test_budget_reachedPercent_tenDimesOnADollar_reachTheLimit() {

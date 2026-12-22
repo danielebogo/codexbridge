@@ -94,6 +94,7 @@ export function createUsageStore(home, { log, now = () => new Date() } = {}) {
     for (const day of Object.keys(usage.days)) if (day < cutoff) delete usage.days[day];
   }
 
+  /** Writes until nothing is pending. A failed write keeps the usage pending for the next write or `flush`. */
   async function save() {
     while (dirty) {
       dirty = false;
@@ -102,10 +103,21 @@ export function createUsageStore(home, { log, now = () => new Date() } = {}) {
         await fs.promises.writeFile(temporary, JSON.stringify(usage), { mode: 0o600 });
         await fs.promises.rename(temporary, file);
       } catch (error) {
+        dirty = true;
         log?.error(`The usage record could not be saved: ${error.message}`);
+        break;
       }
     }
     writing = null;
+  }
+
+  /** Waits for the pending write, then tries once more if it failed, so a passing error at shutdown loses nothing. */
+  async function flush() {
+    while (writing) await writing;
+    if (!dirty) return;
+    writing = save();
+    await writing;
+    if (dirty) log?.error(`The usage of the latest turns is not saved yet. Check that ${home} can be written; the bridge tries again at the next turn.`);
   }
 
   /**
@@ -148,8 +160,8 @@ export function createUsageStore(home, { log, now = () => new Date() } = {}) {
 
   return {
     record,
-    /** Waits until everything counted so far is on disk. */
-    flush: async () => { while (writing) await writing; },
+    /** Waits until everything counted so far is on disk, or logs that it could not be saved. Never rejects. */
+    flush,
     /** The record as it stands, for tests and diagnostics. */
     snapshot: () => (usage ??= load()),
   };

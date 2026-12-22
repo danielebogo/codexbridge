@@ -14,7 +14,12 @@ export function noteProviderOutcome(connection, kind, now = Date.now()) {
   if (problems.get(connection)?.kind !== kind) problems.set(connection, { kind, since: now });
 }
 
-/** The current problems, oldest first. Only identifiers and kinds: never provider messages, which can quote account details. */
-export function providerProblems() {
+/**
+ * The current problems, oldest first. Only identifiers and kinds: never provider messages, which can quote account details.
+ * Problems of connections that `isCurrent` rejects, such as removed accounts, are forgotten, including ones a turn
+ * that started before the removal reported late.
+ */
+export function providerProblems(isCurrent = () => true) {
+  for (const connection of problems.keys()) if (!isCurrent(connection)) problems.delete(connection);
   return [...problems].map(([connection, { kind, since }]) => ({ connection, kind, since })).sort((a, b) => a.since - b.since);
 }

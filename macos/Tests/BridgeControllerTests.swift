@@ -10,6 +10,7 @@ import Testing
 // - An app update that promises to restart a bridge this app does not run
 // - A usage record that cannot be read, decoded as empty instead of explained
 // - A budget pause that turns off subscription or free accounts
+// - A problem of an account removed meanwhile that is still announced
 @MainActor
 struct BridgeControllerTests {
     /// Isolates the controller from the real home and service.
@@ -395,6 +396,17 @@ struct BridgeControllerTests {
             ProviderProblem(connection: "custom-lab", kind: .credits),
             ProviderProblem(connection: "custom-other", kind: .other),
         ])
+    }
+
+    @Test func test_refresh_problemOfAnAccountNoLongerListed_isNotCurrent() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["custom-lab"]
+        fixture.problems = #"[{"connection":"custom-lab","kind":"auth","since":1},{"connection":"custom-gone","kind":"auth","since":2}]"#
+        let controller = fixture.makeController()
+
+        await controller.refresh()
+
+        #expect(controller.snapshot?.currentProblems == [ProviderProblem(connection: "custom-lab", kind: .auth)])
     }
 
     @Test func test_pausePaidAccounts_pausesPaidAccountsEvenWhenTurnedOff() async throws {

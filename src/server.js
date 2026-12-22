@@ -350,13 +350,16 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     stream.end(); // A turn Codex cancelled ends here without a reply, and counts as incomplete.
   }
 
+  /** Whether a connection is still configured and not removed, so that its problems are worth reporting. */
+  const isCurrentConnection = (id) => (config.connections ?? []).some((connection) => connection.id === id && !connection.removed);
+
   /** The resource snapshot with the limits in force and the providers' latest problems. */
   function currentDiagnostics() {
     const { maxConcurrentRequests, maxNativeProcesses, maxBufferedBytes, maxWebSockets, maxWebSocketQueueMessages, bodyTimeoutMs, toolWaitTimeoutMs } = limits;
     return diagnosticsSnapshot({
       state,
       limits: { maxConcurrentRequests, maxNativeProcesses, maxBufferedBytes: resources.capacity ?? maxBufferedBytes, maxWebSockets, maxWebSocketQueueMessages, bodyTimeoutMs, toolWaitTimeoutMs, apiIdleTimeoutMs: IDLE_TIMEOUT_MS, keepAliveSeconds: config.keepAliveSeconds },
-      providers: providerProblems(),
+      providers: providerProblems(isCurrentConnection),
     });
   }
 
@@ -990,7 +993,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
         activeTurns: countActiveNativeTurns(),
         runtime,
         providers: providerStatus(config, process.env, claudeSlugs.values(), { cwd: process.cwd() }),
-        problems: providerProblems().slice(0, 20),
+        problems: providerProblems(isCurrentConnection).slice(0, 20),
       }));
     }
     refreshModels();
@@ -1135,9 +1138,17 @@ if (isMain) {
   // Reload after code updates: exit once idle and let launchd restart us with the new code.
   let active = 0;
   let reloadPending = false;
+  let exiting = false;
   const exitGracefully = async () => { // Planned exits must save the final marker; startup failures must not overwrite another bridge's state.
+    if (exiting) return;
+    exiting = true;
     state.flush();
     await usage.flush(); // The last turns' usage is written asynchronously and would otherwise be lost.
+    // A reload still listens while the usage is saved: a turn admitted meanwhile finishes first, and the idle check tries again.
+    if (reloadPending && (active > 0 || hasActiveNativeTurns())) {
+      exiting = false;
+      return;
+    }
     process.exit(0);
   };
   const restartIfIdle = () => {

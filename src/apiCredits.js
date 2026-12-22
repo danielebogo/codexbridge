@@ -107,12 +107,15 @@ function totals(data) {
 /**
  * An OpenRouter key's spending cap and what is left of it, or nothing when the key has none.
  * It is not the account balance: a key can have cap left on an empty account, and the reverse.
+ * A cap that says neither what is left nor what was used gives the cap and `keyProblem`.
  */
 function keyCap(data) {
   const limit = optionalAmount(data?.limit);
   if (!limit || limit <= 0) return null;
   const left = optionalAmount(data.limit_remaining);
-  const remaining = left ?? limit - (optionalAmount(data.usage) ?? 0);
+  const used = optionalAmount(data.usage);
+  if (left === null && used === null) return { keyLimit: limit, keyProblem: 'failed' };
+  const remaining = left ?? limit - used;
   return { keyLimit: limit, keyRemaining: round(Math.min(limit, Math.max(0, remaining))) };
 }
 

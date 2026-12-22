@@ -7,7 +7,7 @@ import Testing
 // - News about models of an account that was removed
 // - A failure that hides the reason the user needs
 // - A check of one account that postpones the regular discovery, or runs beside it
-// - A failed check that leaves the account shown as connected
+// - A failed check, or one that does not mention the account, that leaves it shown as connected
 // - An API account sent to a Terminal sign-in
 @MainActor
 struct AccountTests {
@@ -216,5 +216,14 @@ struct AccountTests {
 
         #expect(services.signIn.waiting.isEmpty)
         #expect(services.signIn.issue == "openrouter-work uses an API key, not a sign-in. Replace its key in Providers.")
+    }
+
+    @Test func test_checkAccount_reportWithoutTheAccount_isNoLongerSignedIn() async {
+        #expect(await services.monitor.checkAccount("claude-work") == .signedIn)
+        fixture.unlistedChecks = ["claude-work"]
+
+        let state = await services.monitor.checkAccount("claude-work")
+
+        #expect(state == .failed)
     }
 }

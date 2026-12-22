@@ -111,12 +111,12 @@ final class ProviderAlerts: ObservableObject {
     ///
     /// An OpenRouter key counts with what is left under its spending cap when that is lower. A balance that could
     /// not be read, or one in another currency, is shown as such and announced neither way. When nothing could be
-    /// read, what was known stays, so a failed read never withdraws an alert, and a key cap that could not be read
-    /// keeps the last one known. A read that a key replacement overtook is dropped.
+    /// read, what was known stays, so a failed read never withdraws an alert, and a balance or a key cap that could
+    /// not be read keeps the last one known. A read that a key replacement overtook is dropped.
     func refreshCredits() async {
         let started = keyReplacements
         guard let fetched = await readCredits(), started == keyReplacements else { return }
-        let read = fetched.map { $0.keepingCap(of: credits[$0.account]) }
+        let read = fetched.map { $0.keepingLastKnown(of: credits[$0.account]) }
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
         let previous = lowAccounts
         for credit in read {

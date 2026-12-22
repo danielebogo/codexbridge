@@ -180,6 +180,8 @@ final class UsageMonitor: ObservableObject {
             if revision != budgetRevision { return }
             if paused { defaults.set(key, forKey: Self.pausedKey) }
         }
+        // A month that ended during the pause starts again from nothing spent.
+        if monthKey != key { return }
         if !isNew && !paused { return }
         _ = await notifier.notify(.budget) {
             .budget(

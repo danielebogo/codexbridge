@@ -3,6 +3,7 @@
 // - A key OpenRouter does not let read the balance reported as refused, although its requests work
 // - An OpenRouter key's spending cap mistaken for the account balance, or lost when the balance cannot be read
 // - An OpenRouter key whose cap could not be read reported as a key without a cap
+// - An OpenRouter cap that says neither what is left nor what was used reported as untouched
 // - A balance read from a host whose API is not the one CodexBar documents for it
 // - A balance in yuan compared with a threshold in dollars
 // - A down or slow endpoint that blocks the app
@@ -78,6 +79,17 @@ test('test_readCredits_openRouterCapWithoutRemaining_subtractsTheKeysUsage', asy
   const result = await readCredits({ connection, apiKey });
 
   assert.equal(result.keyRemaining, 0);
+});
+
+test('test_readCredits_openRouterCapWithoutRemainingOrUsage_givesTheCapAndAProblem', async (t) => {
+  const { connection } = await provider(t, {
+    '/api/v1/credits': json(200, { data: { total_credits: 20, total_usage: 7.6 } }),
+    '/api/v1/key': json(200, { data: { limit: 10 } }),
+  });
+
+  const result = await readCredits({ connection, apiKey });
+
+  assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', remaining: 12.4, keyLimit: 10, keyProblem: 'failed' });
 });
 
 test('test_readCredits_balanceNotPermitted_keepsTheKeysCap', async (t) => {

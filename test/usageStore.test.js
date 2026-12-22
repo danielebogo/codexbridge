@@ -6,6 +6,7 @@
 // - Failed or abandoned requests that disappear from the record
 // - An unreadable file overwritten, or a crash instead of a fresh record
 // - Many turns ending together, with writes that interleave or are lost
+// - A failed write that drops the usage, or a shutdown that does not try to save it again
 // - Prompts, replies or keys written to the record
 // - Token counts sent as text, fractional counts, or costs too small to survive rounding, that add up wrongly
 import { test } from 'node:test';
@@ -174,6 +175,43 @@ test('test_createUsageStore_unreadableFile_isKeptAsideAndStartsAgain', async () 
   assert.equal(routeOn(store, 'lab--model').turns, 1);
   assert.equal(fs.readFileSync(path.join(directory, `${USAGE_FILE}.unreadable`), 'utf8'), '{not json');
   assert.match(errors.join('\n'), /usage record could not be read/i);
+});
+
+test('test_flush_afterAFailedWrite_triesAgainAndSavesTheUsage', async () => {
+  const directory = home();
+  const file = path.join(directory, USAGE_FILE);
+  const obstacle = `${file}.${process.pid}.tmp`; // A directory where the temporary file goes makes the write fail.
+  fs.mkdirSync(obstacle);
+  const errors = [];
+  const log = { error: (message) => { errors.push(message); fs.rmSync(obstacle, { recursive: true, force: true }); } };
+  const store = createUsageStore(directory, { now: () => day, log });
+
+  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 } });
+  await store.flush();
+
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /usage record could not be saved/);
+  assert.equal(readUsage(file).days[localDay(day)]['lab--model'].turns, 1);
+});
+
+test('test_flush_writeKeepsFailing_givesUpAfterOneMoreTryAndKeepsTheUsageForTheNextWrite', async () => {
+  const directory = home();
+  const file = path.join(directory, USAGE_FILE);
+  const obstacle = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(obstacle);
+  const errors = [];
+  const store = createUsageStore(directory, { now: () => day, log: { error: (message) => errors.push(message) } });
+
+  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 } });
+  await store.flush();
+  const failures = [...errors];
+  fs.rmSync(obstacle, { recursive: true, force: true });
+  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 } });
+  await store.flush();
+
+  assert.equal(failures.filter((message) => /usage record could not be saved/.test(message)).length, 2);
+  assert.match(failures.at(-1), /usage of the latest turns is not saved/);
+  assert.equal(fs.existsSync(file) && readUsage(file).days[localDay(day)]['lab--model'].turns, 2);
 });
 
 test('test_record_oldDays_areDroppedAfterARetentionPeriod', () => {

@@ -192,7 +192,8 @@ export function locateTool(configFile, file) {
  */
 export function signIn(configFile, id) {
   const { config, connections } = readConfig(configFile);
-  const { provider, configDir } = findAccount(connections, id, { removedLogin: true });
+  const { provider, configDir, method, name } = findAccount(connections, id, { removedLogin: true });
+  if (method !== 'cli') throw new Error(`${name} uses an API key, not a sign-in. Replace its key in Codex Bridge, or with codexbridge account key ${id}.`);
   const { label, signIn: args, accountVariable, accountOverrides = [] } = providerRegistry[provider];
   const executable = findExecutable(provider, config);
   if (!executable) throw new Error(`${label} CLI not found. Install it, then sign in again.`);

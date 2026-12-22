@@ -6,6 +6,7 @@ import Testing
 // - A review of new models that keeps an old search or filter
 // - A read started by a closing alert that takes the place of the confirmed action
 // - A closed window that is released and cannot be opened again
+// - An Add Provider sheet closed by a notification that opens another section, leaving its account behind
 @MainActor
 struct SettingsWindowTests {
     /// Builds a window over isolated services.
@@ -90,5 +91,29 @@ struct SettingsWindowTests {
         for _ in 0..<100 where services.bridge.snapshot == nil { try await Task.sleep(for: .milliseconds(10)) }
 
         #expect(services.bridge.snapshot != nil)
+    }
+
+    @Test func test_addProvider_anotherSectionOpened_keepsTheSameSheet() throws {
+        let (controller, services) = try makeController()
+        let window = try #require(controller.window)
+        window.orderFront(nil)
+        defer { window.close() }
+        services.navigation.section = .providers
+        services.navigation.isAddingProvider = true
+        let opened = try #require(sheet(of: window))
+
+        services.navigation.section = .usage
+
+        #expect(sheet(of: window) === opened)
+        #expect(services.navigation.isAddingProvider)
+    }
+
+    /// Lets SwiftUI present or dismiss sheets, then returns the window's sheet.
+    private func sheet(of window: NSWindow) -> NSWindow? {
+        for _ in 0..<20 where window.attachedSheet == nil {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        return window.attachedSheet
     }
 }

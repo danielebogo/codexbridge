@@ -73,6 +73,19 @@ struct BridgeSnapshot: Decodable {
     /// API accounts whose latest turn failed, until they answer again, or nil from an older service.
     var problems: [ProviderProblem]?
 
+    /// Providers' default logins that were removed, which `connections` leaves out, or nil from an older service
+    /// or when the configuration could not be read.
+    var removedLogins: [String]?
+
+    /// The problems of accounts this status still lists, or nil when it reports none.
+    ///
+    /// The service learns about a removal only at its next request, so it can still report a removed account's
+    /// problem for a while. Without a list of accounts, every problem counts.
+    var currentProblems: [ProviderProblem]? {
+        guard let connections else { return problems }
+        return problems?.filter { problem in connections.contains { $0.id == problem.connection } }
+    }
+
     /// Models shown in the Codex picker.
     var addedModels: Set<DiscoveredModel.ID> {
         Set(models.filter(\.visible).map(\.identity))

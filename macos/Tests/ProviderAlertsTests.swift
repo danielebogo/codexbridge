@@ -13,6 +13,7 @@ import Testing
 // - A notification that still names an account after it recovered
 // - A balance read that failed, taken for accounts that recovered
 // - A key cap that could not be read, taken for a key without a cap
+// - A balance that could not be read, taken for a recovery because the key's cap is high
 // - The balance of a replaced key, still shown or announced
 @MainActor
 struct ProviderAlertsTests {
@@ -247,5 +248,34 @@ struct ProviderAlertsTests {
 
         #expect(alerts.credits["openrouter-work"]?.remaining == 40)
         #expect(notifier.notices.isEmpty)
+    }
+
+    @Test func test_refreshCredits_balanceReadFailed_keepsTheLowBalanceAlert() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1, keyLimit: 50, keyRemaining: 30)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", problem: "failed", keyLimit: 50, keyRemaining: 30)]
+
+        await alerts.refreshCredits()
+
+        let credit = alerts.credits["openrouter-work"]
+        #expect(notifier.notices == [.lowCredit(account: "OpenRouter", remaining: 1, cap: nil)])
+        #expect(notifier.withdrawn.isEmpty)
+        #expect(credit?.remaining == 1)
+        #expect(credit?.isBalanceFromAnEarlierRead == true)
+    }
+
+    @Test func test_refreshCredits_capWithoutWhatIsLeft_keepsTheLastAmountLeft() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyProblem: "failed")]
+
+        await alerts.refreshCredits()
+
+        let credit = alerts.credits["openrouter-work"]
+        #expect(credit?.keyRemaining == 1)
+        #expect(credit?.isCapFromAnEarlierRead == true)
+        #expect(notifier.withdrawn.isEmpty)
     }
 }

@@ -453,4 +453,31 @@ struct BridgeMonitorTests {
         #expect(!second)
         #expect(bridge.catalogCallCount == 1)
     }
+
+    @Test func test_forgetAccounts_defaultLoginRemoved_forgetsItsNewModels() async {
+        let monitor = makeMonitor()
+        let login = { (models: [String]) in
+            ModelCatalog(provider: "claude", models: models.map { .init(model: $0, name: $0) })
+        }
+        await discover(monitor, [login(["opus"])])
+        await discover(monitor, [login(["opus", "sonnet"])])
+        #expect(monitor.newModels.map(\.id.model) == ["sonnet"])
+        let removed = BridgeSnapshot(
+            state: "running",
+            port: nil,
+            pid: nil,
+            revision: nil,
+            uptimeSeconds: nil,
+            enabled: true,
+            verifiable: true,
+            modelsError: nil,
+            models: [],
+            connections: [],
+            removedLogins: ["claude"]
+        )
+
+        monitor.forgetAccounts(missingFrom: removed)
+
+        #expect(monitor.newModels.isEmpty)
+    }
 }

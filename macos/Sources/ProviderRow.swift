@@ -102,9 +102,13 @@ struct ProviderRow: View {
         )
         guard let credit else { return summary }
         var parts = [summary]
-        if let remaining = credit.remaining { parts.append("\(credit.formatted(remaining)) credit left") }
+        let earlier = " at the last read"
+        if let remaining = credit.remaining {
+            parts.append("\(credit.formatted(remaining)) credit left\(credit.isBalanceFromAnEarlierRead ? earlier : "")")
+        }
         if let keyRemaining = credit.keyRemaining, let keyLimit = credit.keyLimit {
-            parts.append("key cap \(Self.dollars(keyRemaining)) of \(Self.dollars(keyLimit)) left")
+            let cap = "key cap \(Self.dollars(keyRemaining)) of \(Self.dollars(keyLimit)) left"
+            parts.append(cap + (credit.isCapFromAnEarlierRead ? earlier : ""))
         } else if credit.keyProblem != nil {
             parts.append("key cap could not be read")
         }
