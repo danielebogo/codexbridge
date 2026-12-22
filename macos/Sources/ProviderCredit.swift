@@ -8,7 +8,8 @@ struct ProviderCredit: Decodable, Equatable {
     /// Dollars left, or nil when the balance could not be read.
     let remaining: Double?
 
-    /// Why the balance could not be read: `signedOut` for a refused key, otherwise `failed`.
+    /// Why the balance could not be read: `signedOut` for a refused key, `notPermitted` when the key may not read
+    /// the balance although its requests work, otherwise `failed`.
     let problem: String?
 
     /// Creates a balance, or a failed read when `remaining` is nil.

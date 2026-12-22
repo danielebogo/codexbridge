@@ -1,5 +1,6 @@
 // Failure modes of reading an OpenRouter balance:
 // - A refused key reported as an empty balance
+// - A key OpenRouter does not let read the balance reported as refused, although its requests work
 // - A down or slow endpoint that blocks the app
 // - An answer that is not a balance taken as zero
 // - The key quoted in an error
@@ -36,6 +37,14 @@ test('test_readCredits_refusedKey_isSignedOut', async (t) => {
   const { connection } = await provider(t, json(401, { error: { message: `bad ${apiKey}` } }));
 
   assert.deepEqual(await readCredits({ connection, apiKey }), { account: 'openrouter-work', problem: 'signedOut' });
+});
+
+test('test_readCredits_balanceNotPermitted_isUnavailableNotSignedOut', async (t) => {
+  const { connection } = await provider(t, json(403, { error: { message: 'Only management keys can perform this operation' } }));
+
+  const result = await readCredits({ connection, apiKey });
+
+  assert.deepEqual(result, { account: 'openrouter-work', problem: 'notPermitted' });
 });
 
 test('test_readCredits_notABalance_failsWithoutTheKey', async (t) => {
