@@ -33,6 +33,7 @@ import { providerStatus } from './providerStatus.js';
 import { runApiTurn } from './chatCompletions.js';
 import { readCredential } from './credentials.js';
 import { isOnDemand, standDown, startedByLogin } from './onDemand.js';
+import { createUsageStore } from './usageStore.js';
 
 export { decodeBody } from './requestLimits.js';
 
@@ -153,6 +154,8 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   const sendCleanups = new WeakMap();
   const continuationCredits = new Set();
   const log = makeLogger(config.logLevel);
+  // Beside the bridge state, so a bridge with its own state keeps its own usage record.
+  const usage = createUsageStore(path.dirname(state.file), { log });
   const debugDump = config.debugDumpDir ? createDebugDumper(config.debugDumpDir) : null;
   const claudeSlugs = new Map(config.models.map((m) => [m.slug, m]));
   const routeIdentities = new Map(config.models.map((model) => [model.slug, routeIdentity(config, model)]));
@@ -331,7 +334,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
 
   /** Runs a turn on an API connection. Codex keeps the history and runs the tools, so nothing waits here between turns. */
   async function handleApiResponses(res, body, modelCfg, connection) {
-    const stream = new ResponsesStream(res, { model: body.model });
+    const stream = new ResponsesStream(res, { model: body.model, onUsage: countUsage(modelCfg, connection) });
     stream.begin();
     let apiKey;
     try { apiKey = readCredential(BRIDGE_HOME, connection); } catch (error) { stream.fail(error.message); return; }
@@ -342,6 +345,12 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableFinished) controller.abort(); });
     await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, efforts: modelCfg.reasoningEfforts ?? [], signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000 });
+    stream.end(); // A turn Codex cancelled ends here without a reply, and counts as incomplete.
+  }
+
+  /** Counts how a response on a route ended, for the Usage page. */
+  function countUsage(model, connection) {
+    return (outcome, consumed) => usage.record({ model, connection, outcome, consumed });
   }
 
   async function handleClaudeResponses(req, res, { body, modelCfg, lease, slot }) {
@@ -377,7 +386,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     const turnId = codexTurnId(req.headers, body);
     parsed.codexTurnId = typeof turnId === 'string' ? turnId : crypto.randomUUID();
     parsed.fork = nativeFork && Boolean(parsed.resume && differentSessionOwner);
-    const stream = new ResponsesStream(res, { model: body.model });
+    const stream = new ResponsesStream(res, { model: body.model, onUsage: countUsage(modelCfg, connection) });
 
     // Codex ran tools a waiting Claude turn asked for: that same Claude process continues in this response.
     const results = findCodexResults(body.input, threadId, connection.id);
@@ -1076,7 +1085,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   server.headersTimeout = Math.min(60000, limits.bodyTimeoutMs);
   server.keepAliveTimeout = 65000;
 
-  return { server, log, config, state };
+  return { server, log, config, state, usage };
 }
 
 const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));

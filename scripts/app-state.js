@@ -9,6 +9,7 @@ import { connectionForModel, connectionsFromConfig } from '../src/connections.js
 import { readCredential } from '../src/credentials.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
+import { readUsage, USAGE_FILE } from '../src/usageStore.js';
 
 const home = os.homedir();
 const directory = path.join(home, '.codex-claude-bridge');
@@ -89,6 +90,11 @@ try {
       // Only the kind of problem: a CLI's own message can contain account details.
       problems: results.filter((result) => result.reason).map(({ provider, connection, reason }) => ({ provider, connection: connection?.id, reason })),
     }));
+  } else if (process.argv[2] === 'usage') {
+    // Counts only. The bridge never records prompts, replies or keys there, and the app leaves the file alone.
+    let usage;
+    try { usage = readUsage(path.join(directory, USAGE_FILE)); } catch { throw new Error('The usage record could not be read. The bridge keeps it aside and starts a new one at the next turn.'); }
+    console.log(JSON.stringify(usage));
   } else if (process.argv[2] === 'tools') {
     console.log(JSON.stringify({ tools: await findTools(readConfig() ?? {}, { home }) }));
   } else {

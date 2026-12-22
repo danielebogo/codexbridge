@@ -253,16 +253,20 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
       cached: usage?.prompt_tokens_details?.cached_tokens ?? 0,
       output: usage?.completion_tokens ?? 0,
     });
+    // OpenRouter adds what it charged and the tokens written to a cache; other APIs report neither.
+    const cacheRead = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    const cacheWrite = usage?.prompt_tokens_details?.cache_write_tokens ?? 0;
+    const consumed = usage ? { input: Math.max(0, (usage.prompt_tokens ?? 0) - cacheRead - cacheWrite), cacheRead, cacheWrite, output: usage.completion_tokens ?? 0, ...(Number.isFinite(usage.cost) ? { cost: usage.cost } : {}) } : undefined;
     if (compaction) {
       // Codex replaces its history with this item, so an empty one would lose the conversation.
       if (!summary.trim()) throw new TurnError(`${name} returned an empty summary. The chat was not compacted; try again.`, 'server_error');
       stream.compaction(summaryCompaction(summary.trim()));
-      stream.complete(used);
+      stream.complete(used, { consumed });
       return;
     }
     const requested = calls.filter(Boolean);
     handOver(requested, catalog, stream, name);
-    stream.complete(used, { endTurn: !requested.length });
+    stream.complete(used, { endTurn: !requested.length, consumed });
   } catch (error) {
     if (timedOut) stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error');
     else if (controller.signal.aborted) return; // Codex cancelled the turn and no longer reads it.

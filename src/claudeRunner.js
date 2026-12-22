@@ -637,7 +637,8 @@ export async function runClaudeTurn({
       diagnostics.processWaiting(nativeTurnId);
       log.info(`handed ${calls.map((call) => call.entry.name).join(', ')} to codex`);
       logLifecycle(log, 'handoff', { turn: nativeTurnId, thread: parsed.threadId, tools: calls.map((call) => call.entry.name).join(','), calls: calls.length });
-      stream.complete(usageSoFar(ctx), { endTurn: false });
+      // The CLI's final result adds up the whole turn, including the part before this handoff.
+      stream.complete(usageSoFar(ctx), { endTurn: false, consumed: ctx.provider === 'claude' ? null : undefined });
       stream = null;
       if (waiting.size) startWait(calls);
     }
@@ -683,7 +684,7 @@ export async function runClaudeTurn({
     for (const mu of Object.values(r?.modelUsage || {})) {
       if (mu?.contextWindow) state.setContextWindow(modelCfg.slug, mu.contextWindow);
     }
-    stream.complete(usageSoFar(ctx, r?.usage?.output_tokens));
+    stream.complete(usageSoFar(ctx, r?.usage?.output_tokens), { consumed: turnConsumption(ctx) });
   });
 }
 
@@ -704,6 +705,13 @@ function usageSoFar(ctx, outputTokens) {
   const u = ctx.lastUsage || {};
   const contextTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
   return usageObject({ input: contextTokens, cached: u.cache_read_input_tokens || 0, output: outputTokens ?? u.output_tokens ?? 0 });
+}
+
+// Claude's result reports what the whole turn used, cache writes included; other CLIs only what they sent back.
+function turnConsumption(ctx) {
+  const u = ctx.provider === 'claude' ? ctx.result?.usage : null;
+  if (!u) return undefined;
+  return { input: u.input_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 };
 }
 
 // Web search cards belong to the response that opened them, so close them before that response ends.

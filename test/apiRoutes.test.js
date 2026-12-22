@@ -3,6 +3,7 @@
 // - A connection without a saved key, or whose key was saved for another address
 // - A tool result over WebSocket that arrives without the history it belongs to
 // - Compaction that replaces the history without a summary of it
+// - Usage and cost lost, or estimated when the provider reported its own cost
 import { localAuth, securePath } from './fixtures/local-auth.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,6 +21,7 @@ const { DEFAULTS } = await import('../src/config.js');
 const { State } = await import('../src/state.js');
 const { modelRoutesFromConfig } = await import('../src/modelConfig.js');
 const { saveCredential } = await import('../src/credentials.js');
+const { localDay, readUsage } = await import('../src/usageStore.js');
 
 const apiKey = 'sk-test-0123456789abcdef';
 const shellTool = { type: 'function', name: 'exec_command', description: 'Run a command.', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } };
@@ -50,6 +52,7 @@ before(async () => {
     models: [
       { slug: 'lab--model', displayName: 'Lab Model', provider: 'custom', connection: 'custom-lab', model: 'vendor/model' },
       { slug: 'empty--model', displayName: 'Empty Model', provider: 'custom', connection: 'custom-empty', model: 'vendor/model' },
+      { slug: 'lab--priced', displayName: 'Lab Priced', provider: 'custom', connection: 'custom-lab', model: 'vendor/priced', pricing: { input: 2, output: 10 } },
       { slug: 'lab--thinker', displayName: 'Lab Thinker', provider: 'custom', connection: 'custom-lab', model: 'vendor/thinker', reasoningEfforts: ['low', 'medium', 'high'] },
     ],
   };
@@ -160,4 +163,24 @@ test('test_apiRoute_webSocketToolResult_continuesWithTheWholeHistory', async () 
   } finally {
     socket.close();
   }
+});
+
+test('test_apiRoute_usage_isRecordedWithTheReportedOrEstimatedCost', async () => {
+  const usage = { prompt_tokens: 1200, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 200 } };
+  providerReplies = [
+    [{ choices: [{ index: 0, delta: { content: 'Estimated.' } }] }, { choices: [], usage }],
+    [{ choices: [{ index: 0, delta: { content: 'Reported.' } }] }, { choices: [], usage: { ...usage, cost: 0.25 } }],
+  ];
+
+  await postTurn({ model: 'lab--priced', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+  await postTurn({ model: 'lab--priced', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+  await bridge.usage.flush();
+
+  const route = readUsage(path.join(tmp, 'usage.json')).days[localDay(new Date())]['lab--priced'];
+  assert.equal(route.turns, 2);
+  assert.equal(route.input, 2000);
+  assert.equal(route.cacheRead, 400);
+  assert.equal(route.output, 200);
+  assert.equal(route.cost, 0.2534);
+  assert.equal(route.billing, 'metered');
 });

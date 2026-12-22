@@ -60,3 +60,28 @@ test('other tools do not receive collaboration encryption metadata', () => {
     assert.equal(Object.hasOwn(stream.output[0], 'encrypted_function_args'), false);
   }
 });
+
+test('test_responsesStream_endOfAResponse_reportsItsUsageOnce', () => {
+  const reports = [];
+  const sink = () => ({ write() {}, writeHead() {}, end() {} });
+  const onUsage = (outcome, consumed) => reports.push([outcome, consumed]);
+
+  const completed = new ResponsesStream(sink(), { model: 'test', onUsage });
+  completed.complete(usageObject({ input: 120, cached: 20, output: 7 }));
+  completed.end();
+  const handedOver = new ResponsesStream(sink(), { model: 'test', onUsage });
+  handedOver.complete(usageObject(), { endTurn: false, consumed: null });
+  const reported = new ResponsesStream(sink(), { model: 'test', onUsage });
+  reported.complete(usageObject({ input: 9 }), { consumed: { input: 5, cacheRead: 1, cacheWrite: 3, output: 2 } });
+  const failed = new ResponsesStream(sink(), { model: 'test', onUsage });
+  failed.fail('test error');
+  const abandoned = new ResponsesStream(sink(), { model: 'test', onUsage });
+  abandoned.end();
+
+  assert.deepEqual(reports, [
+    ['completed', { input: 100, cacheRead: 20, cacheWrite: 0, output: 7 }],
+    ['completed', { input: 5, cacheRead: 1, cacheWrite: 3, output: 2 }],
+    ['failed', null],
+    ['incomplete', null],
+  ]);
+});

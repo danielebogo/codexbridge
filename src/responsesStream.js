@@ -1,3 +1,4 @@
+import { consumedFromResponses } from './usageStore.js';
 import crypto from 'node:crypto';
 import { ACTIVITY_ID_PREFIX } from './codexInput.js';
 
@@ -8,9 +9,12 @@ export function rid(prefix) {
 // Writes an OpenAI Responses API event stream in the shape Codex parses
 // (codex-rs/codex-api/src/sse/responses.rs).
 export class ResponsesStream {
-  constructor(res, { model }) {
+  // onUsage(outcome, consumed) hears once how the response ended: 'completed', 'failed' or 'incomplete'.
+  constructor(res, { model, onUsage }) {
     this.res = res;
     this.model = model;
+    this.onUsage = onUsage;
+    this.usageReported = false;
     this.id = rid('resp_ccb_');
     this.seq = 0;
     this.outputIndex = 0;
@@ -258,11 +262,14 @@ export class ResponsesStream {
   }
 
   // endTurn=false tells Codex to run this response's tool calls and send their results back.
-  complete(usage, { endTurn = true } = {}) {
+  // consumed overrides the tokens counted from `usage`; null means the provider reports them with a later response.
+  complete(usage, { endTurn = true, consumed } = {}) {
     this.closeOpen('final_answer');
     this.send('response.completed', {
       response: this.responseObject('completed', { usage, end_turn: endTurn }),
     });
+    if (consumed === null) this.usageReported = true;
+    else this.reportUsage('completed', consumed ?? consumedFromResponses(usage));
     this.end();
   }
 
@@ -272,12 +279,20 @@ export class ResponsesStream {
     this.send('response.failed', {
       response: this.responseObject('failed', { error: { code, message } }),
     });
+    this.reportUsage('failed', null);
     this.end();
+  }
+
+  reportUsage(outcome, consumed) {
+    if (this.usageReported) return;
+    this.usageReported = true;
+    this.onUsage?.(outcome, consumed);
   }
 
   end() {
     if (this.closed) return;
     this.closed = true;
+    this.reportUsage('incomplete', null);
     if (!this.res.writableEnded) this.res.end();
   }
 }
