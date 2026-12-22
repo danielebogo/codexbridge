@@ -25,6 +25,12 @@ final class AppServices {
     /// Reads usage and keeps the monthly budget.
     let usage: UsageMonitor
 
+    /// Reads the bridge’s resources for the Advanced page and saves diagnostics reports.
+    let diagnostics: DiagnosticsMonitor
+
+    /// Announces API account problems and low credit.
+    let alerts: ProviderAlerts
+
     /// Chooses what Settings shows.
     let navigation = SettingsNavigation()
 
@@ -37,7 +43,9 @@ final class AppServices {
         folderAccess: FolderAccess,
         monitor: BridgeMonitor,
         signIn: AccountSignIn,
-        usage: UsageMonitor
+        usage: UsageMonitor,
+        diagnostics: DiagnosticsMonitor,
+        alerts: ProviderAlerts
     ) {
         self.bridge = bridge
         self.updates = updates
@@ -47,6 +55,8 @@ final class AppServices {
         self.monitor = monitor
         self.signIn = signIn
         self.usage = usage
+        self.diagnostics = diagnostics
+        self.alerts = alerts
     }
 
     /// Creates the services that manage the current user's bridge.
@@ -72,6 +82,15 @@ final class AppServices {
                 read: { await bridge.readUsage() },
                 notifier: notifications,
                 pausePaidAccounts: { await bridge.turnOffPaidAccounts() }
+            ),
+            diagnostics: DiagnosticsMonitor(
+                read: { await bridge.readDiagnostics() },
+                export: { await bridge.exportDiagnostics() }
+            ),
+            alerts: ProviderAlerts(
+                readCredits: { await bridge.readCredits() },
+                notifier: notifications,
+                accountName: { [weak bridge] in bridge?.accountName($0) ?? $0 }
             )
         )
     }

@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+
+// Failure modes:
+// - A refused key, an exhausted credit or an outage announced at every check, or never again after recovery
+// - A notification left in Notification Center after every account answers again
+// - Low credit announced again and again while the balance stays low
+// - A balance that could not be read treated as empty
+// - A threshold that is lost when the app restarts
+@MainActor
+struct ProviderAlertsTests {
+    private let notifier = MockBridgeNotifying()
+
+    private let defaults = MockUserDefaults()
+
+    /// What the next credit read returns.
+    private final class Source {
+        var credits: [ProviderCredit] = []
+    }
+
+    private let source = Source()
+
+    private func makeAlerts() -> ProviderAlerts {
+        ProviderAlerts(
+            readCredits: { [source] in source.credits },
+            notifier: notifier,
+            defaults: defaults,
+            accountName: { $0 == "openrouter-work" ? "OpenRouter" : "Lab" }
+        )
+    }
+
+    @Test func test_observe_newProblem_announcesItOnceUntilItEnds() async {
+        let alerts = makeAlerts()
+        let problem = ProviderProblem(connection: "custom-lab", kind: .credits)
+
+        await alerts.observe([problem])
+        await alerts.observe([problem])
+        await alerts.observe([])
+        await alerts.observe([problem])
+
+        #expect(notifier.notices == [
+            .providerProblem(account: "Lab", kind: .credits),
+            .providerProblem(account: "Lab", kind: .credits),
+        ])
+        #expect(notifier.withdrawn == [.providerProblem])
+    }
+
+    @Test func test_observe_differentProblem_isAnnounced() async {
+        let alerts = makeAlerts()
+
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .unavailable)])
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .auth)])
+
+        #expect(notifier.notices == [
+            .providerProblem(account: "Lab", kind: .unavailable),
+            .providerProblem(account: "Lab", kind: .auth),
+        ])
+        #expect(alerts.problems["custom-lab"] == .auth)
+    }
+
+    @Test func test_refreshCredits_belowThreshold_announcesOnceUntilTopUp() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 3.2)]
+
+        await alerts.refreshCredits()
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 20)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1)]
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == [
+            .lowCredit(account: "OpenRouter", remaining: 3.2),
+            .lowCredit(account: "OpenRouter", remaining: 1),
+        ])
+        #expect(notifier.withdrawn == [.lowCredit])
+        #expect(alerts.credits["openrouter-work"]?.remaining == 1)
+    }
+
+    @Test func test_refreshCredits_unreadableBalance_announcesNothing() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", problem: "failed")]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.isEmpty)
+        #expect(alerts.credits["openrouter-work"]?.problem == "failed")
+    }
+
+    @Test func test_lowCreditThreshold_defaultsToFiveDollarsAndIsKept() {
+        let alerts = makeAlerts()
+        #expect(alerts.lowCreditThreshold == 5)
+
+        alerts.lowCreditThreshold = 12.5
+
+        #expect(makeAlerts().lowCreditThreshold == 12.5)
+    }
+
+    @Test func test_problemKind_describesTheProblemForTheAccountRow() {
+        #expect(ProviderProblem.Kind.auth.label == "API key refused")
+        #expect(ProviderProblem.Kind.credits.label == "Out of credit")
+        #expect(ProviderProblem.Kind.unavailable.label == "Not answering")
+        #expect(ProviderProblem.Kind.other.label == "Last request failed")
+    }
+}

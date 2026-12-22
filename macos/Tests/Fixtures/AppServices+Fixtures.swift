@@ -41,6 +41,16 @@ extension AppServices {
                 notifier: MockBridgeNotifying(),
                 defaults: defaults,
                 pausePaidAccounts: {}
+            ),
+            diagnostics: DiagnosticsMonitor(
+                read: { await bridge.readDiagnostics() },
+                export: { await bridge.exportDiagnostics() }
+            ),
+            alerts: ProviderAlerts(
+                readCredits: { await bridge.readCredits() },
+                notifier: MockBridgeNotifying(),
+                defaults: defaults,
+                accountName: { $0 }
             )
         )
     }

@@ -63,6 +63,18 @@ final class BridgeControllerFixture {
     /// What `app-state.js usage` answers.
     var usageAnswer = AppCommand.Result(exitCode: 0, text: #"{"version":1,"days":{}}"#)
 
+    /// What `app-state.js diagnostics` answers.
+    var diagnosticsAnswer = AppCommand.Result(exitCode: 0, text: #"{"running":false}"#)
+
+    /// What `app-state.js credits` answers.
+    var creditsAnswer = AppCommand.Result(exitCode: 0, text: #"{"credits":[]}"#)
+
+    /// What `app-state.js export` answers.
+    var exportAnswer = AppCommand.Result(exitCode: 0, text: #"{"log":[]}"#)
+
+    /// The status script's `problems`, as JSON.
+    var problems = "[]"
+
     /// What a failed command prints.
     var failureText = ""
 
@@ -119,6 +131,9 @@ final class BridgeControllerFixture {
         }
         if arguments.count == 3, arguments[1] == "catalogs" { return answer(of: arguments[2]) }
         if arguments.last == "usage" { return usageAnswer }
+        if arguments.last == "diagnostics" { return diagnosticsAnswer }
+        if arguments.last == "credits" { return creditsAnswer }
+        if arguments.last == "export" { return exportAnswer }
         if arguments.last == "catalogs" {
             let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
             return .init(exitCode: 0, text: #"{"catalogs":[{"provider":"\#(provider)","models":[\#(models)]}]}"#)
@@ -143,7 +158,7 @@ final class BridgeControllerFixture {
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
-            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"connected":\#(isConnected),"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"connections":[\#(accounts)],"models":[\#(models)]}"#
+            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"connected":\#(isConnected),"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"problems":\#(problems),"connections":[\#(accounts)],"models":[\#(models)]}"#
         )
     }
 

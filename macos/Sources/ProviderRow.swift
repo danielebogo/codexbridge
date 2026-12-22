@@ -14,6 +14,9 @@ struct ProviderRow: View {
     /// Opens its sign-in.
     @ObservedObject var signIn: AccountSignIn
 
+    /// Knows its latest API problem and its credit.
+    @ObservedObject var alerts: ProviderAlerts
+
     /// Opens its details.
     let open: () -> Void
 
@@ -30,13 +33,9 @@ struct ProviderRow: View {
                             Text(connection.name)
                             MethodChip(method: connection.knownMethod)
                         }
-                        Text(AccountSummary.text(
-                            for: connection,
-                            state: state,
-                            pausedModels: visible
-                        ))
-                        .font(.callout)
-                        .foregroundStyle(isSignedOut ? .orange : .secondary)
+                        Text(detail)
+                            .font(.callout)
+                            .foregroundStyle(needsAttention ? .orange : .secondary)
                     }
                     Spacer()
                     if !isSignedOut { modelCount }
@@ -66,6 +65,32 @@ struct ProviderRow: View {
 
     /// Whether the user has to sign in before the models work.
     private var isSignedOut: Bool { bridge.isEnabled(connection) && state == .signedOut }
+
+    /// The latest API problem while the account is on, or nil once it answered again.
+    private var problem: ProviderProblem.Kind? {
+        bridge.isEnabled(connection) ? alerts.problems[connection.id] : nil
+    }
+
+    /// The dollars left on a prepaid account, or nil when unknown.
+    private var remaining: Double? { alerts.credits[connection.id]?.remaining }
+
+    /// Whether the line under the name asks for the user's attention.
+    private var needsAttention: Bool {
+        isSignedOut || problem != nil || remaining.map { $0 < alerts.lowCreditThreshold } == true
+    }
+
+    /// The account's state, its API problem, or its summary with the credit left.
+    private var detail: String {
+        if let problem { return problem.label }
+        let summary = AccountSummary.text(
+            for: connection,
+            state: state,
+            pausedModels: visible
+        )
+        guard let remaining else { return summary }
+        let amount = remaining.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
+        return "\(summary) · \(amount) credit left"
+    }
 
     /// How many of its models Codex shows.
     private var visible: Int { bridge.models(of: connection).filter(bridge.isVisible).count }

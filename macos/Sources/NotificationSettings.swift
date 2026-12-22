@@ -6,6 +6,9 @@ struct NotificationSettings: View {
     /// Holds the permission and the choices.
     @ObservedObject var notifications: BridgeNotifications
 
+    /// Holds the low-credit amount.
+    @ObservedObject var alerts: ProviderAlerts
+
     var body: some View {
         Form {
             Section { permission }
@@ -38,12 +41,36 @@ struct NotificationSettings: View {
                     detail: "When Codex’s configuration no longer points to the bridge."
                 )
             }
-            Section("Accounts") {
+            Section("Accounts and billing") {
                 toggle(
                     .signIn,
                     title: "Sign-in needed",
                     detail: "When an account with models in Codex is signed out. Checked every six hours."
                 )
+                toggle(
+                    .providerProblem,
+                    title: "API account problems",
+                    detail: "When a provider refuses the API key, runs out of credit or stops answering a request."
+                )
+                Toggle(isOn: $notifications[.lowCredit]) {
+                    HStack {
+                        SettingsRowLabel(
+                            title: "Low credit",
+                            detail: "When OpenRouter credit falls below this amount. Checked every ten minutes."
+                        )
+                        Spacer()
+                        TextField(
+                            "Amount",
+                            value: $alerts.lowCreditThreshold,
+                            format: .currency(code: "USD").locale(Locale(identifier: "en_US"))
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 80)
+                        .accessibilityLabel("Low credit amount")
+                    }
+                }
                 toggle(
                     .budget,
                     title: "Budget thresholds",

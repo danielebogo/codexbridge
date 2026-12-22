@@ -26,6 +26,9 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Keeps the icon in step with the bridge, the updater and the monitor.
     private var indicatorUpdates: AnyCancellable?
 
+    /// Hands the API account problems of each status to the alerts.
+    private var problemUpdates: AnyCancellable?
+
     /// Observes clicks while the panel is open or a forwarded button action is pending.
     private var clickMonitors: [Any] = []
 
@@ -57,6 +60,8 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         services.notifications.start()
         services.monitor.start()
         services.usage.start()
+        services.alerts.start()
+        observeProblems()
         let restartNeeded = services.updates.takeBridgeRestartRequest()
         Task {
             if restartNeeded { await services.bridge.restartAfterUpdate() }
@@ -85,6 +90,16 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         .sink { [weak self] in self?.show($0) }
     }
 
+    /// Announces API account problems as statuses report them. A status that could not be read changes nothing.
+    private func observeProblems() {
+        problemUpdates = services.bridge.$snapshot
+            .compactMap { $0?.problems }
+            .removeDuplicates()
+            .sink { [weak self] problems in
+                Task { @MainActor in await self?.services.alerts.observe(problems) }
+            }
+    }
+
     /// Marks the icon and describes the same state in words.
     private func show(_ indicator: BridgeIndicator?) {
         guard let button = statusItem.button else { return }
@@ -99,6 +114,8 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         services.monitor.pause()
         services.usage.stop()
+        services.alerts.stop()
+        services.diagnostics.stop()
     }
 
     /// Closes the panel and brings the Settings window to the front.

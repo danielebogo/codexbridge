@@ -89,7 +89,8 @@ struct ProvidersSettings: View {
                         connection: connection,
                         bridge: bridge,
                         monitor: services.monitor,
-                        signIn: services.signIn
+                        signIn: services.signIn,
+                        alerts: services.alerts
                     ) { navigation.connection = connection.id }
                 }
             } header: {

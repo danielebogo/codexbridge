@@ -1,0 +1,109 @@
+import Foundation
+
+/// Reads the bridge's resources while the Advanced page is open, and saves diagnostics reports.
+///
+/// Reads stop when the page closes, so an idle app adds nothing to the bridge's load.
+@MainActor
+final class DiagnosticsMonitor: ObservableObject {
+    /// Seconds between reads while the page is open.
+    static let interval: TimeInterval = 5
+
+    /// Seconds of samples the sparklines show.
+    static let window: TimeInterval = 300
+
+    /// The last report read, or nil before the first successful read.
+    @Published private(set) var report: BridgeDiagnostics?
+
+    /// Resource use over the last five minutes, oldest first.
+    @Published private(set) var samples: [DiagnosticsSample] = []
+
+    /// Why the last read or export failed, or nil after a successful one.
+    @Published private(set) var issue: String?
+
+    /// Reads the report, or nil when it could not be read.
+    private let read: () async -> BridgeDiagnostics?
+
+    /// Creates a redacted diagnostics report, or nil when it could not be created.
+    private let exportReport: () async -> Data?
+
+    /// The current moment.
+    private let now: () -> Date
+
+    /// Reads again while the page is open.
+    private var timer: Timer?
+
+    /// Starts without reading anything.
+    init(
+        read: @escaping () async -> BridgeDiagnostics?,
+        export: @escaping () async -> Data?,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.read = read
+        exportReport = export
+        self.now = now
+    }
+
+    /// The highest CPU use in the samples, or nil before the first sample.
+    var peakCPU: Double? {
+        samples.map(\.cpuPercent).max()
+    }
+
+    /// Reads now and every few seconds until `stop()`.
+    func start() {
+        guard timer == nil else { return }
+        Task { await refresh() }
+        let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
+            Task { await self?.refresh() }
+        }
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    /// Stops reading. The last report and samples stay for the next visit.
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    /// Reads the report and adds a sample while the bridge runs. A failed read keeps the last report.
+    func refresh() async {
+        guard let report = await read() else {
+            issue = "Could not read the bridge’s resources. It may be restarting."
+            return
+        }
+        self.report = report
+        issue = nil
+        guard report.running else { return }
+        let date = now()
+        let sockets = (report.websockets?.clients ?? 0) + (report.websockets?.upstreams ?? 0)
+        let processes = (report.claude?.running ?? 0) + (report.claude?.waiting ?? 0)
+        samples.append(
+            DiagnosticsSample(
+                date: date,
+                cpuPercent: report.cpu?.percent ?? 0,
+                memoryBytes: report.memory?.rssBytes ?? 0,
+                sockets: sockets,
+                processes: processes
+            )
+        )
+        samples.removeAll { $0.date < date.addingTimeInterval(-Self.window) }
+    }
+
+    /// Writes a redacted diagnostics report to the file the user chose.
+    ///
+    /// - Returns: Whether the file was written. `issue` explains a failure.
+    func export(to file: URL) async -> Bool {
+        guard let data = await exportReport() else {
+            issue = "Could not create the diagnostics report. See Log."
+            return false
+        }
+        do {
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch {
+            issue = "Could not save the diagnostics report: \(error.localizedDescription)"
+            return false
+        }
+    }
+}

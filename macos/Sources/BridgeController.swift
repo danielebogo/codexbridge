@@ -70,6 +70,9 @@ struct BridgeSnapshot: Decodable {
     /// Accounts and endpoints in use, or nil when an older service does not report them.
     var connections: [BridgeConnection]?
 
+    /// API accounts whose latest turn failed, until they answer again, or nil from an older service.
+    var problems: [ProviderProblem]?
+
     /// Models shown in the Codex picker.
     var addedModels: Set<DiscoveredModel.ID> {
         Set(models.filter(\.visible).map(\.identity))
@@ -374,6 +377,53 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
                 of: connection
             )
         }
+    }
+
+    /// Reads the running bridge's resources, or nil when they could not be read.
+    func readDiagnostics() async -> BridgeDiagnostics? {
+        guard
+            let result = try? await execute(
+                runtime,
+                arguments: [script("app-state.js"), "diagnostics"],
+                timeout: 10
+            ),
+            result.exitCode == 0
+        else {
+            return nil
+        }
+        return try? JSONDecoder().decode(BridgeDiagnostics.self, from: Data(result.text.utf8))
+    }
+
+    /// Reads the credit left on each OpenRouter account that is turned on, or nothing when it could not be read.
+    func readCredits() async -> [ProviderCredit] {
+        guard
+            let result = try? await execute(
+                runtime,
+                arguments: [script("app-state.js"), "credits"],
+                timeout: 30
+            ),
+            result.exitCode == 0,
+            let report = try? JSONDecoder().decode([String: [ProviderCredit]].self, from: Data(result.text.utf8))
+        else {
+            return []
+        }
+        return report["credits"] ?? []
+    }
+
+    /// Creates the redacted diagnostics report, or nil after logging why it could not be created.
+    func exportDiagnostics() async -> Data? {
+        do {
+            let result = try await execute(
+                runtime,
+                arguments: [script("app-state.js"), "export"],
+                timeout: 30
+            )
+            if result.exitCode == 0 { return Data(result.text.utf8) }
+            _ = appendLog("Exporting diagnostics", details: result.text)
+        } catch {
+            _ = appendLog("Exporting diagnostics", details: error.localizedDescription)
+        }
+        return nil
     }
 
     /// Lists the supported command-line tools, or nil when they could not be looked up.

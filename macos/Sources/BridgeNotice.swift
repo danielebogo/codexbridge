@@ -23,6 +23,12 @@ enum BridgeNotice: Equatable {
     /// The share of the monthly budget that paid routes reached, and whether their accounts were turned off.
     case budget(percent: Int, spent: Double, limit: Double, paused: Bool)
 
+    /// The name of an API account and what went wrong with its latest turn.
+    case providerProblem(account: String, kind: ProviderProblem.Kind)
+
+    /// The name of a prepaid account and the dollars left on it.
+    case lowCredit(account: String, remaining: Double)
+
     /// The first line.
     var title: String {
         switch self {
@@ -33,6 +39,14 @@ enum BridgeNotice: Equatable {
         case .disconnected: return "Codex is disconnected from the bridge"
         case .signIn(let accounts): return "\(Self.list(accounts)) \(accounts.count == 1 ? "needs" : "need") you to sign in"
         case .budget(let percent, _, _, _): return percent >= 100 ? "Monthly budget reached" : "\(percent)% of the monthly budget used"
+        case .providerProblem(let account, let kind):
+            switch kind {
+            case .auth: return "\(account) refused its API key"
+            case .credits: return "\(account) is out of credit"
+            case .unavailable: return "\(account) isn’t answering"
+            case .other: return "\(account) failed a request"
+            }
+        case .lowCredit(let account, _): return "\(account) is low on credit"
         }
     }
 
@@ -50,6 +64,15 @@ enum BridgeNotice: Equatable {
         case .budget(_, let spent, let limit, let paused):
             let amounts = "\(Self.dollars(spent)) of \(Self.dollars(limit)) this month on metered and credit routes."
             return paused ? "\(amounts) Their accounts are turned off until you turn them on in Providers." : amounts
+        case .providerProblem(_, let kind):
+            switch kind {
+            case .auth: return "Its models don’t answer in Codex until you replace the key in Providers."
+            case .credits: return "Its models don’t answer in Codex until you add credit with the provider."
+            case .unavailable: return "Its models fail in Codex for now. The bridge tries again at the next request."
+            case .other: return "Open Codex Bridge to check the account and the log."
+            }
+        case .lowCredit(_, let remaining):
+            return "\(Self.dollars(remaining)) left. Add credit with the provider so its models keep answering."
         }
     }
 
@@ -59,7 +82,7 @@ enum BridgeNotice: Equatable {
         case .newModels: return .newModels
         case .update: return .updates
         case .stopped, .unresponsive, .disconnected: return .panel
-        case .signIn: return .providers
+        case .signIn, .providerProblem, .lowCredit: return .providers
         case .budget: return .usage
         }
     }

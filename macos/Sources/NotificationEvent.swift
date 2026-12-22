@@ -23,6 +23,12 @@ enum NotificationEvent: String, CaseIterable {
     /// Paid routes reached a share of the monthly budget.
     case budget = "notifiesBudget"
 
+    /// An API account refused its key, ran out of credit or stopped answering.
+    case providerProblem = "notifiesProviderProblems"
+
+    /// A prepaid account’s balance fell below the chosen amount.
+    case lowCredit = "notifiesLowCredit"
+
     /// Lets a newer notification replace an older one about the same subject.
     var identifier: String {
         switch self {
@@ -32,6 +38,8 @@ enum NotificationEvent: String, CaseIterable {
         case .disconnected: return "bridge-disconnected"
         case .signIn: return "sign-in"
         case .budget: return "budget"
+        case .providerProblem: return "provider-problem"
+        case .lowCredit: return "low-credit"
         }
     }
 }

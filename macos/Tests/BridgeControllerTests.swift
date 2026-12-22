@@ -341,6 +341,62 @@ struct BridgeControllerTests {
         #expect(result == .failure(UsageReadError(message: "The usage record could not be read. The bridge keeps it aside and starts a new one at the next turn.")))
     }
 
+    @Test func test_readDiagnostics_report_isDecoded() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.diagnosticsAnswer = .init(exitCode: 0, text: BridgeDiagnostics.fixtureJSON)
+        let controller = fixture.makeController()
+
+        let report = await controller.readDiagnostics()
+
+        #expect(report?.turns.count == 2)
+    }
+
+    @Test func test_readDiagnostics_failure_isNil() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.diagnosticsAnswer = .init(exitCode: 1, text: "Bridge health probe timed out.")
+        let controller = fixture.makeController()
+
+        let report = await controller.readDiagnostics()
+
+        #expect(report == nil)
+    }
+
+    @Test func test_readCredits_balances_areDecoded() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.creditsAnswer = .init(exitCode: 0, text: #"{"credits":[{"account":"openrouter-work","remaining":3.2},{"account":"openrouter-home","problem":"signedOut"}]}"#)
+        let controller = fixture.makeController()
+
+        let credits = await controller.readCredits()
+
+        #expect(credits == [
+            ProviderCredit(account: "openrouter-work", remaining: 3.2),
+            ProviderCredit(account: "openrouter-home", problem: "signedOut"),
+        ])
+    }
+
+    @Test func test_exportDiagnostics_failure_isNil() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.exportAnswer = .init(exitCode: 1, text: "The bridge model configuration could not be read.")
+        let controller = fixture.makeController()
+
+        let report = await controller.exportDiagnostics()
+
+        #expect(report == nil)
+    }
+
+    @Test func test_refresh_providerProblems_areReported() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.problems = #"[{"connection":"custom-lab","kind":"credits","since":1766400000000},{"connection":"custom-other","kind":"future"}]"#
+        let controller = fixture.makeController()
+
+        await controller.refresh()
+
+        #expect(controller.snapshot?.problems == [
+            ProviderProblem(connection: "custom-lab", kind: .credits),
+            ProviderProblem(connection: "custom-other", kind: .other),
+        ])
+    }
+
     @Test func test_turnOffPaidAccounts_leavesSubscriptionsAndFreeAccountsOn() async throws {
         let fixture = try BridgeControllerFixture()
         fixture.connections = ["claude", "custom-lab", "openrouter-work", "nim-trial"]

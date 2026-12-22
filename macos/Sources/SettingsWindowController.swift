@@ -62,6 +62,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// user just confirmed, so this follows the main window, which an alert does not change.
     func windowDidBecomeMain(_ notification: Notification) {
         Task { await services.refresh() }
+        // A closed window keeps its views, so the Advanced page does not appear again on its own.
+        if services.navigation.section == .advanced { services.diagnostics.start() }
+    }
+
+    /// Stops resource reads, which only the open Advanced page needs.
+    func windowWillClose(_ notification: Notification) {
+        services.diagnostics.stop()
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
