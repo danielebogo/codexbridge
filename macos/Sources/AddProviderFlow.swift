@@ -69,12 +69,12 @@ final class AddProviderFlow: ObservableObject {
     /// How the bridge reaches the models.
     @Published private(set) var method = Method.cli
 
-    /// The address of a custom API. A change needs another test of the connection, and a key already sent to the
-    /// previous address must be typed again: it is never sent to another address unasked.
+    /// The address of a custom API. A change needs another test of the connection, and a key typed or sent for
+    /// another server must be typed again: it is never sent to another server unasked.
     @Published var apiBaseUrl = "" {
         didSet {
             if apiBaseUrl == oldValue { return }
-            if keyWasSent { apiKey = "" }
+            if let keyOrigin, Self.origin(of: apiBaseUrl) != keyOrigin { apiKey = "" }
             forgetApiTest()
         }
     }
@@ -85,13 +85,15 @@ final class AddProviderFlow: ObservableObject {
     @Published var apiKey = "" {
         didSet {
             if apiKey == oldValue { return }
-            keyWasSent = false
+            keyOrigin = apiKey.isEmpty ? nil : Self.origin(of: apiBaseUrl)
             forgetApiTest()
         }
     }
 
-    /// Whether the key on screen was sent to the address on screen by a test.
-    private var keyWasSent = false
+    /// The server the key on screen was typed or last sent for, or nil when it was typed before a valid address.
+    ///
+    /// A key typed before any address belongs to no server yet, so typing the address keeps it.
+    private var keyOrigin: String?
 
     /// The supported tools, or nil until they have been looked up.
     @Published private(set) var tools: [ProviderTool]?
@@ -194,7 +196,7 @@ final class AddProviderFlow: ObservableObject {
         issue = nil
         guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
-        keyWasSent = true
+        keyOrigin = Self.origin(of: method == .custom ? apiBaseUrl : "")
         guard
             let created = await bridge.addApiAccount(
                 provider: provider,
@@ -245,11 +247,15 @@ final class AddProviderFlow: ObservableObject {
     }
 
     /// Creates a separate account with the entered name and opens its sign-in.
+    ///
+    /// An account created earlier in the flow, which a cancel could not remove, is removed first. Nothing is created
+    /// while it remains, so the flow never leaves an account behind unseen.
     func createAccount() async {
         guard let provider, account == nil, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
         issue = nil
+        guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
         guard let created = await bridge.addAccount(provider: provider, name: accountName) else {
             issue = bridge.issue ?? "Could not add the account."
@@ -309,6 +315,23 @@ final class AddProviderFlow: ObservableObject {
         apiKey = ""
         if let account { signIn.stop(account) }
         return await discardCreatedAccount()
+    }
+
+    /// The server an address points to, as scheme, host and port, or nil when the address names none.
+    ///
+    /// A key belongs to a server, not to one path on it, so editing the path keeps the key.
+    /// - Parameter address: The address as typed, with spaces around it allowed.
+    static func origin(of address: String) -> String? {
+        guard
+            let components = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+            let scheme = components.scheme?.lowercased(),
+            let host = components.host?.lowercased(),
+            !host.isEmpty
+        else {
+            return nil
+        }
+        let port = components.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : nil)
+        return "\(scheme)://\(host)\(port.map { ":\($0)" } ?? "")"
     }
 
     /// Forgets the test of an API connection once a detail it used changes, so the next step waits for a new test.

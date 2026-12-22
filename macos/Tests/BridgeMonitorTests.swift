@@ -414,6 +414,31 @@ struct BridgeMonitorTests {
         #expect(monitor.catalogs.map(\.account) == ["claude"])
     }
 
+    @Test func test_forgetAccounts_statusWithoutItsConfiguration_forgetsNothing() async {
+        let monitor = makeMonitor()
+        let work = { (models: [String]) in
+            ModelCatalog(provider: "claude", connection: "claude-work", models: models.map { .init(model: $0, name: $0) })
+        }
+        await discover(monitor, [work(["opus"])])
+        await discover(monitor, [work(["opus", "sonnet"])])
+        let unreadable = BridgeSnapshot(
+            state: "running",
+            port: nil,
+            pid: nil,
+            revision: nil,
+            uptimeSeconds: nil,
+            enabled: true,
+            verifiable: true,
+            modelsError: "Could not read config.json.",
+            models: [],
+            connections: []
+        )
+
+        monitor.forgetAccounts(missingFrom: unreadable)
+
+        #expect(monitor.newModels.map(\.id.model) == ["sonnet"])
+    }
+
     @Test func test_discoverNow_duringAnotherDiscovery_doesNotLaunchProvidersAgain() async {
         let monitor = makeMonitor()
         let suspension = MockSuspension()

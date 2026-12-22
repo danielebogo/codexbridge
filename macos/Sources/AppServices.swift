@@ -81,7 +81,7 @@ final class AppServices {
             usage: UsageMonitor(
                 read: { await bridge.readUsage() },
                 notifier: notifications,
-                pausePaidAccounts: { await bridge.pausePaidAccounts() }
+                pausePaidAccounts: { await bridge.pausePaidAccounts(when: $0) }
             ),
             diagnostics: DiagnosticsMonitor(
                 read: { await bridge.readDiagnostics() },

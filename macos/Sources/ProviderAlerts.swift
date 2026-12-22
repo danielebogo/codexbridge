@@ -24,7 +24,7 @@ final class ProviderAlerts: ObservableObject {
     }
 
     /// Reads the balances of the prepaid accounts.
-    private let readCredits: () async -> [ProviderCredit]
+    private let readCredits: () async -> [ProviderCredit]?
 
     /// Announces problems and low balances.
     private let notifier: BridgeNotifying
@@ -46,7 +46,7 @@ final class ProviderAlerts: ObservableObject {
 
     /// Restores the saved threshold without reading anything yet.
     init(
-        readCredits: @escaping () async -> [ProviderCredit],
+        readCredits: @escaping () async -> [ProviderCredit]?,
         notifier: BridgeNotifying,
         defaults: UserDefaults = .standard,
         accountName: @escaping @MainActor (String) -> String
@@ -107,9 +107,10 @@ final class ProviderAlerts: ObservableObject {
     /// Reads the balances and announces the ones that fell below the threshold.
     ///
     /// An OpenRouter key counts with what is left under its spending cap when that is lower. A balance that could
-    /// not be read, or one in another currency, is shown as such and announced neither way.
+    /// not be read, or one in another currency, is shown as such and announced neither way. When nothing could be
+    /// read, what was known stays, so a failed read never withdraws an alert.
     func refreshCredits() async {
-        let read = await readCredits()
+        guard let read = await readCredits() else { return }
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
         let previous = lowAccounts
         for credit in read {

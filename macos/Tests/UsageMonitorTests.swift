@@ -10,6 +10,7 @@ import Testing
 // - A budget that is lost when the app restarts
 // - A pause that failed and is never tried again this month
 // - A limit changed during a pause, and reached at once, that never pauses
+// - A pause that starts after the user raised the limit or chose to be notified only
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -23,6 +24,7 @@ struct UsageMonitorTests {
         var pauses = 0
         var pauseSucceeds = true
         var duringPause: () -> Void = {}
+        var beforePause: () -> Void = {}
     }
 
     private let source = Source()
@@ -32,7 +34,9 @@ struct UsageMonitorTests {
             read: { [source] in source.result },
             notifier: notifier,
             defaults: defaults,
-            pausePaidAccounts: { [source] in
+            pausePaidAccounts: { [source] isStillDue in
+                source.beforePause()
+                guard isStillDue() else { return false }
                 source.pauses += 1
                 source.duringPause()
                 return source.pauseSucceeds
@@ -127,6 +131,22 @@ struct UsageMonitorTests {
 
         #expect(source.pauses == 2)
         #expect(notifier.notices.last == .budget(percent: 100, spent: 60, limit: 50, paused: true))
+    }
+
+    @Test(arguments: ["raisedLimit", "notifyOnly"])
+    func test_refresh_budgetChangedBeforeThePauseStarts_pausesNothing(change: String) async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60, pausesPaidAccounts: true)
+        spend(60)
+        source.beforePause = {
+            monitor.budget = change == "raisedLimit"
+                ? UsageBudget(monthlyLimit: 100, pausesPaidAccounts: true)
+                : UsageBudget(monthlyLimit: 60, pausesPaidAccounts: false)
+        }
+
+        await monitor.refresh()
+
+        #expect(source.pauses == 0)
     }
 
     @Test func test_refresh_withoutBudget_announcesNothing() async {

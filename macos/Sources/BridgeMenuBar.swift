@@ -109,12 +109,11 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Forgets accounts removed outside the app, so their new models leave the icon and the lists. A status that
-    /// could not be read, or one from a service that does not list accounts, changes nothing.
+    /// could not be read changes nothing.
     private func observeAccounts() {
         accountUpdates = services.bridge.$snapshot
-            .compactMap { $0?.connections.map { Set($0.map(\.id)) } }
-            .removeDuplicates()
-            .sink { [weak self] in self?.services.monitor.forgetAccounts(notIn: $0) }
+            .compactMap { $0 }
+            .sink { [weak self] in self?.services.monitor.forgetAccounts(missingFrom: $0) }
     }
 
     /// Marks the icon and describes the same state in words.

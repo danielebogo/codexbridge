@@ -404,22 +404,30 @@ struct BridgeControllerTests {
         let controller = fixture.makeController()
         await controller.refresh()
 
-        let paused = await controller.pausePaidAccounts()
+        let paused = await controller.pausePaidAccounts { true }
 
         #expect(paused)
         #expect(fixture.accountCommands == [["pause-paid"]])
         #expect(controller.connections.filter(\.isPaused).map(\.id) == ["custom-lab", "openrouter-work"])
     }
 
-    @Test func test_pausePaidAccounts_statusNotReadYet_stillPausesThem() async throws {
+    @Test func test_pausePaidAccounts_noLongerDue_pausesNothing() async throws {
         let fixture = try BridgeControllerFixture()
         fixture.connections = ["claude", "openrouter-work"]
-        fixture.statusExitCode = 1
         let controller = fixture.makeController()
-        await controller.refresh()
-        #expect(controller.connections.isEmpty)
 
-        let paused = await controller.pausePaidAccounts()
+        let paused = await controller.pausePaidAccounts { false }
+
+        #expect(!paused)
+        #expect(fixture.accountCommands.isEmpty)
+    }
+
+    @Test func test_pausePaidAccounts_beforeAnyStatus_stillPausesThem() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude", "openrouter-work"]
+        let controller = fixture.makeController()
+
+        let paused = await controller.pausePaidAccounts { true }
 
         #expect(paused)
         #expect(fixture.accountCommands == [["pause-paid"]])
@@ -449,7 +457,7 @@ struct BridgeControllerTests {
         await controller.refresh()
         fixture.commandExitCode = 1
 
-        let paused = await controller.pausePaidAccounts()
+        let paused = await controller.pausePaidAccounts { true }
 
         #expect(!paused)
     }

@@ -40,7 +40,7 @@ extension AppServices {
                 read: { await bridge.readUsage() },
                 notifier: MockBridgeNotifying(),
                 defaults: defaults,
-                pausePaidAccounts: { true }
+                pausePaidAccounts: { _ in true }
             ),
             diagnostics: DiagnosticsMonitor(
                 read: { await bridge.readDiagnostics() },

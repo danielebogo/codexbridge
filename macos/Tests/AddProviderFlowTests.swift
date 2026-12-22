@@ -15,6 +15,8 @@ import Testing
 // - A cancel that closes the sheet although the account it created could not be removed
 // - A key tested with one address that is sent to another one
 // - A second cancel that closes the sheet before the first one knows whether the account was removed
+// - A key typed for one address, then sent to another before any test
+// - A second account created while the first could not be removed, which is then left behind
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -303,5 +305,51 @@ struct AddProviderFlowTests {
         #expect(!second)
         #expect(ended)
         #expect(fixture.accountCommands.filter { $0.first == "remove" }.count == 1)
+    }
+
+    @Test func test_connectApi_addressChangedBeforeATest_asksForTheKeyAgain() async {
+        await flow.choose(method: .custom)
+        flow.accountName = "Lab"
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.apiKey = "sk-test-key"
+
+        flow.apiBaseUrl = "https://api.other.example/v1"
+
+        #expect(flow.apiKey.isEmpty)
+        #expect(!flow.canConnectApi)
+    }
+
+    @Test func test_connectApi_sameAddressEdited_keepsTheKey() async {
+        await flow.choose(method: .custom)
+        flow.accountName = "Lab"
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.apiKey = "sk-test-key"
+
+        flow.apiBaseUrl = "https://api.example.com/v2"
+
+        #expect(flow.apiKey == "sk-test-key")
+    }
+
+    @Test func test_createAccount_afterAFailedCancel_removesTheFirstOneFirst() async throws {
+        await flow.loadTools()
+        await flow.choose(try tool("claude"))
+        fixture.signedOutAccounts = ["claude-work", "claude-other"]
+        flow.accountName = "Work"
+        await flow.createAccount()
+        fixture.commandExitCode = 1
+        #expect(await !flow.cancel())
+        fixture.commandExitCode = 0
+
+        flow.accountName = "Other"
+        await flow.createAccount()
+        await flow.cancel()
+
+        #expect(fixture.accountCommands == [
+            ["add", "claude", "Work"],
+            ["remove", "claude-work"],
+            ["remove", "claude-work"],
+            ["add", "claude", "Other"],
+            ["remove", "claude-other"],
+        ])
     }
 }

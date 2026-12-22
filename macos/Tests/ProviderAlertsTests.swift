@@ -11,6 +11,7 @@ import Testing
 // - A balance in yuan compared with a threshold in dollars
 // - Several accounts announced under one identifier, so that each notification replaces the one before
 // - A notification that still names an account after it recovered
+// - A balance read that failed, taken for accounts that recovered
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -19,7 +20,7 @@ struct ProviderAlertsTests {
 
     /// What the next credit read returns.
     private final class Source {
-        var credits: [ProviderCredit] = []
+        var credits: [ProviderCredit]? = []
     }
 
     private let source = Source()
@@ -182,5 +183,21 @@ struct ProviderAlertsTests {
         await alerts.refreshCredits()
 
         #expect(notifier.notices.last == .lowCredit(account: "Lab", remaining: 1, cap: nil))
+    }
+
+    @Test func test_refreshCredits_readFailed_keepsTheAlert() async {
+        let alerts = makeAlerts()
+        let low = [ProviderCredit(account: "openrouter-work", remaining: 3.2)]
+        source.credits = low
+        await alerts.refreshCredits()
+        source.credits = nil
+        await alerts.refreshCredits()
+        source.credits = low
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == [.lowCredit(account: "OpenRouter", remaining: 3.2, cap: nil)])
+        #expect(notifier.withdrawn.isEmpty)
+        #expect(alerts.credits["openrouter-work"]?.remaining == 3.2)
     }
 }

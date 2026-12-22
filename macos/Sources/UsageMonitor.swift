@@ -39,7 +39,7 @@ final class UsageMonitor: ObservableObject {
     private let defaults: UserDefaults
 
     /// Pauses the metered and credit accounts, and returns whether every one of them is paused.
-    private let pausePaidAccounts: () async -> Bool
+    private let pausePaidAccounts: (() -> Bool) async -> Bool
 
     /// The current moment.
     private let now: () -> Date
@@ -73,7 +73,7 @@ final class UsageMonitor: ObservableObject {
         read: @escaping () async -> Result<UsageRecord, UsageReadError>,
         notifier: BridgeNotifying,
         defaults: UserDefaults = .standard,
-        pausePaidAccounts: @escaping () async -> Bool,
+        pausePaidAccounts: @escaping (() -> Bool) async -> Bool,
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = .current
     ) {
@@ -162,7 +162,8 @@ final class UsageMonitor: ObservableObject {
         if pauseDue {
             let revision = budgetRevision
             isPausing = true
-            paused = await pausePaidAccounts()
+            // Checked again once nothing else runs: the user may have raised the limit or stopped the pause meanwhile.
+            paused = await pausePaidAccounts { revision == self.budgetRevision && self.budget.pausesPaidAccounts }
             isPausing = false
             // A new limit has thresholds of its own: the next read checks it.
             if revision != budgetRevision { return }

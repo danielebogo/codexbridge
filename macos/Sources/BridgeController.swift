@@ -376,12 +376,16 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     /// Pauses every metered and credit account in one change, once the monthly budget is reached.
     ///
-    /// Waits for a running change first. The bridge reads its own configuration, so the pause never depends on a
-    /// status this app may not have read yet. A paused account is turned off and refuses its existing chats too, until
-    /// the user turns it on in Providers.
-    /// - Returns: Whether every paid account is paused.
-    func pausePaidAccounts() async -> Bool {
+    /// Waits for a running change first, then asks again whether the pause is still due, because the user may have
+    /// changed the budget meanwhile. The bridge reads its own configuration, and the installation is read here, so
+    /// the pause never depends on a status this app may not have read yet. A paused account is turned off and refuses
+    /// its existing chats too, until the user turns it on in Providers.
+    /// - Parameter isStillDue: Whether the budget still asks for the pause once nothing else runs.
+    /// - Returns: Whether every paid account is paused. False when the pause was no longer due.
+    func pausePaidAccounts(when isStillDue: () -> Bool) async -> Bool {
         await waitUntilIdle()
+        guard isStillDue() else { return false }
+        installation = readInstallation()
         return await runBridgeCommand(
             "account",
             title: "Pausing paid accounts",
@@ -405,8 +409,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return try? JSONDecoder().decode(BridgeDiagnostics.self, from: Data(result.text.utf8))
     }
 
-    /// Reads the credit left on each OpenRouter account that is turned on, or nothing when it could not be read.
-    func readCredits() async -> [ProviderCredit] {
+    /// Reads the credit left on each OpenRouter account that is turned on, or nil when it could not be read.
+    func readCredits() async -> [ProviderCredit]? {
         guard
             let result = try? await execute(
                 runtime,
@@ -416,7 +420,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             result.exitCode == 0,
             let report = try? JSONDecoder().decode([String: [ProviderCredit]].self, from: Data(result.text.utf8))
         else {
-            return []
+            return nil
         }
         return report["credits"] ?? []
     }

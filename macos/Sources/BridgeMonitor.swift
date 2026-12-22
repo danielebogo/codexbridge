@@ -181,7 +181,17 @@ final class BridgeMonitor: ObservableObject {
         history.forget(account)
     }
 
-    /// Forgets the named accounts the bridge no longer lists, such as one removed with the CLI while the app was closed.
+    /// Forgets the named accounts a status no longer lists, such as one removed with the CLI while the app was closed.
+    ///
+    /// A status that could not read the configuration, or one from a service that does not list accounts, changes
+    /// nothing: its empty list says nothing about the accounts.
+    /// - Parameter snapshot: The latest status.
+    func forgetAccounts(missingFrom snapshot: BridgeSnapshot) {
+        guard snapshot.modelsError == nil, let connections = snapshot.connections else { return }
+        forgetAccounts(notIn: Set(connections.map(\.id)))
+    }
+
+    /// Forgets the named accounts the bridge no longer lists.
     ///
     /// A provider's default login is kept: the bridge lists it only once it is changed.
     /// - Parameter accounts: The accounts the latest status lists.

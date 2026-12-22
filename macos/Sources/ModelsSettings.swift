@@ -124,7 +124,12 @@ struct ModelsSettings: View {
             Spacer()
             if monitor.isDiscovering { ProgressView().controlSize(.small) }
             Button {
-                Task { refreshFailed = !(await monitor.discoverNow(account: navigation.modelFilter.account)) }
+                let account = navigation.modelFilter.account
+                Task {
+                    let answered = await monitor.discoverNow(account: account)
+                    // The message names the filtered account, so it only applies while the filter is unchanged.
+                    if navigation.modelFilter.account == account { refreshFailed = !answered }
+                }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
@@ -133,6 +138,7 @@ struct ModelsSettings: View {
             .disabled(monitor.isDiscovering || bridge.operation != nil || bridge.installation != .bundled)
         }
         .labelsHidden()
+        .onChange(of: navigation.modelFilter.account) { _ in refreshFailed = false }
     }
 
     /// The accounts that offer a listed model, in list order. The filtered one stays even without models.
