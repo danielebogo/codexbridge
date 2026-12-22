@@ -121,7 +121,9 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     && $0.connections?.map(\.id) == $1.connections?.map(\.id)
                     && $0.removedLogins == $1.removedLogins
             }
-            .sink { [weak self] in self?.services.monitor.forgetAccounts(missingFrom: $0) }
+            .sink { [weak self] snapshot in
+                Task { @MainActor in await self?.services.forgetAccounts(missingFrom: snapshot) }
+            }
     }
 
     /// Marks the icon and describes the same state in words.

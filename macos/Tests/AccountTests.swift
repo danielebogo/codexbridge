@@ -9,6 +9,7 @@ import Testing
 // - A check of one account that postpones the regular discovery, or runs beside it
 // - A failed check, or one that does not mention the account, that leaves it shown as connected
 // - An API account sent to a Terminal sign-in
+// - A balance read that ends after its account was removed, in Terminal or by a cancelled Add Provider
 @MainActor
 struct AccountTests {
     /// Isolates the controller from the real home and service.
@@ -225,5 +226,46 @@ struct AccountTests {
         let state = await services.monitor.checkAccount("claude-work")
 
         #expect(state == .failed)
+    }
+
+    @Test func test_forgetAccounts_removedInTerminalDuringACreditRead_dropsItsBalance() async throws {
+        fixture.connections = ["claude", "openrouter-work"]
+        await services.bridge.refresh()
+        let listed = try #require(services.bridge.snapshot)
+        await services.forgetAccounts(missingFrom: listed)
+        fixture.creditsAnswer = .init(exitCode: 0, text: #"{"credits":[{"account":"openrouter-work","currency":"USD","remaining":1}]}"#)
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { arguments in if arguments.last == "credits" { await suspension.hold() } }
+        let read = Task { await services.alerts.refreshCredits() }
+        await suspension.reached()
+        fixture.connections = ["claude"]
+        await services.bridge.refresh()
+        let removed = try #require(services.bridge.snapshot)
+
+        await services.forgetAccounts(missingFrom: removed)
+        suspension.release()
+        await read.value
+
+        #expect(services.alerts.credits.isEmpty)
+    }
+
+    @Test func test_cancel_afterATestDuringACreditRead_dropsItsBalance() async throws {
+        let flow = AddProviderFlow(services: services)
+        await flow.choose(method: .openRouter)
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+        let created = try #require(flow.account)
+        fixture.creditsAnswer = .init(exitCode: 0, text: #"{"credits":[{"account":"\#(created)","currency":"USD","remaining":1}]}"#)
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { arguments in if arguments.last == "credits" { await suspension.hold() } }
+        let read = Task { await services.alerts.refreshCredits() }
+        await suspension.reached()
+
+        let ended = await flow.cancel()
+        suspension.release()
+        await read.value
+
+        #expect(ended)
+        #expect(services.alerts.credits.isEmpty)
     }
 }

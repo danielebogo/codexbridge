@@ -85,8 +85,10 @@ struct ProviderCredit: Decodable, Equatable {
     /// the lower one. Nil when neither was read, or when the balance is in another currency and the key has no cap.
     var dollarsLeft: (amount: Double, cap: Double?)? {
         let balance = currencyCode == "USD" ? remaining : nil
-        if let keyRemaining, let keyLimit, keyRemaining <= balance ?? .infinity {
-            return (keyRemaining, keyLimit)
+        // A cap whose amount left could not be read still bounds what the key can spend.
+        let capLeft = keyRemaining ?? (keyProblem != nil ? keyLimit : nil)
+        if let capLeft, let keyLimit, capLeft <= balance ?? .infinity {
+            return (capLeft, keyLimit)
         }
         return balance.map { ($0, nil) }
     }

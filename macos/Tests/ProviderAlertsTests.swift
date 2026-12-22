@@ -309,4 +309,16 @@ struct ProviderAlertsTests {
         #expect(notifier.notices == [.providerProblem(account: "Lab", kind: .auth)])
         #expect(notifier.withdrawn == [.providerProblem])
     }
+
+    @Test func test_refreshCredits_lowCapChangedWithoutWhatIsLeft_keepsTheAlert() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 3, keyProblem: "failed")]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.withdrawn.isEmpty)
+        #expect(alerts.credits["openrouter-work"]?.dollarsLeft?.amount == 3)
+    }
 }

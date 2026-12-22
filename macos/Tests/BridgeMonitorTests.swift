@@ -496,4 +496,37 @@ struct BridgeMonitorTests {
         #expect(monitor.catalogs.isEmpty)
         #expect(monitor.accountStates["claude-work"] == nil)
     }
+
+    @Test func test_forgetAccounts_removedDuringItsFirstDiscovery_dropsItsModels() async {
+        let monitor = makeMonitor()
+        let status = { (accounts: [String]) in
+            BridgeSnapshot(
+                state: "running",
+                port: nil,
+                pid: nil,
+                revision: nil,
+                uptimeSeconds: nil,
+                enabled: true,
+                verifiable: true,
+                modelsError: nil,
+                models: [],
+                connections: accounts.map {
+                    BridgeConnection(id: $0, provider: "claude", name: "Work", method: "cli", billing: "subscription")
+                }
+            )
+        }
+        monitor.forgetAccounts(missingFrom: status(["claude-work"]))
+        let suspension = MockSuspension()
+        bridge.stubbedCatalogs = [ModelCatalog(provider: "claude", connection: "claude-work", models: [.init(model: "opus", name: "opus")])]
+        bridge.duringDiscovery = { await suspension.hold() }
+        let discovery = Task { await monitor.discoverNow() }
+        await suspension.reached()
+
+        let forgotten = monitor.forgetAccounts(missingFrom: status([]))
+        suspension.release()
+        _ = await discovery.value
+
+        #expect(forgotten == ["claude-work"])
+        #expect(monitor.catalogs.isEmpty)
+    }
 }

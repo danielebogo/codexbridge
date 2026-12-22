@@ -131,11 +131,15 @@ final class AddProviderFlow: ObservableObject {
     /// Opens the CLI's sign-in.
     private let signIn: AccountSignIn
 
+    /// Forgets the balance and the problem of an account removed here.
+    private let alerts: ProviderAlerts
+
     /// Starts at the first step without reading anything.
     init(services: AppServices) {
         bridge = services.bridge
         monitor = services.monitor
         signIn = services.signIn
+        alerts = services.alerts
     }
 
     /// The chosen tool.
@@ -378,6 +382,7 @@ final class AddProviderFlow: ObservableObject {
         }
         createdAccount = nil
         monitor.forget(created)
+        await alerts.forget(created)
         return true
     }
 }

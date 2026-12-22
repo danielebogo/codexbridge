@@ -114,6 +114,14 @@ final class AppServices {
         bridge.connections.filter { bridge.isEnabled($0) && monitor.accountStates[$0.id] == .signedOut }
     }
 
+    /// Forgets the accounts a status no longer lists, such as ones removed in Terminal, with their models, balances,
+    /// problems and notifications.
+    ///
+    /// - Parameter snapshot: The latest status. One that could not read the configuration changes nothing.
+    func forgetAccounts(missingFrom snapshot: BridgeSnapshot) async {
+        for account in monitor.forgetAccounts(missingFrom: snapshot).sorted() { await alerts.forget(account) }
+    }
+
     /// Removes an account with everything the app remembers about it.
     ///
     /// - Returns: Whether it was removed.

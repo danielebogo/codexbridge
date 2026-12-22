@@ -38,6 +38,9 @@ final class BridgeMonitor: ObservableObject {
     /// Accounts forgotten while a discovery runs, whose results it drops when it ends.
     private var forgottenDuringDiscovery: Set<String> = []
 
+    /// The named accounts the last status that read the configuration listed.
+    private var listedAccounts: Set<String> = []
+
     /// Whether the bridge failed two checks in a row and has not been seen to recover.
     @Published private(set) var isUnresponsive = false
 
@@ -190,24 +193,35 @@ final class BridgeMonitor: ObservableObject {
     /// A provider's default login is forgotten once the status names it as removed. A status that could not read
     /// the configuration, or one from a service that does not list accounts, changes nothing: its empty list says
     /// nothing about the accounts.
+    /// An account the previous status listed is forgotten too, even before anything is known about it, so that a
+    /// discovery still running cannot bring it back.
     /// - Parameter snapshot: The latest status.
-    func forgetAccounts(missingFrom snapshot: BridgeSnapshot) {
-        guard snapshot.modelsError == nil, let connections = snapshot.connections else { return }
-        forgetAccounts(notIn: Set(connections.map(\.id)))
-        for login in snapshot.removedLogins ?? [] { forget(login) }
+    /// - Returns: The accounts forgotten.
+    @discardableResult
+    func forgetAccounts(missingFrom snapshot: BridgeSnapshot) -> Set<String> {
+        guard snapshot.modelsError == nil, let connections = snapshot.connections else { return [] }
+        let listed = Set(connections.map(\.id))
+        let unlisted = listedAccounts.subtracting(listed).filter { BridgeProvider.names[$0] == nil }
+        listedAccounts = listed
+        for account in unlisted { forget(account) }
+        let removedLogins = Set(snapshot.removedLogins ?? [])
+        for login in removedLogins { forget(login) }
+        return unlisted.union(forgetAccounts(notIn: listed)).union(removedLogins)
     }
 
     /// Forgets the named accounts the bridge no longer lists.
     ///
     /// A provider's default login is kept: the bridge lists it only once it is changed.
     /// - Parameter accounts: The accounts the latest status lists.
-    func forgetAccounts(notIn accounts: Set<String>) {
+    /// - Returns: The accounts forgotten.
+    @discardableResult
+    func forgetAccounts(notIn accounts: Set<String>) -> Set<String> {
         let remembered = Set(history.known.keys)
             .union(history.unseen.map(\.id.account))
             .union(catalogs.map(\.account))
-        for account in remembered.subtracting(accounts) where BridgeProvider.names[account] == nil {
-            forget(account)
-        }
+        let forgotten = remembered.subtracting(accounts).filter { BridgeProvider.names[$0] == nil }
+        for account in forgotten { forget(account) }
+        return forgotten
     }
 
     /// Hides models the user does not want to add.
