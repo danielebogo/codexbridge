@@ -52,8 +52,15 @@ struct RouteCard: View {
             row("Context") { fact(route.contextSummary ?? "Not reported") }
             row("Reasoning") { fact(support(route.reasoning, yes: "Adjustable")) }
             row("Image input") { fact(support(route.images, yes: "Supported")) }
+            if let pricing = route.pricing {
+                row("Price per 1M tokens") { fact(pricing.detail) }
+            }
             if let billing = connection?.billingName {
                 row("Billing") { StatusChip(text: billing) }
+            }
+            // Free routes pay for themselves with the prompts they may keep, which the user should weigh.
+            if connection?.billing == "free" || route.pricing?.isFree == true {
+                row("Data") { StatusChip(text: "May log prompts", tint: .orange) }
             }
         }
         .modifier(CardBackground())

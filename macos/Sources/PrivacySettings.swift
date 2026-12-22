@@ -130,6 +130,7 @@ struct PrivacySettings: View {
         case "grok": return "xAI · through your Grok account"
         case "antigravity": return "Google · through your Google account"
         case "openrouter": return "OpenRouter, then the model’s own provider"
+        case "nim": return "NVIDIA · its trial API may record prompts"
         default: return "The endpoint you configured"
         }
     }

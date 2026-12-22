@@ -26,6 +26,9 @@ struct BridgeModel: Decodable, Identifiable {
     /// Tokens the model can take into account, or nil until the provider reports them.
     var contextWindow: Int?
 
+    /// What the model costs through this route, or nil when the provider does not list it.
+    var pricing: ModelPricing?
+
     /// The context window in thousands or millions of tokens.
     var contextSummary: String? {
         contextWindow?.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))

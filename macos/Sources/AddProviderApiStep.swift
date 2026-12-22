@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Connects an OpenAI-compatible API or OpenRouter with a name, an address and a key, and tests it.
+/// Connects NVIDIA NIM, another OpenAI-compatible API or OpenRouter with a name, a key and, for a custom API, an address, and tests it.
 struct AddProviderApiStep: View {
     /// Holds the entries and runs the test.
     @ObservedObject var flow: AddProviderFlow
@@ -10,10 +10,20 @@ struct AddProviderApiStep: View {
 
     var body: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 14) {
-            row("Name", hint: "Shown in Settings and after this provider’s model names in Codex.") {
-                TextField("Name", text: $flow.accountName, prompt: Text(flow.method == .openRouter ? "OpenRouter" : "Studio vLLM"))
+            if flow.method.isDirectApi {
+                row("Type", hint: flow.method == .nim ? "NVIDIA’s trial API may record prompts and responses. Avoid sending confidential code through it." : nil) {
+                    Picker("Type", selection: directApi) {
+                        Text("NVIDIA NIM").tag(AddProviderFlow.Method.nim)
+                        Text("Custom OpenAI-compatible").tag(AddProviderFlow.Method.custom)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
             }
-            if flow.method == .api {
+            row("Name", hint: "Shown in Settings and after this provider’s model names in Codex.") {
+                TextField("Name", text: $flow.accountName, prompt: Text(flow.method.suggestedName ?? "Studio vLLM"))
+            }
+            if flow.method == .custom {
                 row("Base URL", hint: "The bridge adds /chat/completions and /models. Use https unless the server runs on this Mac.") {
                     TextField("Base URL", text: $flow.apiBaseUrl, prompt: Text("https://api.example.com/v1"))
                         .font(.system(.body, design: .monospaced))
@@ -37,10 +47,18 @@ struct AddProviderApiStep: View {
         .disabled(flow.isBusy)
     }
 
-    /// A labelled field with a short explanation under it.
+    /// Switches between the direct APIs, which removes an account tested for the other one.
+    private var directApi: Binding<AddProviderFlow.Method> {
+        Binding(
+            get: { flow.method },
+            set: { method in Task { await flow.choose(method: method) } }
+        )
+    }
+
+    /// A labelled field with a short explanation under it, when it needs one.
     private func row<Field: View>(
         _ label: String,
-        hint: String,
+        hint: String?,
         @ViewBuilder field: () -> Field
     ) -> some View {
         GridRow {
@@ -49,10 +67,12 @@ struct AddProviderApiStep: View {
                 .gridColumnAlignment(.trailing)
             VStack(alignment: .leading, spacing: 5) {
                 field()
-                Text(hint)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let hint {
+                    Text(hint)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

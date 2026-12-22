@@ -15,10 +15,10 @@ struct AddProviderMethodStep: View {
                 detail: "Use a CLI you’re already signed in to. Runs on your subscription, without an API key."
             )
             method(
-                .api,
+                .nim,
                 title: "Direct API",
                 symbol: "key.fill",
-                detail: "Connect an OpenAI-compatible API with a key. Billed per token by the provider."
+                detail: "Connect NVIDIA NIM or another OpenAI-compatible API with a key. Billed by the provider."
             )
             method(
                 .openRouter,
@@ -31,15 +31,19 @@ struct AddProviderMethodStep: View {
     }
 
     /// A way to reach models, which becomes the choice when clicked.
+    ///
+    /// The direct APIs share one card. Clicking it keeps the one already chosen in the next step.
     private func method(
         _ method: AddProviderFlow.Method,
         title: String,
         symbol: String,
         detail: String
     ) -> some View {
-        let isSelected = flow.method == method
+        let isSelected = flow.method == method || (method.isDirectApi && flow.method.isDirectApi)
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button { Task { await flow.choose(method: method) } } label: {
+        return Button {
+            if !isSelected { Task { await flow.choose(method: method) } }
+        } label: {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)

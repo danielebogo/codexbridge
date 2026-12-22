@@ -11,37 +11,77 @@ struct AddProviderModelStep: View {
     var body: some View {
         let offered = flow.offeredModels
         let query = filter.trimmingCharacters(in: .whitespaces)
-        let models = query.isEmpty ? offered : offered.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.id.model.localizedCaseInsensitiveContains(query) }
+        let models = query.isEmpty ? offered : offered.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.model.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 12) {
             Label {
                 Text("Connected. \(offered.count) model\(offered.count == 1 ? "" : "s") found. Pick the ones Codex should see. You can change this later in Models.")
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }
+            if flow.method == .nim {
+                Label {
+                    Text("**Free endpoint.** NVIDIA’s trial API may record prompts and responses. Avoid sending confidential code through it.")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
             if offered.count > 10 {
                 TextField("Filter", text: $filter, prompt: Text("Filter \(offered.count) models"))
                     .textFieldStyle(.roundedBorder)
             }
             LazyVStack(spacing: 0) {
-                ForEach(models, id: \.id) { model in
-                    Toggle(isOn: isChosen(model.id.model)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.name)
-                            Text(model.id.model).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                ForEach(models, id: \.model) { model in
+                    Toggle(isOn: isChosen(model.model)) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.name)
+                                Text(model.model).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            details(of: model)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .toggleStyle(.checkbox)
                     .padding(.horizontal, 14)
                     .frame(height: 46)
-                    if model.id != models.last?.id { Divider().padding(.leading, 14) }
+                    if model.model != models.last?.model { Divider().padding(.leading, 14) }
                 }
             }
             .modifier(CardBackground())
             Text("\(flow.chosenModels.count) of \(offered.count) selected").font(.callout).foregroundStyle(.secondary)
         }
         .disabled(flow.isBusy)
+    }
+
+    /// What an API reported about a model: its context, picture input and price. A CLI reports none of them.
+    @ViewBuilder private func details(of model: ModelCatalog.Entry) -> some View {
+        HStack(spacing: 10) {
+            if let context = model.contextSummary {
+                Text(context).monospacedDigit().foregroundStyle(.secondary)
+            }
+            if model.images == true {
+                Image(systemName: "photo")
+                    .foregroundStyle(.secondary)
+                    .help("Reads images")
+                    .accessibilityLabel("Reads images")
+            }
+            if let pricing = model.pricing {
+                if pricing.isFree {
+                    StatusChip(text: "Free · may log", tint: .orange)
+                        .help("Free endpoints may record prompts and responses.")
+                } else {
+                    Text(pricing.summary)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .help("Dollars per million input and output tokens")
+                }
+            }
+        }
+        .font(.callout)
+        .lineLimit(1)
+        .fixedSize()
     }
 
     /// Adds a model to the choice or takes it out.

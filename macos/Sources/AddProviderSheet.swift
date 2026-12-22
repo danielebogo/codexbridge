@@ -71,7 +71,8 @@ struct AddProviderSheet: View {
         case .connect:
             switch flow.method {
             case .cli: return "Add Command-Line Tool"
-            case .api: return "Connect Custom Provider"
+            case .nim: return "Connect NVIDIA NIM"
+            case .custom: return "Connect Custom Provider"
             case .openRouter: return "Connect OpenRouter"
             }
         case .models: return "Choose Models"

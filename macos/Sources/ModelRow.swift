@@ -74,6 +74,8 @@ struct ModelRow: View {
                 .accessibilityLabel(context.map { "Context \($0)" } ?? "Context unknown")
         } capabilities: {
             capabilities
+        } price: {
+            price
         }
         .frame(height: Self.height)
         .overlay(alignment: .leading) {
@@ -118,6 +120,23 @@ struct ModelRow: View {
 
     /// The context window, or nil until the model is added.
     private var context: String? { entry.route?.contextSummary }
+
+    /// The route's price per million tokens, or who pays when the provider lists no price.
+    @ViewBuilder private var price: some View {
+        let connection = bridge.connections.first { $0.id == entry.identity.account }
+        if let pricing = entry.route?.pricing, !pricing.isFree {
+            Text(pricing.summary)
+                .font(.callout.monospacedDigit())
+                .accessibilityLabel("\(pricing.detail) per million tokens")
+        } else if entry.route?.pricing?.isFree == true || connection?.billing == "free" {
+            StatusChip(text: "Free · may log", tint: .orange)
+                .help("Free endpoints may record prompts and responses.")
+        } else if let billing = connection?.billingName {
+            StatusChip(text: billing)
+        } else {
+            Text("—").foregroundStyle(.tertiary).accessibilityLabel("Price unknown")
+        }
+    }
 
     /// Dims what the model does not support, so the icons stay aligned.
     @ViewBuilder private var capabilities: some View {

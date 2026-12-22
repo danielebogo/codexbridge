@@ -9,6 +9,7 @@ import Testing
 // - An account added while a status check was running, and silently dropped
 // - An API key passed as an argument, where other processes can read it
 // - An API account that stays behind after another test, a change of method or a cancel
+// - A name suggested for one API that stays after switching to another, or replaces a typed one
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -137,11 +138,35 @@ struct AddProviderFlowTests {
         #expect(fixture.inputs == ["sk-test-key"])
         #expect(flow.account == "openrouter-openrouter")
         #expect(flow.isConnected)
-        #expect(flow.offeredModels.map(\.id.model) == ["opus", "fable"])
+        #expect(flow.offeredModels.map(\.model) == ["opus", "fable"])
+    }
+
+    @Test func test_connectApi_nim_usesNvidiasAddressAndSuggestsItsName() async {
+        await flow.choose(method: .nim)
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.apiKey = "nvapi-test-key"
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "nim", "NVIDIA NIM"]])
+        #expect(fixture.inputs == ["nvapi-test-key"])
+    }
+
+    @Test func test_chooseMethod_anotherApi_replacesOnlyASuggestedName() async {
+        await flow.choose(method: .openRouter)
+        await flow.choose(method: .nim)
+        #expect(flow.accountName == "NVIDIA NIM")
+        await flow.choose(method: .custom)
+        #expect(flow.accountName.isEmpty)
+        flow.accountName = "Lab"
+
+        await flow.choose(method: .nim)
+
+        #expect(flow.accountName == "Lab")
     }
 
     @Test func test_connectApi_customEndpoint_passesItsAddress() async {
-        await flow.choose(method: .api)
+        await flow.choose(method: .custom)
         flow.accountName = "Lab"
         flow.apiBaseUrl = " https://api.example.com/v1 "
         flow.apiKey = "sk-test-key"

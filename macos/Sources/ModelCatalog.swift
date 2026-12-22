@@ -1,3 +1,5 @@
+import Foundation
+
 /// The models one signed-in provider account reported. Providers that are not ready are left out.
 struct ModelCatalog: Decodable, Equatable {
     /// A catalog entry as printed by `app-state.js catalogs`.
@@ -7,6 +9,20 @@ struct ModelCatalog: Decodable, Equatable {
 
         /// The provider's display name for the model.
         let name: String
+
+        /// Tokens the model can take into account, reported only by API routes.
+        var contextWindow: Int?
+
+        /// Whether prompts can include pictures, reported only when they can.
+        var images: Bool?
+
+        /// What the model costs through this route, or nil when the provider does not list it.
+        var pricing: ModelPricing?
+
+        /// The context window in thousands or millions of tokens.
+        var contextSummary: String? {
+            contextWindow?.formatted(.number.notation(.compactName).locale(Locale(identifier: "en_US")))
+        }
     }
 
     /// The document printed by `app-state.js catalogs`.

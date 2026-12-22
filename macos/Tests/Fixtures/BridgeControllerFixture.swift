@@ -147,7 +147,7 @@ final class BridgeControllerFixture {
     private func method(of account: String) -> String {
         switch owner(of: account) {
         case "openrouter": return "openrouter"
-        case "custom": return "api"
+        case "custom", "nim": return "api"
         default: return "cli"
         }
     }

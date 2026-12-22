@@ -190,6 +190,9 @@ struct ModelsSettings: View {
                 Text("Context")
             } capabilities: {
                 Text("Capabilities")
+            } price: {
+                Text("Price / 1M")
+                    .help("Dollars per million input and output tokens")
             }
             .font(.callout.weight(.medium))
             .foregroundStyle(.secondary)

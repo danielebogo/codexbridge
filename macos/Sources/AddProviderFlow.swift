@@ -31,8 +31,11 @@ final class AddProviderFlow: ObservableObject {
         /// A signed-in command-line tool.
         case cli
 
+        /// NVIDIA's hosted API, which has its own address.
+        case nim
+
         /// An OpenAI-compatible API at an address the user gives.
-        case api
+        case custom
 
         /// OpenRouter, which has its own address.
         case openRouter
@@ -41,8 +44,21 @@ final class AddProviderFlow: ObservableObject {
         var apiProvider: String? {
             switch self {
             case .cli: return nil
-            case .api: return "custom"
+            case .nim: return "nim"
+            case .custom: return "custom"
             case .openRouter: return "openrouter"
+            }
+        }
+
+        /// Whether it is one of the direct APIs, which share one choice in the first step.
+        var isDirectApi: Bool { self == .nim || self == .custom }
+
+        /// The name offered for a new account, or nil when only the user can name it.
+        var suggestedName: String? {
+            switch self {
+            case .nim: return "NVIDIA NIM"
+            case .openRouter: return "OpenRouter"
+            case .cli, .custom: return nil
             }
         }
     }
@@ -115,14 +131,14 @@ final class AddProviderFlow: ObservableObject {
     /// Whether the account answered, so its models can be listed.
     var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false }
 
-    /// The models the connected account offers.
-    var offeredModels: [DiscoveredModel] {
-        monitor.catalogs.first { $0.account == account }?.discoveredModels ?? []
+    /// The models the connected account offers, with what API routes report about them.
+    var offeredModels: [ModelCatalog.Entry] {
+        monitor.catalogs.first { $0.account == account }?.models ?? []
     }
 
     /// Whether the API step has what a test of the connection needs.
     var canConnectApi: Bool {
-        let hasAddress = method != .api || !apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAddress = method != .custom || !apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return method != .cli && hasAddress && !accountName.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.isEmpty
     }
 
@@ -131,12 +147,13 @@ final class AddProviderFlow: ObservableObject {
         if isBusy || method == self.method { return }
         if let account { signIn.stop(account) }
         await discardCreatedAccount()
+        // A name the user typed stays. One the flow suggested belongs to the method it was suggested for.
+        if accountName.isEmpty || accountName == self.method.suggestedName { accountName = method.suggestedName ?? "" }
         self.method = method
         issue = nil
         chosenModels = []
         provider = method.apiProvider
         account = nil
-        if method == .openRouter, accountName.isEmpty { accountName = "OpenRouter" }
     }
 
     /// Saves the API account with its key, then lists its models, which tests the connection.
@@ -153,7 +170,7 @@ final class AddProviderFlow: ObservableObject {
             let created = await bridge.addApiAccount(
                 provider: provider,
                 name: accountName,
-                baseUrl: method == .api ? apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                baseUrl: method == .custom ? apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                 apiKey: apiKey
             )
         else {
@@ -237,7 +254,7 @@ final class AddProviderFlow: ObservableObject {
         defer { isBusy = false }
         issue = nil
         await bridge.waitUntilIdle()
-        let models = offeredModels.map(\.id.model).filter(chosenModels.contains)
+        let models = offeredModels.map(\.model).filter(chosenModels.contains)
         guard await bridge.addModels(models, from: account) else {
             issue = bridge.issue ?? "Could not add the models."
             return nil

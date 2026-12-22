@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Aligns the columns of the model table's title and rows.
-struct ModelTableRow<Toggle: View, Model: View, Route: View, Name: View, Context: View, Capabilities: View>: View {
+struct ModelTableRow<Toggle: View, Model: View, Route: View, Name: View, Context: View, Capabilities: View, Price: View>: View {
     /// Whether the picker shows the model.
     @ViewBuilder let toggle: Toggle
 
@@ -20,6 +20,9 @@ struct ModelTableRow<Toggle: View, Model: View, Route: View, Name: View, Context
     /// What it supports.
     @ViewBuilder let capabilities: Capabilities
 
+    /// What a turn costs, or who pays for it.
+    @ViewBuilder let price: Price
+
     var body: some View {
         HStack(spacing: 10) {
             toggle.frame(width: 34)
@@ -28,6 +31,7 @@ struct ModelTableRow<Toggle: View, Model: View, Route: View, Name: View, Context
             name.frame(maxWidth: .infinity, alignment: .leading)
             context.frame(width: 58, alignment: .trailing)
             capabilities.frame(width: 84, alignment: .leading)
+            price.frame(width: 104, alignment: .trailing)
         }
         .lineLimit(1)
         .padding(.horizontal, 12)
