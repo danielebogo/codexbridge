@@ -393,6 +393,18 @@ for (const [name, args, input, message] of [
   assert.equal(fs.existsSync(path.join(f.bridgeHome, 'credentials.json')), false);
 });
 
+test('test_command_accountAdd_apiAccountNamedLikeItsProvider_isAllowedOnce', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const first = await f.run(['account', 'add', 'openrouter', 'OpenRouter'], {}, undefined, apiKey);
+  const second = await f.run(['account', 'add', 'openrouter', 'openrouter'], {}, undefined, apiKey);
+
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(second.stderr, /already uses the name/);
+  assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-openrouter', provider: 'openrouter', name: 'OpenRouter' }]);
+});
+
 test('test_command_accountKey_replacesOnlyAnApiAccountsKey', async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [] });

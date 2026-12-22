@@ -59,7 +59,9 @@ function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
   if (method === 'api' && baseUrl === undefined) throw new Error('Give the address of the API, such as https://api.example.com/v1.');
   const name = givenName.trim();
   if (!name) throw new Error('Give the account a name.');
-  const names = [...Object.values(providerRegistry).map(({ label }) => label), ...connections.filter(({ removed }) => !removed).map((connection) => connection.name)];
+  // A CLI's default login goes by the provider's name. An API provider has no such login.
+  const logins = Object.values(providerRegistry).filter((entry) => entry.method === 'cli').map(({ label }) => label);
+  const names = [...logins, ...connections.filter(({ removed }) => !removed).map((connection) => connection.name)];
   if (names.some((used) => used.toLowerCase() === name.toLowerCase())) throw new Error(`Another account already uses the name ${name}. Choose another one.`);
 
   const directory = path.dirname(path.resolve(configFile));
