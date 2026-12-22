@@ -326,17 +326,38 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         )
     }
 
+    /// Reads the provider catalogs, or the named account's alone, or nil when the bridge is busy or not installed.
+    ///
+    /// A check that ends without a report, such as after a timeout, says nothing about the sign-in, but a named
+    /// account is reported as a failed check, so that it is no longer shown as working.
+    /// - Parameter account: The only account to ask, or nil for every account that is turned on.
     func readCatalogs(of account: String?) async -> ModelCatalog.Report? {
         guard operation == nil, readInstallation() == .bundled else { return nil }
+        let failed = ModelCatalog.Report(
+            catalogs: [],
+            problems: account.map { [failedCheck(of: $0)] } ?? []
+        )
         return await discovery.run { [self] in
             do {
                 // Each provider probe already has a 30-second limit of its own.
                 let result = try await execute(runtime, arguments: [script("app-state.js"), "catalogs"] + [account].compactMap { $0 }, timeout: 120)
                 return try JSONDecoder().decode(ModelCatalog.Report.self, from: Data(result.text.utf8))
             } catch {
-                return ModelCatalog.Report(catalogs: [])
+                return failed
             }
         }
+    }
+
+    /// A failed check of an account, under the provider the last status lists it with.
+    ///
+    /// - Parameter account: The account's identifier. One the status does not list counts as a default login.
+    private func failedCheck(of account: String) -> AccountProblem {
+        let provider = connections.first(where: { $0.id == account })?.provider ?? account
+        return AccountProblem(
+            provider: provider,
+            connection: provider == account ? nil : account,
+            reason: .failed
+        )
     }
 
     /// Adds one discovered model to the picker and leaves other new or hidden models out.

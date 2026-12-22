@@ -555,6 +555,25 @@ test('test_command_signIn_usesOnlyTheChosenLogin', async (t) => {
   assert.match(unknown.stderr, /No account/);
 });
 
+test('test_command_signIn_removedProviderLogin_signsInAgainButNotARemovedAccount', async (t) => {
+  const f = fixture(t);
+  const record = path.join(f.directory, 'sign-in.jsonl');
+  const work = path.join(f.bridgeHome, 'accounts', 'grok-work');
+  f.configure({ port: 18888, models: [grokModel('grok-4.7'), grokModel('work', { connection: 'grok-work' })], connections: [{ id: 'grok-work', provider: 'grok', name: 'Work', configDir: work }] });
+  for (const account of ['grok', 'grok-work']) assert.equal((await f.run(['account', 'remove', account])).status, 0);
+  const env = { DISCOVERY_FIXTURE: JSON.stringify({ record }), GROK_HOME: '', XAI_API_KEY: 'private' };
+
+  const login = await f.run(['sign-in', 'grok'], env);
+  const account = await f.run(['sign-in', 'grok-work'], env);
+
+  assert.equal(login.status, 0, login.stderr);
+  const launches = fs.readFileSync(record, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(launches.map(({ args, account: directory }) => [args, directory]), [[['login'], undefined]]);
+  assert.match(account.stderr, /No account/);
+  assert.deepEqual(readConfig(f).connections.map(({ id, removed }) => [id, removed]), [['grok', true], ['grok-work', true]]);
+  assert.match((await f.run(['list'])).stdout, /grok-4\.7\tgrok\thidden/);
+});
+
 test('test_command_locate_savesOnlyASupportedExecutable', async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [] });

@@ -14,6 +14,7 @@
 // - Usage that is missing, or out of range, counted as a known number; a reported cost lost, or one erased by a later event
 // - A required tool that cannot be offered, or a tool matched by name in another namespace
 // - Several calls at once although Codex allows one, or a call id that is not text
+// - Tokens billed before Codex cancels the turn lost, or fractional counts taken as a known zero
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -489,6 +490,33 @@ test('test_runApiTurn_cancelled_closesTheRequestAndSendsNothingMore', async (t) 
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(requests[0].closed, true);
   assert.equal(events.some((event) => ['response.completed', 'response.failed'].includes(event.type)), false);
+});
+
+test('test_runApiTurn_cancelledAfterUsage_countsTheBilledTokensAndSendsNothingMore', async (t) => {
+  const { baseUrl } = await server(t, (res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify(delta({ content: 'Hel' }, { usage: { prompt_tokens: 12, completion_tokens: 3 } }))}\n\n`); });
+  const reports = [];
+  const { events, stream } = codex({ onUsage: (result, consumed) => reports.push([result, consumed]) });
+  const controller = new AbortController();
+  const running = runApiTurn({ ...turn(baseUrl), stream, signal: controller.signal });
+  while (!events.some((event) => event.type === 'response.output_text.delta')) await new Promise((resolve) => setTimeout(resolve, 5));
+  const sent = events.length;
+
+  controller.abort();
+  await running;
+  stream.end();
+
+  assert.deepEqual(reports, [['incomplete', { input: 12, cacheRead: 0, cacheWrite: 0, output: 3 }]]);
+  assert.equal(events.length, sent);
+});
+
+test('test_runApiTurn_fractionalUsage_isCountedAsMissing', async (t) => {
+  const { baseUrl } = await server(t, sse([delta({ content: 'Hi' }), { choices: [], usage: { prompt_tokens: 0.2, completion_tokens: 0.4, prompt_tokens_details: { cached_tokens: 0.1 } } }]));
+  const reports = [];
+  const { stream } = codex({ onUsage: (result, consumed) => reports.push([result, consumed]) });
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  assert.deepEqual(reports, [['completed', null]]);
 });
 
 test('test_runApiTurn_redirect_neverFollowsItWithTheKey', async (t) => {

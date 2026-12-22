@@ -12,4 +12,5 @@ protocol LoginItemService {
     func unregister() throws
 }
 
+/// The system's Login Items, which the app uses outside tests.
 extension SMAppService: LoginItemService {}

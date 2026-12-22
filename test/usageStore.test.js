@@ -7,7 +7,7 @@
 // - An unreadable file overwritten, or a crash instead of a fresh record
 // - Many turns ending together, with writes that interleave or are lost
 // - Prompts, replies or keys written to the record
-// - Token counts sent as text, or costs too small to survive rounding, that add up wrongly
+// - Token counts sent as text, fractional counts, or costs too small to survive rounding, that add up wrongly
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -92,13 +92,22 @@ test('test_record_priceChange_keepsEarlierCosts', () => {
 test('test_record_tokenCountsAsText_areAddedAsNumbers', () => {
   const store = createUsageStore(home(), { now: () => day });
 
-  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: '10', cacheRead: 'many', cacheWrite: -3, output: 5.7 } });
+  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: '10', cacheRead: 'many', cacheWrite: -3, output: '5' } });
 
   const route = routeOn(store, 'lab--model');
   assert.equal(route.input, 10);
   assert.equal(route.cacheRead, 0);
   assert.equal(route.cacheWrite, 0);
   assert.equal(route.output, 5);
+});
+
+test('test_record_fractionalTokenCounts_areNotCounted', () => {
+  const store = createUsageStore(home(), { now: () => day });
+
+  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: 2.5, cacheRead: '0.2', cacheWrite: 0.9, output: 7 } });
+
+  const route = routeOn(store, 'lab--model');
+  assert.deepEqual([route.input, route.cacheRead, route.cacheWrite, route.output], [0, 0, 0, 7]);
 });
 
 test('test_record_tinyCosts_addUpInsteadOfRoundingAway', () => {

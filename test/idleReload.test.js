@@ -238,6 +238,28 @@ test('source reload waits for a Claude turn between Codex tool responses', { tim
   assert.equal(saved.sessions[marker.sid]?.threadId, 'reload-owner');
 });
 
+test('test_reload_afterATurn_savesItsUsageBeforeExiting', { timeout: 8000 }, async (t) => {
+  const bridge = await startReloadBridge(t, 'hold-native');
+  const input = [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: `<environment_context><cwd>${bridge.directory}</cwd></environment_context>` }] },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+  ];
+  const response = await fetch(bridge.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'claude-opus-5-5', input }) });
+  const reader = response.body.getReader();
+  await reader.read();
+  fs.appendFileSync(path.join(bridge.directory, 'src/toolDisplay.js'), '\n');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  fs.writeFileSync(bridge.releaseFile, 'finish');
+  while (!(await reader.read()).done);
+  await bridge.closed;
+
+  assert.equal(bridge.child.exitCode, 0, bridge.log());
+  assert.ok(fs.existsSync(path.join(bridge.directory, 'usage.json')), `the usage record must be saved before the bridge exits: ${bridge.log()}`);
+  const saved = JSON.parse(fs.readFileSync(path.join(bridge.directory, 'usage.json'), 'utf8'));
+  assert.equal(Object.values(saved.days).flatMap(Object.values).reduce((turns, route) => turns + route.turns, 0), 1);
+});
+
 test('source reload waits for compaction after its HTTP client disconnects', { timeout: 8000 }, async (t) => {
   const bridge = await startReloadBridge(t, 'hold-compact');
   const response = await fetch(bridge.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'claude-opus-5-5', input: [{ type: 'reasoning', summary: [], encrypted_content: 'ccb:v1:11111111-1111-4111-8111-111111111111:initial' }, { type: 'compaction_trigger' }] }) });

@@ -8,6 +8,7 @@ struct RouteComparisonSheet: View {
     /// Shows, hides and renames the routes.
     @ObservedObject var bridge: BridgeController
 
+    /// Closes the sheet.
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

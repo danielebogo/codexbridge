@@ -35,10 +35,13 @@ function readConfig(configFile) {
   return { config, connections: connectionsFromConfig(config), models: modelsFromConfig(config) };
 }
 
-/** Finds a named account or a provider's own login that has not been removed. */
-function findAccount(connections, id) {
+/**
+ * Finds a named account or a provider's own login that has not been removed. With
+ * `removedLogin`, a provider's own login that was removed is found too: it can come back.
+ */
+function findAccount(connections, id, { removedLogin = false } = {}) {
   const saved = connections.find((connection) => connection.id === id);
-  if (saved ? !saved.removed : Object.hasOwn(providerCommands, id)) return saved ?? connectionForModel({}, { provider: id });
+  if (saved ? !saved.removed || (removedLogin && isProviderLogin(saved)) : Object.hasOwn(providerCommands, id)) return saved ?? connectionForModel({}, { provider: id });
   throw new Error(`No account named ${JSON.stringify(id)}.`);
 }
 
@@ -183,10 +186,13 @@ export function locateTool(configFile, file) {
   console.log(`${providerRegistry[provider].label} will use ${path.resolve(file)}.`);
 }
 
-/** Runs the CLI's own sign-in in this terminal, for the login the bridge service will use. */
+/**
+ * Runs the CLI's own sign-in in this terminal, for the login the bridge service will use. A removed
+ * provider login can sign in again; it stays removed until `codexbridge add` adds one of its models.
+ */
 export function signIn(configFile, id) {
   const { config, connections } = readConfig(configFile);
-  const { provider, configDir } = findAccount(connections, id);
+  const { provider, configDir } = findAccount(connections, id, { removedLogin: true });
   const { label, signIn: args, accountVariable, accountOverrides = [] } = providerRegistry[provider];
   const executable = findExecutable(provider, config);
   if (!executable) throw new Error(`${label} CLI not found. Install it, then sign in again.`);

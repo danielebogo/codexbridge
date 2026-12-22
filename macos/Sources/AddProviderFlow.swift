@@ -92,7 +92,8 @@ final class AddProviderFlow: ObservableObject {
 
     /// The server the key on screen was typed or last sent for, or nil when it was typed before a valid address.
     ///
-    /// A key typed before any address belongs to no server yet, so typing the address keeps it.
+    /// A key typed before any address belongs to no server yet, so typing the address keeps it. It belongs to the
+    /// address once the user confirms it, by leaving the field or by a test.
     private var keyOrigin: String?
 
     /// The supported tools, or nil until they have been looked up.
@@ -315,6 +316,12 @@ final class AddProviderFlow: ObservableObject {
         apiKey = ""
         if let account { signIn.stop(account) }
         return await discardCreatedAccount()
+    }
+
+    /// Binds a key typed before the address to the server the address names now, so that changing the address to
+    /// another server afterwards asks for the key again. The view calls it when the user leaves the address field.
+    func confirmAddress() {
+        if keyOrigin == nil, !apiKey.isEmpty { keyOrigin = Self.origin(of: apiBaseUrl) }
     }
 
     /// The server an address points to, as scheme, host and port, or nil when the address names none.

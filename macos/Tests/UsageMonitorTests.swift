@@ -11,6 +11,8 @@ import Testing
 // - A pause that failed and is never tried again this month
 // - A limit changed during a pause, and reached at once, that never pauses
 // - A pause that starts after the user raised the limit or chose to be notified only
+// - A pause queued at the end of a month that runs in the next one
+// - Spending that adds up to the limit in floating point, short of it by a rounding error
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -206,5 +208,27 @@ struct UsageMonitorTests {
         #expect(notice.title == "Monthly budget reached")
         #expect(notice.body == "$60.50 of $60.00 this month on metered and credit routes. Their accounts are paused, with the chats that use them, until you turn them on in Providers.")
         #expect(notice.destination == .usage)
+    }
+
+    @Test func test_refresh_monthEndedBeforeThePauseStarts_pausesNothing() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60, pausesPaidAccounts: true)
+        source.now = .fixture("2026-12-31")
+        spend(60, on: "2026-12-31")
+        source.beforePause = { [source] in source.now = .fixture("2027-01-01") }
+
+        await monitor.refresh()
+
+        #expect(source.pauses == 0)
+    }
+
+    @Test func test_budget_reachedPercent_tenDimesOnADollar_reachTheLimit() {
+        let budget = UsageBudget(monthlyLimit: 1)
+        let spent = (0..<10).reduce(0.0) { sum, _ in sum + 0.1 }
+
+        let percent = budget.reachedPercent(spent: spent)
+
+        #expect(spent < 1)
+        #expect(percent == 100)
     }
 }

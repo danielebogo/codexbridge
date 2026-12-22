@@ -24,6 +24,10 @@ struct ProviderCredit: Decodable, Equatable {
     /// Dollars left under the key's spending cap, or nil when the key has none.
     let keyRemaining: Double?
 
+    /// Why the key's cap could not be read, with the same values as `problem`, or nil when it was read or the
+    /// provider has no key caps.
+    let keyProblem: String?
+
     /// Creates a balance, or a failed read when `remaining` is nil.
     init(
         account: String,
@@ -31,7 +35,8 @@ struct ProviderCredit: Decodable, Equatable {
         remaining: Double? = nil,
         problem: String? = nil,
         keyLimit: Double? = nil,
-        keyRemaining: Double? = nil
+        keyRemaining: Double? = nil,
+        keyProblem: String? = nil
     ) {
         self.account = account
         self.currency = currency
@@ -39,6 +44,25 @@ struct ProviderCredit: Decodable, Equatable {
         self.problem = problem
         self.keyLimit = keyLimit
         self.keyRemaining = keyRemaining
+        self.keyProblem = keyProblem
+    }
+
+    /// The same balance with the cap of an earlier read, when this read could not reach the key's cap.
+    ///
+    /// A cap that could not be read is not a key without a cap: keeping the last one known stops a temporary failure
+    /// from hiding a low cap, or from announcing a recovery that did not happen.
+    /// - Parameter previous: The last balance read for the same account, if any.
+    func keepingCap(of previous: ProviderCredit?) -> ProviderCredit {
+        guard keyProblem != nil, keyLimit == nil, let previous else { return self }
+        return ProviderCredit(
+            account: account,
+            currency: currency,
+            remaining: remaining,
+            problem: problem,
+            keyLimit: previous.keyLimit,
+            keyRemaining: previous.keyRemaining,
+            keyProblem: keyProblem
+        )
     }
 
     /// The ISO code of the balance, dollars unless the provider bills in another currency.

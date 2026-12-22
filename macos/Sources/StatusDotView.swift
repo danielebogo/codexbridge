@@ -32,11 +32,13 @@ final class StatusDotView: NSView {
         setAccessibilityElement(false)
     }
 
+    /// Not supported: the dot is only created in code.
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("StatusDotView is only created in code.")
     }
 
+    /// Fills the dot with the color of the indicator, or draws nothing without one.
     override func draw(_ dirtyRect: NSRect) {
         guard let color else { return }
         color.setFill()

@@ -6,7 +6,7 @@
 // (notPermitted: its requests can still work, so the balance is only unavailable), an endpoint
 // that is down, slow or redirects, and an answer that is not a balance (failed). The key never
 // appears in a result. An OpenRouter key's spending cap is read on its own, so either survives the
-// other's failure.
+// other's failure, and a cap that could not be read is reported as `keyProblem`.
 
 /** Custom endpoints whose balance can be read, by host. */
 const KNOWN_HOSTS = {
@@ -84,7 +84,8 @@ export async function readCredits({ connection, apiKey, source = creditSource(co
   if (source.kind === 'openrouter') {
     const [balance, cap] = await Promise.all([
       get(`${source.origin}/credits`).then((data) => totals(data?.data)).catch((error) => ({ problem: problemOf(error) })),
-      get(`${source.origin}/key`).then((data) => keyCap(data?.data)).catch(() => null),
+      // A key without a cap gives nothing; a cap that could not be read says why, so the two stay apart.
+      get(`${source.origin}/key`).then((data) => keyCap(data?.data)).catch((error) => ({ keyProblem: problemOf(error) })),
     ]);
     return { account, currency, ...balance, ...cap };
   }

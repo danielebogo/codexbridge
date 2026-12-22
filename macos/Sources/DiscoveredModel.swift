@@ -22,6 +22,7 @@ struct DiscoveredModel: Codable, Equatable {
     let name: String
 }
 
+/// Filters shared by every place that counts the new models.
 extension Array where Element == DiscoveredModel {
     /// The models that still wait for a decision: not in the picker yet, and from accounts that are turned on.
     ///

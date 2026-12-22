@@ -97,7 +97,8 @@ struct ConnectionSettings: View {
             ReplaceApiKeySheet(
                 connection: connection,
                 bridge: bridge,
-                monitor: monitor
+                monitor: monitor,
+                alerts: services.alerts
             )
         }
         .alert("Remove \(connection.name)?", isPresented: $isConfirmingRemoval) {

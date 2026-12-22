@@ -7,6 +7,8 @@ import Testing
 // - News about models of an account that was removed
 // - A failure that hides the reason the user needs
 // - A check of one account that postpones the regular discovery, or runs beside it
+// - A failed check that leaves the account shown as connected
+// - An API account sent to a Terminal sign-in
 @MainActor
 struct AccountTests {
     /// Isolates the controller from the real home and service.
@@ -194,5 +196,25 @@ struct AccountTests {
         router.hasKey = false
         #expect(text(.signedOut) == "No API key")
         #expect(router.methodName == "OpenRouter")
+    }
+
+    @Test func test_checkAccount_failedAfterASuccessfulOne_isNoLongerSignedIn() async {
+        #expect(await services.monitor.checkAccount("claude-work") == .signedIn)
+        fixture.failingChecks = ["claude-work"]
+
+        let state = await services.monitor.checkAccount("claude-work")
+
+        #expect(state == .failed)
+        #expect(services.monitor.accountStates["claude-work"] == .failed)
+    }
+
+    @Test func test_signInStart_apiAccount_opensNoTerminal() async {
+        fixture.connections = ["claude", "openrouter-work"]
+        await services.bridge.refresh()
+
+        services.signIn.start("openrouter-work")
+
+        #expect(services.signIn.waiting.isEmpty)
+        #expect(services.signIn.issue == "openrouter-work uses an API key, not a sign-in. Replace its key in Providers.")
     }
 }

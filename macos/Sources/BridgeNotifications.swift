@@ -70,6 +70,10 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
         }
     }
 
+    /// Posts the notice an event describes once macOS allows it, unless the user turned the event off.
+    ///
+    /// - Parameter notice: Builds the notice when it is delivered, or returns nil when there is nothing to tell any more.
+    /// - Returns: Whether macOS accepted a notification.
     func notify(
         _ event: NotificationEvent,
         _ notice: () -> BridgeNotice?
@@ -84,6 +88,7 @@ final class BridgeNotifications: NSObject, ObservableObject, BridgeNotifying, UN
         }
     }
 
+    /// Removes the event's notification, whether it is still pending or already shown.
     func withdraw(_ event: NotificationEvent) {
         center.removePendingNotificationRequests(withIdentifiers: [event.identifier])
         center.removeDeliveredNotifications(withIdentifiers: [event.identifier])

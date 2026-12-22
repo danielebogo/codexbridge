@@ -41,6 +41,9 @@ final class ProviderAlerts: ObservableObject {
     /// Reads balances again while the app runs.
     private var timer: Timer?
 
+    /// Counts the keys replaced, so that a read that started with an old key is dropped.
+    private var keyReplacements = 0
+
     /// Stores the threshold.
     private static let thresholdKey = "lowCreditThreshold"
 
@@ -108,9 +111,12 @@ final class ProviderAlerts: ObservableObject {
     ///
     /// An OpenRouter key counts with what is left under its spending cap when that is lower. A balance that could
     /// not be read, or one in another currency, is shown as such and announced neither way. When nothing could be
-    /// read, what was known stays, so a failed read never withdraws an alert.
+    /// read, what was known stays, so a failed read never withdraws an alert, and a key cap that could not be read
+    /// keeps the last one known. A read that a key replacement overtook is dropped.
     func refreshCredits() async {
-        guard let read = await readCredits() else { return }
+        let started = keyReplacements
+        guard let fetched = await readCredits(), started == keyReplacements else { return }
+        let read = fetched.map { $0.keepingCap(of: credits[$0.account]) }
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
         let previous = lowAccounts
         for credit in read {
@@ -130,6 +136,23 @@ final class ProviderAlerts: ObservableObject {
         }
         // Described when macOS is ready, so the notification names the accounts that are low by then.
         _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
+    }
+
+    /// Forgets the balance and the alert of an account whose key was replaced, then reads the balances again.
+    ///
+    /// The old key's cap and balance no longer apply, and a read still running with the old key is dropped.
+    /// - Parameter account: The account whose key changed.
+    func replacedKey(of account: String) async {
+        keyReplacements += 1
+        credits[account] = nil
+        if lowAccounts.remove(account) != nil {
+            if lowAccounts.isEmpty {
+                notifier.withdraw(.lowCredit)
+            } else {
+                _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
+            }
+        }
+        await refreshCredits()
     }
 
     /// The notification for the accounts that are low on credit now, or nil when none is.

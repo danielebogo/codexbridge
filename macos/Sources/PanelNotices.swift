@@ -17,6 +17,7 @@ struct PanelNotices: View {
     /// Hides the new models without adding them.
     let dismissNewModels: () -> Void
 
+    /// Opens the release page of an update.
     @Environment(\.openURL) private var openURL
 
     var body: some View {

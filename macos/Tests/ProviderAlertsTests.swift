@@ -12,6 +12,8 @@ import Testing
 // - Several accounts announced under one identifier, so that each notification replaces the one before
 // - A notification that still names an account after it recovered
 // - A balance read that failed, taken for accounts that recovered
+// - A key cap that could not be read, taken for a key without a cap
+// - The balance of a replaced key, still shown or announced
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -21,13 +23,20 @@ struct ProviderAlertsTests {
     /// What the next credit read returns.
     private final class Source {
         var credits: [ProviderCredit]? = []
+        var duringRead: () async -> Void = {}
     }
 
     private let source = Source()
 
     private func makeAlerts() -> ProviderAlerts {
         ProviderAlerts(
-            readCredits: { [source] in source.credits },
+            readCredits: { [source] in
+                let credits = source.credits
+                let hook = source.duringRead
+                source.duringRead = {}
+                await hook()
+                return credits
+            },
             notifier: notifier,
             defaults: defaults,
             accountName: { $0 == "openrouter-work" ? "OpenRouter" : "Lab" }
@@ -199,5 +208,44 @@ struct ProviderAlertsTests {
         #expect(notifier.notices == [.lowCredit(account: "OpenRouter", remaining: 3.2, cap: nil)])
         #expect(notifier.withdrawn.isEmpty)
         #expect(alerts.credits["openrouter-work"]?.remaining == 3.2)
+    }
+
+    @Test func test_refreshCredits_capReadFailed_keepsTheLowCapAlert() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyProblem: "failed")]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == [.lowCredit(account: "OpenRouter", remaining: 1, cap: 10)])
+        #expect(notifier.withdrawn.isEmpty)
+        #expect(alerts.credits["openrouter-work"]?.keyRemaining == 1)
+    }
+
+    @Test func test_replacedKey_lowBalance_readsAgainAndWithdrawsTheAlert() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 40)]
+
+        await alerts.replacedKey(of: "openrouter-work")
+
+        #expect(alerts.credits["openrouter-work"]?.remaining == 40)
+        #expect(notifier.withdrawn == [.lowCredit])
+    }
+
+    @Test func test_replacedKey_duringARead_dropsThatRead() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1)]
+        source.duringRead = { [source] in
+            source.credits = [ProviderCredit(account: "openrouter-work", remaining: 40)]
+            await alerts.replacedKey(of: "openrouter-work")
+        }
+
+        await alerts.refreshCredits()
+
+        #expect(alerts.credits["openrouter-work"]?.remaining == 40)
+        #expect(notifier.notices.isEmpty)
     }
 }

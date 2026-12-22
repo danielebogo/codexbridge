@@ -290,10 +290,12 @@ export class ResponsesStream {
     this.onUsage?.(outcome, consumed);
   }
 
-  end() {
+  // Ends a response that neither completed nor failed, such as one Codex cancelled, without sending
+  // anything more. `consumed` keeps the tokens the provider billed before then.
+  end({ consumed = null } = {}) {
     if (this.closed) return;
     this.closed = true;
-    this.reportUsage('incomplete', null);
+    this.reportUsage('incomplete', consumed);
     if (!this.res.writableEnded) this.res.end();
   }
 }

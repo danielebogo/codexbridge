@@ -46,6 +46,17 @@ test('test_appStateExport_stoppedBridge_givesARedactedReport', async () => {
   assert.equal(typeof report.diagnostics === 'object', true);
 });
 
+test('test_appStateExport_credentialsReadableByOthers_redactsTheHomePathInTheError', async () => {
+  const userHome = home();
+  fs.chmodSync(path.join(userHome, '.codex-claude-bridge/credentials.json'), 0o644);
+
+  const { stdout } = await run(process.execPath, [appState, 'export'], { env: { HOME: userHome, PATH: process.env.PATH } });
+
+  const report = JSON.parse(stdout);
+  assert.doesNotMatch(stdout, new RegExp(userHome));
+  assert.match(report.credentialsError, /^~\/\.codex-claude-bridge\/credentials\.json can be read by other users\./);
+});
+
 test('test_appStateCredits_withoutOpenRouter_listsNothing', async () => {
   const { stdout } = await run(process.execPath, [appState, 'credits'], { env: { HOME: home(), PATH: process.env.PATH } });
 

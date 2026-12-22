@@ -44,6 +44,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         observeNavigation()
     }
 
+    /// Not supported: the window is only created in code.
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("SettingsWindowController is only created in code.")
@@ -71,14 +72,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         services.diagnostics.stop()
     }
 
+    /// Every item the toolbar can show, so that pages can change its items.
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.sidebarTrackingSeparator, Self.back, .flexibleSpace, Self.search, Self.addProvider]
     }
 
+    /// The items before a page adds its own.
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.sidebarTrackingSeparator, .flexibleSpace]
     }
 
+    /// Creates the back button, the search field and the add button the first time a page shows them.
     func toolbar(
         _ toolbar: NSToolbar,
         itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,

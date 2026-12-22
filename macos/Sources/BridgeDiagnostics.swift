@@ -137,6 +137,7 @@ struct BridgeDiagnostics: Decodable, Equatable {
     /// Limits in force, or nil from an older bridge.
     let limits: Limits?
 
+    /// The report's fields, read by the decoder below.
     private enum CodingKeys: String, CodingKey {
         case running, cpu, memory, claude, turns, websockets, limits
     }

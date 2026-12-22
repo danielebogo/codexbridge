@@ -133,11 +133,11 @@ function checkToolChoice(choice, calls, name) {
   if ((choice === 'required' || choice?.function) && !calls.length) throw new TurnError(`${name} answered without the tool call Codex required.`);
 }
 
-/** Whether a provider's value is a token count: a non-negative number the app can hold. Some send text. */
+/** Whether a provider's value is a token count: a whole, non-negative number the app can hold. Some send text. */
 function isCount(value) {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return false;
   const count = Number(value);
-  return Number.isFinite(count) && count >= 0 && count <= Number.MAX_SAFE_INTEGER;
+  return Number.isSafeInteger(count) && count >= 0;
 }
 
 /** Adds a usage report to the earlier ones of a reply: a field a later report leaves out keeps its value. */
@@ -148,7 +148,7 @@ function mergeUsage(previous, next) {
 
 /** A token count as a number, or zero for a value that is not one. */
 function tokenCount(value) {
-  return isCount(value) ? Math.floor(Number(value)) : 0;
+  return isCount(value) ? Number(value) : 0;
 }
 
 /** What a Chat Completions usage object reports, for the usage record, or undefined when it reports neither tokens nor a cost. */
@@ -370,7 +370,7 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
       stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error', { consumed });
       onProblem('unavailable');
     } else if (controller.signal.aborted) {
-      return; // Codex cancelled the turn and no longer reads it.
+      stream.end({ consumed }); // Codex cancelled the turn and no longer reads it, but the provider billed what it sent.
     } else if (error instanceof TurnError) {
       stream.fail(error.message, error.code, { consumed });
       onProblem(error.kind);

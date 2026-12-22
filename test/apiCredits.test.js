@@ -2,6 +2,7 @@
 // - A refused key reported as an empty balance
 // - A key OpenRouter does not let read the balance reported as refused, although its requests work
 // - An OpenRouter key's spending cap mistaken for the account balance, or lost when the balance cannot be read
+// - An OpenRouter key whose cap could not be read reported as a key without a cap
 // - A balance read from a host whose API is not the one CodexBar documents for it
 // - A balance in yuan compared with a threshold in dollars
 // - A down or slow endpoint that blocks the app
@@ -57,6 +58,17 @@ test('test_readCredits_openRouterKeyWithoutCap_givesOnlyTheBalance', async (t) =
   assert.deepEqual(await readCredits({ connection, apiKey }), { account: 'openrouter-work', currency: 'USD', remaining: 12.4 });
 });
 
+test('test_readCredits_openRouterKeyUnreadable_givesTheBalanceAndTheKeyProblem', async (t) => {
+  for (const [status, keyProblem] of [[500, 'failed'], [403, 'notPermitted']]) {
+    const { connection } = await provider(t, {
+      '/api/v1/credits': json(200, { data: { total_credits: 20, total_usage: 7.6 } }),
+      '/api/v1/key': json(status, { error: { message: 'Unavailable' } }),
+    });
+
+    assert.deepEqual(await readCredits({ connection, apiKey }), { account: 'openrouter-work', currency: 'USD', remaining: 12.4, keyProblem }, String(status));
+  }
+});
+
 test('test_readCredits_openRouterCapWithoutRemaining_subtractsTheKeysUsage', async (t) => {
   const { connection } = await provider(t, {
     '/api/v1/credits': json(200, { data: { total_credits: 20, total_usage: 7.6 } }),
@@ -84,7 +96,7 @@ test('test_readCredits_refusedKey_isSignedOut', async (t) => {
 
   const result = await readCredits({ connection, apiKey });
 
-  assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', problem: 'signedOut' });
+  assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', problem: 'signedOut', keyProblem: 'signedOut' });
   assert.doesNotMatch(JSON.stringify(result), new RegExp(apiKey));
 });
 
@@ -99,7 +111,7 @@ test('test_readCredits_silentEndpoint_givesUp', async (t) => {
 
   const result = await readCredits({ connection, apiKey, timeoutMs: 100 });
 
-  assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', problem: 'failed' });
+  assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', problem: 'failed', keyProblem: 'failed' });
 });
 
 test('test_readCredits_deepSeek_prefersTheDollarBalance', async (t) => {

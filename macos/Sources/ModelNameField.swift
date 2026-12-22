@@ -50,7 +50,7 @@ struct ModelNameField: View {
         .help("Leave empty to use the original name")
     }
 
-    /// Saves a changed name, then shows the one the bridge kept.
+    /// Saves a changed name, then shows the one the bridge kept, unless the user typed another one meanwhile.
     private func save() {
         let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if isSaving || name == model.name { return }
@@ -60,8 +60,13 @@ struct ModelNameField: View {
                 model,
                 to: name
             )
-            if hasRun, let saved = bridge.snapshot?.models.first(where: { $0.id == model.id }) { draft = saved.name }
             isSaving = false
+            // A name typed while this one was saved is newer: it stays, and is saved now or when the field is left.
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) != name {
+                if !isFocused { save() }
+                return
+            }
+            if hasRun, let saved = bridge.snapshot?.models.first(where: { $0.id == model.id }) { draft = saved.name }
         }
     }
 }

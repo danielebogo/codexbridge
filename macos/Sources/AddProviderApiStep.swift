@@ -8,6 +8,9 @@ struct AddProviderApiStep: View {
     /// Knows whether the test reached the provider.
     @ObservedObject var monitor: BridgeMonitor
 
+    /// Whether the user is typing the address, so that leaving the field confirms it.
+    @FocusState private var isEditingAddress: Bool
+
     var body: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 14) {
             if flow.method.isDirectApi {
@@ -27,6 +30,9 @@ struct AddProviderApiStep: View {
                 row("Base URL", hint: "The bridge adds /chat/completions and /models. Use https unless the server runs on this Mac.") {
                     TextField("Base URL", text: $flow.apiBaseUrl, prompt: Text("https://api.example.com/v1"))
                         .font(.system(.body, design: .monospaced))
+                        .focused($isEditingAddress)
+                        .onSubmit { flow.confirmAddress() }
+                        .onChange(of: isEditingAddress) { if !$0 { flow.confirmAddress() } }
                 }
             }
             row("API key", hint: "Saved in a file only you can read, and kept out of Time Machine and logs.") {

@@ -57,6 +57,9 @@ final class BridgeControllerFixture {
     /// Accounts whose CLI says that nobody is signed in.
     var signedOutAccounts: Set<String> = []
 
+    /// Accounts whose check fails without a report, as after a timeout.
+    var failingChecks: Set<String> = []
+
     /// What each command received on standard input, in order. Commands without input are left out.
     private(set) var inputs: [String] = []
 
@@ -192,6 +195,7 @@ final class BridgeControllerFixture {
 
     /// Answers a check of one account with the catalog or a missing sign-in.
     private func answer(of account: String) -> AppCommand.Result {
+        if failingChecks.contains(account) { return .init(exitCode: 1, text: "The check timed out.") }
         let source = #""provider":"\#(owner(of: account))"\#(owner(of: account) == account ? "" : #","connection":"\#(account)""#)"#
         if signedOutAccounts.contains(account) {
             return .init(exitCode: 0, text: #"{"catalogs":[],"problems":[{\#(source),"reason":"signedOut"}]}"#)

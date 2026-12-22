@@ -11,9 +11,16 @@ struct UsageBudget: Equatable {
     /// Whether reaching the limit turns off the metered and credit accounts, until the user turns them on again.
     var pausesPaidAccounts = false
 
+    /// The precision at which spending is compared with the limit: a billionth of a dollar. It is finer than any
+    /// price, so costs below a cent still count, and coarser than the rounding errors of adding many costs up.
+    static let comparisonPrecision = 1e-9
+
     /// The highest threshold that a month's spending reached, or nil below the first one or without a budget.
+    ///
+    /// Both amounts are rounded to `comparisonPrecision` first, so ten costs of $0.10 reach a $1 limit.
     func reachedPercent(spent: Double) -> Int? {
         guard let monthlyLimit, monthlyLimit > 0 else { return nil }
-        return Self.thresholds.last { spent >= monthlyLimit * Double($0) / 100 }
+        let units = { (dollars: Double) in (dollars / Self.comparisonPrecision).rounded() }
+        return Self.thresholds.last { units(spent) >= units(monthlyLimit * Double($0) / 100) }
     }
 }

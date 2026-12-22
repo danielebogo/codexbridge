@@ -99,6 +99,12 @@ final class UsageMonitor: ObservableObject {
         ).totals.cost
     }
 
+    /// The current month as it is saved with the announced threshold and the pause, such as `2026-12`.
+    private var monthKey: String {
+        let month = calendar.dateComponents([.year, .month], from: now())
+        return String(format: "%04d-%02d", month.year ?? 0, month.month ?? 0)
+    }
+
     /// Adds up the last record for the Usage page.
     func summary(
         period: UsagePeriod,
@@ -150,8 +156,7 @@ final class UsageMonitor: ObservableObject {
     private func checkBudget() async {
         let spent = monthSpent
         guard let percent = budget.reachedPercent(spent: spent), let limit = budget.monthlyLimit else { return }
-        let month = calendar.dateComponents([.year, .month], from: now())
-        let key = String(format: "%04d-%02d", month.year ?? 0, month.month ?? 0)
+        let key = monthKey
         let announced = (defaults.string(forKey: Self.announcedKey) ?? "").split(separator: ":")
         let isNew = !(announced.count == 2 && announced[0] == key && (Int(announced[1]) ?? 0) >= percent)
         let pauseDue = percent == 100 && budget.pausesPaidAccounts && defaults.string(forKey: Self.pausedKey) != key && !isPausing
@@ -162,8 +167,14 @@ final class UsageMonitor: ObservableObject {
         if pauseDue {
             let revision = budgetRevision
             isPausing = true
-            // Checked again once nothing else runs: the user may have raised the limit or stopped the pause meanwhile.
-            paused = await pausePaidAccounts { revision == self.budgetRevision && self.budget.pausesPaidAccounts }
+            // Checked again once nothing else runs: the user may have raised the limit or stopped the pause meanwhile,
+            // or a new month may have started with nothing spent.
+            paused = await pausePaidAccounts {
+                revision == self.budgetRevision
+                    && self.budget.pausesPaidAccounts
+                    && self.monthKey == key
+                    && self.budget.reachedPercent(spent: self.monthSpent) == 100
+            }
             isPausing = false
             // A new limit has thresholds of its own: the next read checks it.
             if revision != budgetRevision { return }

@@ -5,6 +5,7 @@ struct UpdateStatusRow: View {
     /// Checks for updates and installs them.
     @ObservedObject var updates: BridgeUpdates
 
+    /// Opens the release page of an update.
     @Environment(\.openURL) private var openURL
 
     var body: some View {

@@ -20,6 +20,9 @@ struct ProviderRow: View {
     /// Opens its details.
     let open: () -> Void
 
+    /// Whether the sheet that replaces an API key is open.
+    @State private var isReplacingKey = false
+
     var body: some View {
         HStack(spacing: 10) {
             Button(action: open) {
@@ -44,7 +47,9 @@ struct ProviderRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Shows its details")
-            if isSignedOut {
+            if isSignedOut && connection.usesApiKey {
+                Button("Replace API Key…") { isReplacingKey = true }
+            } else if isSignedOut {
                 if signIn.waiting.contains(connection.id) { ProgressView().controlSize(.small) }
                 Button("Sign In…") { signIn.start(connection.id) }
             }
@@ -57,6 +62,14 @@ struct ProviderRow: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
+        }
+        .sheet(isPresented: $isReplacingKey) {
+            ReplaceApiKeySheet(
+                connection: connection,
+                bridge: bridge,
+                monitor: monitor,
+                alerts: alerts
+            )
         }
     }
 
@@ -92,6 +105,8 @@ struct ProviderRow: View {
         if let remaining = credit.remaining { parts.append("\(credit.formatted(remaining)) credit left") }
         if let keyRemaining = credit.keyRemaining, let keyLimit = credit.keyLimit {
             parts.append("key cap \(Self.dollars(keyRemaining)) of \(Self.dollars(keyLimit)) left")
+        } else if credit.keyProblem != nil {
+            parts.append("key cap could not be read")
         }
         return parts.joined(separator: " · ")
     }

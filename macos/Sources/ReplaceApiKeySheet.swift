@@ -11,6 +11,9 @@ struct ReplaceApiKeySheet: View {
     /// Tests the account again once the key is saved.
     let monitor: BridgeMonitor
 
+    /// Forgets the old key's balance and reads the new one.
+    let alerts: ProviderAlerts
+
     /// Closes the sheet.
     @Environment(\.dismiss) private var dismiss
 
@@ -28,6 +31,7 @@ struct ReplaceApiKeySheet: View {
             Text("Replace the API key for \(connection.name)").font(.headline)
             SecureField("API key", text: $key)
                 .textFieldStyle(.roundedBorder)
+                .disabled(isSaving)
             Label("Saved in a file only you can read, and kept out of Time Machine and logs.", systemImage: "lock.fill")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -39,8 +43,10 @@ struct ReplaceApiKeySheet: View {
             HStack {
                 if isSaving { ProgressView().controlSize(.small) }
                 Spacer()
+                // A save that started cannot be stopped, so the sheet stays until it ends.
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button("Save") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(key.isEmpty || isSaving)
@@ -51,15 +57,17 @@ struct ReplaceApiKeySheet: View {
         .interactiveDismissDisabled(isSaving)
     }
 
-    /// Saves the key, then checks that the provider accepts it.
+    /// Saves the key as submitted, then reads the new balance and checks that the provider accepts it.
     private func save() {
+        if isSaving { return }
+        let submitted = key
         isSaving = true
         issue = nil
         Task {
             await bridge.waitUntilIdle()
             let isSaved = await bridge.replaceApiKey(
                 of: connection,
-                with: key
+                with: submitted
             )
             isSaving = false
             guard isSaved else {
@@ -68,6 +76,7 @@ struct ReplaceApiKeySheet: View {
             }
             key = ""
             dismiss()
+            await alerts.replacedKey(of: connection.id)
             _ = await monitor.checkAccount(connection.id)
         }
     }

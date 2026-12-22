@@ -52,10 +52,10 @@ export function readUsage(file) {
   return saved;
 }
 
-/** A token count as a number: text, negative or missing values from a provider count as zero. */
+/** A token count as a number: text is read, and fractional, negative or missing values count as zero. */
 function tokenCount(value) {
-  const count = Number(value);
-  return Number.isFinite(count) && count > 0 && count <= Number.MAX_SAFE_INTEGER ? Math.floor(count) : 0; // The app reads whole counts it can hold.
+  const count = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+  return Number.isSafeInteger(count) && count >= 0 ? count : 0; // The app reads whole counts it can hold.
 }
 
 /** The counts of one route on one day, before any turn. */

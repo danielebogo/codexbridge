@@ -17,6 +17,7 @@ import Testing
 // - A second cancel that closes the sheet before the first one knows whether the account was removed
 // - A key typed for one address, then sent to another before any test
 // - A second account created while the first could not be removed, which is then left behind
+// - A key typed before the address, then sent to another server than the one confirmed
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -351,5 +352,17 @@ struct AddProviderFlowTests {
             ["add", "claude", "Other"],
             ["remove", "claude-other"],
         ])
+    }
+
+    @Test func test_connectApi_keyTypedBeforeAConfirmedAddressThatChanged_asksForTheKeyAgain() async {
+        await flow.choose(method: .custom)
+        flow.accountName = "Lab"
+        flow.apiKey = "sk-test-key"
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.confirmAddress()
+
+        flow.apiBaseUrl = "https://api.other.example/v1"
+
+        #expect(flow.apiKey.isEmpty)
     }
 }

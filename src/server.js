@@ -1119,7 +1119,7 @@ if (isMain) {
     }
   }
   const runtime = checkoutRevision(fileURLToPath(new URL('..', import.meta.url)));
-  const { server, log, config, state } = createBridge(undefined, undefined, runtime);
+  const { server, log, config, state, usage } = createBridge(undefined, undefined, runtime);
   for (const provider of new Set(config.models.map(providerForModel).filter((id) => Object.hasOwn(providerCommands, id)))) {
     const key = `${providerCommands[provider]}Path`;
     claudeCapabilities(config[key], provider).then((caps) => {
@@ -1135,8 +1135,9 @@ if (isMain) {
   // Reload after code updates: exit once idle and let launchd restart us with the new code.
   let active = 0;
   let reloadPending = false;
-  const exitGracefully = () => { // Planned exits must save the final marker; startup failures must not overwrite another bridge's state.
+  const exitGracefully = async () => { // Planned exits must save the final marker; startup failures must not overwrite another bridge's state.
     state.flush();
+    await usage.flush(); // The last turns' usage is written asynchronously and would otherwise be lost.
     process.exit(0);
   };
   const restartIfIdle = () => {

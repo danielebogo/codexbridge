@@ -166,6 +166,8 @@ try {
     let usage = null;
     try { usage = readUsage(path.join(directory, USAGE_FILE)); } catch { /* An unreadable record is left out. */ }
     const { state, port, revision, uptimeSeconds, enabled, connected } = await serviceStatus();
+    // A problem's message names files under the home folder, which names the user.
+    for (const [field, message] of Object.entries(problems)) problems[field] = redactLog(message, { home });
     console.log(JSON.stringify({
       generatedAt: new Date().toISOString(),
       platform: { os: process.platform, release: os.release(), arch: process.arch, node: process.version },
