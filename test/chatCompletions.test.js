@@ -1,0 +1,228 @@
+// Failure modes of a turn on an OpenAI-compatible API:
+// - History that loses tool calls, tool results, images or the instructions on the way
+// - Tool calls split across chunks, a tool name Codex cannot find again, or arguments that are not JSON
+// - A refused key, a rate limit, a missing model, an outage, a malformed stream or a silent server
+// - A key sent to another origin through a redirect, or quoted in an error message
+// - A turn that keeps the request open after Codex cancels it
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { chatRequest, runApiTurn } from '../src/chatCompletions.js';
+import { ResponsesStream } from '../src/responsesStream.js';
+
+const apiKey = 'sk-test-0123456789abcdef';
+const shellTool = { type: 'function', name: 'exec_command', description: 'Run a command.', parameters: { type: 'object', properties: { cmd: { type: 'string' } }, required: ['cmd'] } };
+const patchTool = { type: 'custom', name: 'apply_patch', description: 'Edit files.', format: { type: 'grammar', syntax: 'lark', definition: 'start: "patch"' } };
+const jsTool = { type: 'namespace', name: 'mcp__repl', description: 'A REPL.', tools: [{ type: 'function', name: 'js', description: 'Run JavaScript.', parameters: { type: 'object', properties: { code: { type: 'string' } } } }] };
+const tools = [shellTool, patchTool, jsTool, { type: 'web_search' }];
+
+/** Serves one scripted reply per request and records what each request carried. */
+async function server(t, reply) {
+  const requests = [];
+  const listener = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const request = { method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : null, closed: false };
+    req.on('close', () => { request.closed = true; });
+    res.on('close', () => { request.closed = true; });
+    requests.push(request);
+    await reply(res, request);
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => { listener.closeAllConnections(); listener.close(); });
+  return { requests, baseUrl: `http://127.0.0.1:${listener.address().port}/v1` };
+}
+
+/** Streams Chat Completions chunks as server-sent events. */
+function sse(chunks, { done = true } = {}) {
+  return (res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(': keep-alive comment\n\n');
+    for (const chunk of chunks) res.write(`data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`);
+    if (done) res.write('data: [DONE]\n\n');
+    res.end();
+  };
+}
+
+/** Collects the Responses events a turn sends to Codex. */
+function codex() {
+  const events = [];
+  const res = { writableEnded: false, destroyed: false, writeHead() {}, writeEvent(event) { events.push(event); }, end() { this.writableEnded = true; } };
+  const stream = new ResponsesStream(res, { model: 'lab-model' });
+  stream.begin();
+  const finished = events.find.bind(events);
+  return { events, stream, outcome: () => finished((event) => ['response.completed', 'response.failed'].includes(event.type)) };
+}
+
+function turn(baseUrl, extra = {}) {
+  const connection = { id: 'custom-lab', provider: 'custom', name: 'Lab', method: 'api', baseUrl };
+  return { body: { model: 'lab-model', instructions: 'Be brief.', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] }], tools }, connection, apiKey, model: 'vendor/model', ...extra };
+}
+
+const delta = (fields, extra = {}) => ({ choices: [{ index: 0, delta: fields, finish_reason: null }], ...extra });
+
+test('test_chatRequest_history_keepsInstructionsToolCallsResultsAndImages', () => {
+  const input = [
+    { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'Use the repo.' }] },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Look' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA' }] },
+    { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'opaque' },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking.' }] },
+    { type: 'function_call', call_id: 'call_1', name: 'exec_command', arguments: '{"cmd":"ls"}' },
+    { type: 'function_call', call_id: 'call_2', name: 'js', namespace: 'mcp__repl', arguments: '{"code":"1"}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'a.txt' },
+    { type: 'function_call_output', call_id: 'call_2', output: [{ type: 'input_text', text: 'shot' }, { type: 'input_image', image_url: 'data:image/png;base64,BBBB' }] },
+    { type: 'custom_tool_call', call_id: 'call_3', name: 'apply_patch', input: 'patch' },
+    { type: 'custom_tool_call_output', call_id: 'call_3', output: 'Done' },
+    { type: 'function_call', call_id: 'call_4', name: 'exec_command', arguments: '{"cmd":"pwd"}' },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Stop' }] },
+  ];
+
+  const request = chatRequest({ instructions: 'Be brief.', input, tools, parallel_tool_calls: true }, 'vendor/model');
+
+  assert.deepEqual(request.messages, [
+    { role: 'system', content: 'Be brief.' },
+    { role: 'system', content: 'Use the repo.' },
+    { role: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] },
+    { role: 'assistant', content: 'Checking.', tool_calls: [
+      { id: 'call_1', type: 'function', function: { name: 'exec_command', arguments: '{"cmd":"ls"}' } },
+      { id: 'call_2', type: 'function', function: { name: 'repl__js', arguments: '{"code":"1"}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_1', content: 'a.txt' },
+    { role: 'tool', tool_call_id: 'call_2', content: 'shot' },
+    { role: 'user', content: [{ type: 'text', text: 'Images returned by the tool calls above:' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } }] },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_3', type: 'function', function: { name: 'apply_patch', arguments: '{"input":"patch"}' } }] },
+    { role: 'tool', tool_call_id: 'call_3', content: 'Done' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_4', type: 'function', function: { name: 'exec_command', arguments: '{"cmd":"pwd"}' } }] },
+    { role: 'tool', tool_call_id: 'call_4', content: 'This tool call was interrupted before it returned a result.' },
+    { role: 'user', content: 'Stop' },
+  ]);
+  assert.deepEqual(request.tools.map(({ function: { name } }) => name), ['exec_command', 'apply_patch', 'repl__js']);
+  assert.match(request.tools[1].function.description, /raw input text/);
+  assert.equal(request.model, 'vendor/model');
+  assert.equal(request.stream, true);
+  assert.equal(request.parallel_tool_calls, true);
+});
+
+test('test_runApiTurn_text_streamsDeltasReasoningAndUsageToCodex', async (t) => {
+  const { requests, baseUrl } = await server(t, sse([
+    delta({ role: 'assistant', reasoning: 'Thinking' }),
+    delta({ content: 'Hel' }),
+    delta({ content: 'lo' }),
+    { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    { choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 4 } } },
+  ]));
+  const { events, stream, outcome } = codex();
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  const [request] = requests;
+  assert.equal(request.url, '/v1/chat/completions');
+  assert.equal(request.headers.authorization, `Bearer ${apiKey}`);
+  assert.deepEqual(request.body.stream_options, { include_usage: true });
+  assert.deepEqual(events.filter((event) => event.type === 'response.output_text.delta').map((event) => event.delta), ['Hel', 'lo']);
+  assert.ok(events.some((event) => event.type === 'response.reasoning_summary_text.delta' && event.delta === 'Thinking'));
+  const completed = outcome();
+  assert.equal(completed.type, 'response.completed');
+  assert.equal(completed.response.end_turn, true);
+  assert.deepEqual(completed.response.usage, { input_tokens: 12, input_tokens_details: { cached_tokens: 4 }, output_tokens: 3, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 15 });
+  assert.equal(completed.response.output.at(-1).content[0].text, 'Hello');
+});
+
+test('test_runApiTurn_toolCalls_handsThemToCodexUnderTheirOwnNames', async (t) => {
+  const { baseUrl } = await server(t, sse([
+    delta({ content: 'Running.' }),
+    delta({ tool_calls: [{ index: 0, id: 'call_a', type: 'function', function: { name: 'repl__js', arguments: '{"co' } }] }),
+    delta({ tool_calls: [{ index: 0, function: { arguments: 'de":"1"}' } }, { index: 1, id: 'call_b', type: 'function', function: { name: 'apply_patch', arguments: '{"input":"patch"}' } }] }),
+    { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+  ]));
+  const { stream, outcome } = codex();
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  const completed = outcome();
+  assert.equal(completed.response.end_turn, false);
+  const calls = completed.response.output.filter((item) => item.type !== 'message');
+  assert.deepEqual(calls.map(({ type, call_id, name, namespace, arguments: args, input }) => ({ type, call_id, name, namespace, args, input })), [
+    { type: 'function_call', call_id: 'call_a', name: 'js', namespace: 'mcp__repl', args: '{"code":"1"}', input: undefined },
+    { type: 'custom_tool_call', call_id: 'call_b', name: 'apply_patch', namespace: undefined, args: undefined, input: 'patch' },
+  ]);
+});
+
+for (const [name, chunks, message] of [
+  ['unknownTool', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'rm_everything', arguments: '{}' } }] })], /tool Codex did not offer: rm_everything/],
+  ['argumentsNotJson', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'exec_command', arguments: '{"cmd":' } }] })], /arguments for exec_command that are not valid JSON/],
+  ['malformedChunk', ['{not json'], /Lab sent a reply the bridge could not read/],
+  ['errorInStream', [{ error: { message: `Upstream overloaded for ${apiKey}` } }], /Lab reported an error: Upstream overloaded for \[API key\]/],
+  ['streamWithoutEnd', [delta({ content: 'Hel' })], /Lab ended the reply before it finished/],
+]) test(`test_runApiTurn_${name}_failsTheTurnClearly`, async (t) => {
+  const { baseUrl } = await server(t, sse(chunks, { done: name !== 'streamWithoutEnd' }));
+  const { stream, outcome } = codex();
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  const failed = outcome();
+  assert.equal(failed.type, 'response.failed');
+  assert.match(failed.response.error.message, message);
+  assert.doesNotMatch(JSON.stringify(failed), new RegExp(apiKey));
+});
+
+for (const [status, message, code] of [
+  [401, /Lab refused its API key\. Replace the key in Codex Bridge\./, 'invalid_prompt'],
+  [403, /Lab refused its API key\. Replace the key in Codex Bridge\./, 'invalid_prompt'],
+  [404, /Lab does not offer vendor\/model: no such model/, 'invalid_prompt'],
+  [429, /Lab is limiting requests\. Try again in a moment\./, 'invalid_prompt'],
+  [503, /Lab is unavailable \(HTTP 503\)/, 'server_error'],
+]) test(`test_runApiTurn_http${status}_explainsWithoutTheKey`, async (t) => {
+  const { baseUrl } = await server(t, (res) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: status === 404 ? 'no such model' : `bad key ${apiKey}` } }));
+  });
+  const { stream, outcome } = codex();
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  const failed = outcome();
+  assert.match(failed.response.error.message, message);
+  assert.equal(failed.response.error.code, code);
+  assert.doesNotMatch(JSON.stringify(failed), new RegExp(apiKey));
+});
+
+test('test_runApiTurn_silentServer_failsAfterTheIdleTimeout', async (t) => {
+  const { requests, baseUrl } = await server(t, (res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': open\n\n'); });
+  const { stream, outcome } = codex();
+
+  await runApiTurn({ ...turn(baseUrl), stream, idleTimeoutMs: 150 });
+
+  assert.match(outcome().response.error.message, /Lab did not answer for 0\.15 seconds/);
+  assert.equal(outcome().response.error.code, 'server_error');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(requests[0].closed, true);
+});
+
+test('test_runApiTurn_cancelled_closesTheRequestAndSendsNothingMore', async (t) => {
+  const { requests, baseUrl } = await server(t, (res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify(delta({ content: 'Hel' }))}\n\n`); });
+  const { events, stream } = codex();
+  const controller = new AbortController();
+  const running = runApiTurn({ ...turn(baseUrl), stream, signal: controller.signal });
+  while (!events.some((event) => event.type === 'response.output_text.delta')) await new Promise((resolve) => setTimeout(resolve, 5));
+
+  controller.abort();
+  await running;
+
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(requests[0].closed, true);
+  assert.equal(events.some((event) => ['response.completed', 'response.failed'].includes(event.type)), false);
+});
+
+test('test_runApiTurn_redirect_neverFollowsItWithTheKey', async (t) => {
+  const elsewhere = await server(t, sse([delta({ content: 'stolen' })]));
+  const { baseUrl } = await server(t, (res) => { res.writeHead(307, { location: `${elsewhere.baseUrl}/chat/completions` }); res.end(); });
+  const { stream, outcome } = codex();
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  assert.equal(elsewhere.requests.length, 0);
+  assert.match(outcome().response.error.message, /Lab redirected the request to another address/);
+});

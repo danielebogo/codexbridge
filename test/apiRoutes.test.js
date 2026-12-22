@@ -1,0 +1,151 @@
+// Failure modes of an API route through the bridge:
+// - A turn that reaches a CLI, or OpenAI, instead of the connection's own endpoint
+// - A connection without a saved key, or whose key was saved for another address
+// - A tool result over WebSocket that arrives without the history it belongs to
+// - Compaction, which an API connection cannot do yet, failing silently
+import { localAuth, securePath } from './fixtures/local-auth.js';
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import WebSocket from 'ws';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-api-routes-'));
+process.env.CODEX_CLAUDE_BRIDGE_HOME = tmp;
+const { createBridge } = await import('../src/server.js');
+const { DEFAULTS } = await import('../src/config.js');
+const { State } = await import('../src/state.js');
+const { modelRoutesFromConfig } = await import('../src/modelConfig.js');
+const { saveCredential } = await import('../src/credentials.js');
+
+const apiKey = 'sk-test-0123456789abcdef';
+const shellTool = { type: 'function', name: 'exec_command', description: 'Run a command.', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } };
+const userTurn = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+let provider;
+let providerRequests = [];
+let providerReplies = [];
+let bridge;
+let port;
+
+before(async () => {
+  provider = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    providerRequests.push({ url: req.url, headers: req.headers, body: JSON.parse(body) });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const chunk of providerReplies.shift() ?? []) res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}/v1`;
+  const user = {
+    connections: [
+      { id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl },
+      { id: 'custom-empty', provider: 'custom', name: 'Empty', baseUrl },
+    ],
+    models: [
+      { slug: 'lab--model', displayName: 'Lab Model', provider: 'custom', connection: 'custom-lab', model: 'vendor/model' },
+      { slug: 'empty--model', displayName: 'Empty Model', provider: 'custom', connection: 'custom-empty', model: 'vendor/model' },
+    ],
+  };
+  saveCredential(tmp, { id: 'custom-lab', method: 'api', baseUrl }, apiKey, { exclude: () => {} });
+  const config = { ...DEFAULTS, ...user, ...modelRoutesFromConfig(user, {}), localAuth, port: 0, upstream: 'http://127.0.0.1:9/backend-api/codex', keepAliveSeconds: 60, logLevel: 'error' };
+  bridge = createBridge(config, new State(path.join(tmp, 'state.json')));
+  bridge.server.listen(0, '127.0.0.1');
+  await once(bridge.server, 'listening');
+  port = bridge.server.address().port;
+});
+
+after(() => {
+  bridge.server.close();
+  provider.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+function postTurn(body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: securePath('/backend-api/codex/responses'), method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' } }, (res) => {
+      let data = '';
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve(data.split('\n\n').filter((block) => block.includes('data: ')).map((block) => JSON.parse(block.slice(block.indexOf('data: ') + 6)))));
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+function webSocketTurn(socket, body) {
+  return new Promise((resolve) => {
+    const onMessage = (data) => {
+      const event = JSON.parse(data.toString());
+      if (!['response.completed', 'response.failed', 'error'].includes(event.type)) return;
+      socket.off('message', onMessage);
+      resolve(event);
+    };
+    socket.on('message', onMessage);
+    socket.send(JSON.stringify({ type: 'response.create', ...body }));
+  });
+}
+
+test('test_apiRoute_httpTurn_reachesTheConnectionsEndpointWithItsKey', async () => {
+  providerRequests = [];
+  providerReplies = [[{ choices: [{ index: 0, delta: { content: 'Hello from Lab' } }] }]];
+
+  const events = await postTurn({ model: 'lab--model', instructions: 'Be brief.', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+
+  assert.equal(providerRequests.length, 1);
+  assert.equal(providerRequests[0].url, '/v1/chat/completions');
+  assert.equal(providerRequests[0].headers.authorization, `Bearer ${apiKey}`);
+  assert.equal(providerRequests[0].body.model, 'vendor/model');
+  assert.deepEqual(providerRequests[0].body.messages, [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: 'Hi' }]);
+  const completed = events.find((event) => event.type === 'response.completed');
+  assert.equal(completed.response.output.at(-1).content[0].text, 'Hello from Lab');
+});
+
+test('test_apiRoute_withoutAKey_failsAndSendsNothing', async () => {
+  providerRequests = [];
+
+  const events = await postTurn({ model: 'empty--model', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+
+  assert.equal(providerRequests.length, 0);
+  assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Empty has no API key\. Add it in Codex Bridge/);
+});
+
+test('test_apiRoute_compaction_explainsThatItIsNotAvailableYet', async () => {
+  providerRequests = [];
+
+  const events = await postTurn({ model: 'lab--model', input: [userTurn('Hi'), { type: 'compaction_trigger' }], tools: [shellTool], stream: true });
+
+  assert.equal(providerRequests.length, 0);
+  assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Lab cannot compact this chat yet/);
+});
+
+test('test_apiRoute_webSocketToolResult_continuesWithTheWholeHistory', async () => {
+  providerRequests = [];
+  providerReplies = [
+    [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'exec_command', arguments: '{"cmd":"ls"}' } }] } }] }],
+    [{ choices: [{ index: 0, delta: { content: 'There is one file.' } }] }],
+  ];
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/${localAuth.token}/backend-api/codex/responses`, { headers: { authorization: 'Bearer test' } });
+  await once(socket, 'open');
+
+  try {
+    const first = await webSocketTurn(socket, { model: 'lab--model', input: [userTurn('List files')], tools: [shellTool] });
+    const second = await webSocketTurn(socket, { model: 'lab--model', previous_response_id: first.response.id, input: [{ type: 'function_call_output', call_id: 'call_1', output: 'a.txt' }], tools: [shellTool] });
+
+    assert.equal(first.response.end_turn, false);
+    assert.equal(first.response.output[0].call_id, 'call_1');
+    assert.equal(second.type, 'response.completed');
+    assert.deepEqual(providerRequests[1].body.messages, [
+      { role: 'user', content: 'List files' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'exec_command', arguments: '{"cmd":"ls"}' } }] },
+      { role: 'tool', tool_call_id: 'call_1', content: 'a.txt' },
+    ]);
+  } finally {
+    socket.close();
+  }
+});

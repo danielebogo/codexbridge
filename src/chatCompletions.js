@@ -1,0 +1,243 @@
+// Runs a Codex turn on an OpenAI-compatible Chat Completions API, such as OpenRouter's.
+// Codex keeps the whole conversation and runs every tool itself, so each turn is one request:
+// the Responses history goes out as chat messages, and the streamed reply comes back as
+// Responses events, with tool calls handed to Codex under the names it offered them.
+//
+// Failure modes: history that loses tool calls, results or images; tool calls split across
+// chunks or naming a tool Codex did not offer; a refused key, a rate limit, a missing model,
+// an outage, a malformed or unfinished stream, or a server that stops answering; a key sent
+// to another origin through a redirect, or quoted in an error; a request left open after
+// Codex cancels the turn.
+import { codexToolCatalog } from './codexTools.js';
+import { sanitizeInputForOpenAI } from './codexInput.js';
+import { usageObject } from './responsesStream.js';
+
+/** How long a reply may stay silent before the turn fails. Reasoning models can pause for minutes. */
+export const IDLE_TIMEOUT_MS = 300_000;
+const INTERRUPTED = 'This tool call was interrupted before it returned a result.';
+const DETAIL_LENGTH = 300;
+
+/** Splits Responses content into its text and its images. */
+function contentParts(content) {
+  if (typeof content === 'string') return { text: content, images: [] };
+  const parts = Array.isArray(content) ? content : [];
+  const text = parts.filter((part) => typeof part?.text === 'string').map((part) => part.text).join('\n');
+  const images = parts.filter((part) => part?.type === 'input_image' && part.image_url)
+    .map((part) => ({ type: 'image_url', image_url: { url: part.image_url } }));
+  return { text, images };
+}
+
+function userContent(content) {
+  const { text, images } = contentParts(content);
+  return images.length ? [...(text ? [{ type: 'text', text }] : []), ...images] : text;
+}
+
+/** Translates Codex's history into chat messages. Every tool call gets an answer, as Chat Completions requires. */
+function chatMessages(instructions, input, toolName) {
+  const messages = instructions ? [{ role: 'system', content: instructions }] : [];
+  let calls = null; // The assistant message whose tool calls are being answered.
+  let answered = new Set();
+  let images = [];
+  const closeCalls = () => {
+    if (!calls) return;
+    for (const { id } of calls.tool_calls) if (!answered.has(id)) messages.push({ role: 'tool', tool_call_id: id, content: INTERRUPTED });
+    // Tool messages carry text only, so images returned by tools follow them as a user message.
+    if (images.length) messages.push({ role: 'user', content: [{ type: 'text', text: 'Images returned by the tool calls above:' }, ...images] });
+    calls = null;
+    answered = new Set();
+    images = [];
+  };
+  const addCall = (id, name, args) => {
+    if (!calls || answered.size) {
+      closeCalls();
+      const previous = messages.at(-1);
+      calls = previous?.role === 'assistant' && !previous.tool_calls ? previous : { role: 'assistant', content: null };
+      calls.tool_calls = [];
+      if (calls !== previous) messages.push(calls);
+    }
+    calls.tool_calls.push({ id, type: 'function', function: { name, arguments: args } });
+  };
+  const addResult = (id, output) => {
+    if (!calls?.tool_calls.some((call) => call.id === id)) return; // Its call was compacted away.
+    const { text, images: returned } = contentParts(output);
+    messages.push({ role: 'tool', tool_call_id: id, content: text });
+    answered.add(id);
+    images.push(...returned);
+  };
+  for (const item of sanitizeInputForOpenAI(input).input) {
+    if (item?.type === 'function_call') addCall(item.call_id, toolName(item), item.arguments);
+    else if (item?.type === 'custom_tool_call') addCall(item.call_id, toolName(item), JSON.stringify({ input: item.input }));
+    else if (['function_call_output', 'custom_tool_call_output'].includes(item?.type)) addResult(item.call_id, item.output);
+    else if (item?.type === 'message') {
+      closeCalls();
+      if (item.role === 'assistant') messages.push({ role: 'assistant', content: contentParts(item.content).text });
+      else if (item.role === 'user') messages.push({ role: 'user', content: userContent(item.content) });
+      else messages.push({ role: 'system', content: contentParts(item.content).text });
+    }
+    // Reasoning, hosted search and other provider-specific items have no chat equivalent.
+  }
+  closeCalls();
+  return messages;
+}
+
+/** Builds the tools Codex offered, and finds each one again by the name the model uses. */
+function chatTools(tools) {
+  const catalog = codexToolCatalog(tools, { workspaceAlias: false });
+  const names = new Map([...catalog].map(([name, entry]) => [`${entry.namespace ?? ''}/${entry.name}`, name]));
+  return {
+    catalog,
+    toolName: ({ namespace, name }) => names.get(`${namespace ?? ''}/${name}`) ?? name,
+    definitions: [...catalog.values()].map(({ mcpTool }) => ({ type: 'function', function: { name: mcpTool.name, description: mcpTool.description, parameters: mcpTool.inputSchema } })),
+  };
+}
+
+/** The Chat Completions request for a Codex Responses request. */
+export function chatRequest(body, model) {
+  const { definitions, toolName } = chatTools(body.tools);
+  return {
+    model,
+    messages: chatMessages(body.instructions, body.input, toolName),
+    ...(definitions.length ? { tools: definitions, tool_choice: 'auto' } : {}),
+    ...(definitions.length && typeof body.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: body.parallel_tool_calls } : {}),
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+}
+
+/** A failure the user can act on. `code` tells Codex whether retrying could help. */
+class TurnError extends Error {
+  constructor(message, code = 'invalid_prompt') {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The provider's own explanation, shortened and without the key. */
+function detail(text, apiKey) {
+  let message = text;
+  try { message = JSON.parse(text)?.error?.message ?? text; } catch { /* Plain text. */ }
+  return String(message ?? '').split(apiKey).join('[API key]').replace(/\s+/g, ' ').trim().slice(0, DETAIL_LENGTH);
+}
+
+function statusError(status, text, { name, apiKey, model }) {
+  const reason = detail(text, apiKey);
+  if (status === 401 || status === 403) return new TurnError(`${name} refused its API key. Replace the key in Codex Bridge.`);
+  if (status === 404) return new TurnError(`${name} does not offer ${model}${reason ? `: ${reason}` : '.'}`);
+  if (status === 429) return new TurnError(`${name} is limiting requests. Try again in a moment.${reason ? ` ${reason}` : ''}`);
+  if (status >= 300 && status < 400) return new TurnError(`${name} redirected the request to another address. Check the address saved for it.`);
+  if (status >= 500) return new TurnError(`${name} is unavailable (HTTP ${status}). Try again later.`, 'server_error');
+  return new TurnError(`${name} rejected the request (HTTP ${status})${reason ? `: ${reason}` : '.'}`);
+}
+
+/** Reads server-sent events as JSON objects until `[DONE]`. Comments keep the connection alive. */
+async function* events(body, onActivity) {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for await (const chunk of body) {
+    onActivity();
+    buffer += decoder.decode(chunk, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') return;
+      let event;
+      try { event = JSON.parse(data); } catch { throw new TurnError('unreadable'); }
+      yield event;
+    }
+  }
+  throw new TurnError('unfinished');
+}
+
+/** Gives Codex the tool calls the model asked for, under the names Codex offered them. */
+function handOver(calls, catalog, stream, name) {
+  const entries = calls.map((call) => {
+    const entry = catalog.get(call.name);
+    if (!entry) throw new TurnError(`${name} asked for a tool Codex did not offer: ${call.name}.`);
+    let args;
+    try { args = JSON.parse(call.arguments || '{}'); } catch { args = null; }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TurnError(`${name} sent arguments for ${call.name} that are not valid JSON.`);
+    return { callId: call.id, entry, args: entry.custom ? { input: args.input } : args };
+  });
+  for (const call of entries) stream.codexToolCall(call);
+}
+
+/**
+ * Runs one Codex turn on `connection` and streams the reply through `stream`, which it always
+ * finishes unless `signal` cancels the turn first. The key is sent only to the connection's own
+ * address: redirects are refused rather than followed.
+ */
+export async function runApiTurn({ body, stream, connection, apiKey, model, signal, idleTimeoutMs = IDLE_TIMEOUT_MS, keepAliveMs = 15_000 }) {
+  const { name } = connection;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener('abort', cancel, { once: true });
+  let idle;
+  let timedOut = false;
+  const resetIdle = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => { timedOut = true; controller.abort(); }, idleTimeoutMs);
+  };
+  const keepAlive = setInterval(() => stream.keepAlive(), keepAliveMs);
+  try {
+    if (signal?.aborted) return;
+    const request = chatRequest(body, model);
+    const { catalog } = chatTools(body.tools);
+    resetIdle();
+    let response;
+    try {
+      response = await fetch(`${connection.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify(request),
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+      throw new TurnError(`Could not reach ${name}. Check the connection and the address saved for it.`, 'server_error');
+    }
+    if (!response.ok) throw statusError(response.status, await response.text().catch(() => ''), { name, apiKey, model });
+
+    const calls = [];
+    let usage;
+    try {
+      for await (const event of events(response.body, resetIdle)) {
+        if (event?.error) throw new TurnError(`${name} reported an error: ${detail(JSON.stringify(event), apiKey)}`, 'server_error');
+        if (event?.usage) usage = event.usage;
+        const delta = event?.choices?.[0]?.delta ?? {};
+        stream.reasoningDelta(delta.reasoning ?? delta.reasoning_content);
+        stream.textDelta(delta.content);
+        for (const part of delta.tool_calls ?? []) {
+          const call = calls[part.index ?? 0] ??= { id: part.id, name: '', arguments: '' };
+          if (part.id) call.id = part.id;
+          if (part.function?.name) call.name += part.function.name;
+          if (part.function?.arguments) call.arguments += part.function.arguments;
+        }
+      }
+    } catch (error) {
+      if (controller.signal.aborted || !(error instanceof TurnError)) throw error;
+      if (error.message === 'unreadable') throw new TurnError(`${name} sent a reply the bridge could not read.`, 'server_error');
+      if (error.message === 'unfinished') throw new TurnError(`${name} ended the reply before it finished.`, 'server_error');
+      throw error;
+    }
+    const requested = calls.filter(Boolean);
+    handOver(requested, catalog, stream, name);
+    stream.complete(usageObject({
+      input: usage?.prompt_tokens ?? 0,
+      cached: usage?.prompt_tokens_details?.cached_tokens ?? 0,
+      output: usage?.completion_tokens ?? 0,
+    }), { endTurn: !requested.length });
+  } catch (error) {
+    if (timedOut) stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error');
+    else if (controller.signal.aborted) return; // Codex cancelled the turn and no longer reads it.
+    else if (error instanceof TurnError) stream.fail(error.message, error.code);
+    else stream.fail(`${name} failed unexpectedly. Try again.`, 'server_error');
+  } finally {
+    clearTimeout(idle);
+    clearInterval(keepAlive);
+    signal?.removeEventListener('abort', cancel);
+    if (!controller.signal.aborted) controller.abort(); // Releases the response body if the reply ended early.
+  }
+}

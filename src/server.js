@@ -30,6 +30,8 @@ import { checkoutRevision } from './revision.js';
 import { NativeSlots } from './nativeSlots.js';
 import { createTurnEndMonitor } from './turnEndMonitor.js';
 import { providerStatus } from './providerStatus.js';
+import { runApiTurn } from './chatCompletions.js';
+import { readCredential } from './credentials.js';
 import { isOnDemand, standDown, startedByLogin } from './onDemand.js';
 
 export { decodeBody } from './requestLimits.js';
@@ -327,6 +329,25 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     return claudeSteer.inspect(threadId, codexTurnId(headers, body), body.model, body.input);
   }
 
+  /** Runs a turn on an API connection. Codex keeps the history and runs the tools, so nothing waits here between turns. */
+  async function handleApiResponses(res, body, modelCfg, connection) {
+    const stream = new ResponsesStream(res, { model: body.model });
+    stream.begin();
+    if (body.input?.some?.((item) => item?.type === 'compaction_trigger')) {
+      stream.fail(`${connection.name} cannot compact this chat yet. Start a new chat to continue.`);
+      return;
+    }
+    let apiKey;
+    try { apiKey = readCredential(BRIDGE_HOME, connection); } catch (error) { stream.fail(error.message); return; }
+    if (!apiKey) {
+      stream.fail(`${connection.name} has no API key. Add it in Codex Bridge, then try again.`);
+      return;
+    }
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000 });
+  }
+
   async function handleClaudeResponses(req, res, { body, modelCfg, lease, slot }) {
     if (body.previous_response_id) { // HTTP has no connection cache; require replay rather than silently losing earlier context.
       res.writeHead(400, { 'content-type': 'application/json' });
@@ -341,6 +362,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       stream.fail(problem);
       return;
     }
+    if (connection.method !== 'cli') return handleApiResponses(res, body, modelCfg, connection);
     const { provider } = connection;
     const { nativeFork } = providerRegistry[provider];
     const nativeState = connectionState(state, connection.id);

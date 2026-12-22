@@ -36,6 +36,7 @@ export function nativeRuntime(config, modelCfg, serviceTier) {
   const connection = connectionForModel(config, modelCfg);
   const problem = connectionProblem(connection);
   if (problem) throw new Error(problem);
+  if (connection.method !== 'cli') throw new Error(`${connection.name} runs on its API, not on a CLI.`);
   const { provider } = connection;
   const account = accountEnvironment(connection);
   const model = modelCfg.model ?? modelCfg.claudeModel;

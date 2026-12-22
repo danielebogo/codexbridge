@@ -114,7 +114,6 @@ export function withConnectionState(entries = [], { id, provider }, { disabled =
 /** Explains why a connection cannot run a turn, or returns null when it can. */
 export function connectionProblem(connection) {
   if (connection.removed) return `The connection ${connection.name} was removed from Codex Bridge. Choose another model to continue this chat.`;
-  if (connection.method !== 'cli') return `${connection.name} (${providerRegistry[connection.provider].label}) uses an API connection, which this version cannot run yet. Choose another model.`;
   return null;
 }
 
