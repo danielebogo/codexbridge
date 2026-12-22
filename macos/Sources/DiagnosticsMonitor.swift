@@ -54,12 +54,13 @@ final class DiagnosticsMonitor: ObservableObject {
         samples.map(\.cpuPercent).max()
     }
 
-    /// Reads now and every few seconds until `stop()`.
+    /// Reads now and every few seconds until `stop()`. A read scheduled before `stop()` never starts.
     func start() {
         guard timer == nil else { return }
-        Task { await refresh() }
+        let started = generation
+        Task { await refresh(started: started) }
         let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+            Task { await self?.refresh(started: started) }
         }
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
@@ -77,10 +78,14 @@ final class DiagnosticsMonitor: ObservableObject {
     ///
     /// Does nothing while another read runs, and drops a read that finishes after `stop()`.
     func refresh() async {
-        if isReading { return }
+        await refresh(started: generation)
+    }
+
+    /// Reads unless reading stopped since `started`, the generation the read was scheduled in.
+    private func refresh(started: Int) async {
+        if isReading || started != generation { return }
         isReading = true
         defer { isReading = false }
-        let started = generation
         let report = await read()
         if started != generation { return }
         guard let report else {

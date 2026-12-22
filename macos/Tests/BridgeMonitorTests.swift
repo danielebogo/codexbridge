@@ -12,6 +12,7 @@ import Testing
 // - A manual refresh that starts while a discovery is running
 // - Codex's configuration edited for a moment, unreadable, or changed by an intentional stop
 // - An account that never signed in, stays signed out across relaunches, or signs out again
+// - New models of an account removed while the app was closed
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -396,6 +397,21 @@ struct BridgeMonitorTests {
 
         #expect(answered)
         #expect(bridge.receivedAccounts == ["openrouter-work"])
+    }
+
+    @Test func test_forgetAccounts_notListedAnymore_dropsTheirNewModels() async {
+        let monitor = makeMonitor()
+        let work = { (models: [String]) in
+            ModelCatalog(provider: "claude", connection: "claude-work", models: models.map { .init(model: $0, name: $0) })
+        }
+        await discover(monitor, [catalog("claude", "opus"), work(["opus"])])
+        await discover(monitor, [catalog("claude", "opus", "fable"), work(["opus", "sonnet"])])
+        #expect(monitor.newModels.map(\.id.model) == ["fable", "sonnet"])
+
+        monitor.forgetAccounts(notIn: ["claude"])
+
+        #expect(monitor.newModels.map(\.id.model) == ["fable"])
+        #expect(monitor.catalogs.map(\.account) == ["claude"])
     }
 
     @Test func test_discoverNow_duringAnotherDiscovery_doesNotLaunchProvidersAgain() async {

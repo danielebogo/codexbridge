@@ -374,25 +374,20 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return .success(record)
     }
 
-    /// Pauses every metered and credit account not paused yet, once the monthly budget is reached.
+    /// Pauses every metered and credit account in one change, once the monthly budget is reached.
     ///
-    /// Waits for a running change first. A paused account is turned off and refuses its existing chats too, so an
-    /// account the user had only turned off is paused as well. Each stays paused until the user turns it on in
-    /// Providers.
+    /// Waits for a running change first. The bridge reads its own configuration, so the pause never depends on a
+    /// status this app may not have read yet. A paused account is turned off and refuses its existing chats too, until
+    /// the user turns it on in Providers.
     /// - Returns: Whether every paid account is paused.
     func pausePaidAccounts() async -> Bool {
         await waitUntilIdle()
-        var pausedAll = true
-        for connection in connections where ["metered", "credits"].contains(connection.billing) && !connection.isPaused {
-            let paused = await runBridgeCommand(
-                "account",
-                title: "Pausing \(connection.name)",
-                arguments: ["pause", connection.id],
-                explainsFailure: true
-            )
-            pausedAll = pausedAll && paused
-        }
-        return pausedAll
+        return await runBridgeCommand(
+            "account",
+            title: "Pausing paid accounts",
+            arguments: ["pause-paid"],
+            explainsFailure: true
+        )
     }
 
     /// Reads the running bridge's resources, or nil when they could not be read.
@@ -476,14 +471,10 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         provider: String,
         name: String
     ) async -> String? {
-        let previous = Set(connections.map(\.id))
-        let isAdded = await runBridgeCommand(
-            "account",
+        await runAccountAdd(
             title: "Adding account",
-            arguments: ["add", provider, name],
-            explainsFailure: true
+            arguments: [provider, name]
         )
-        return isAdded ? connections.first { !previous.contains($0.id) && $0.provider == provider }?.id : nil
     }
 
     /// Creates an API account. Its key reaches the bridge on standard input, never in the arguments, which other processes can read.
@@ -496,15 +487,48 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         baseUrl: String?,
         apiKey: String
     ) async -> String? {
-        let previous = Set(connections.map(\.id))
-        let isAdded = await runBridgeCommand(
-            "account",
+        await runAccountAdd(
             title: "Adding provider",
-            arguments: ["add", provider, name] + [baseUrl].compactMap { $0 },
-            input: Data(apiKey.utf8),
-            explainsFailure: true
+            arguments: [provider, name] + [baseUrl].compactMap { $0 },
+            input: Data(apiKey.utf8)
         )
-        return isAdded ? connections.first { !previous.contains($0.id) && $0.provider == provider }?.id : nil
+    }
+
+    /// Runs `codexbridge account add` and returns the identifier it printed for the account it created.
+    ///
+    /// The command names the account itself, so the result never depends on a status read before or after it.
+    /// - Returns: The new account's identifier, or nil when it was not created or not named.
+    private func runAccountAdd(
+        title: String,
+        arguments: [String],
+        input: Data? = nil
+    ) async -> String? {
+        guard installation == .bundled else { return nil }
+        guard
+            let output = await perform(
+                title: title,
+                executable: runtime,
+                arguments: [script("codexbridge.js"), "account", "add"] + arguments,
+                input: input,
+                proving: nil,
+                explainsFailure: true
+            )
+        else {
+            return nil
+        }
+        guard let created = Self.createdAccount(in: output) else {
+            issue = "The account was added, but the bridge did not say which one. Check Providers."
+            return nil
+        }
+        return created
+    }
+
+    /// The identifier on the `Account ID:` line that `codexbridge account add` prints, or nil when there is none.
+    static func createdAccount(in output: String) -> String? {
+        let prefix = "Account ID: "
+        return output.split(whereSeparator: \.isNewline)
+            .last { $0.hasPrefix(prefix) }
+            .map { $0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) }
     }
 
     /// Replaces an API account's key. The key reaches the bridge on standard input, never in the arguments.
@@ -672,7 +696,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             input: input,
             proving: health,
             explainsFailure: explainsFailure
-        )
+        ) != nil
     }
 
     /// Runs one change at a time, then refreshes the status.
@@ -680,7 +704,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// - Parameter health: What the command's own verification proves when it succeeds. The bridge may have
     ///   changed again by the time the status is read. Nil for a command that does not change the service.
     /// - Parameter explainsFailure: Whether the command's error message is meant for the user.
-    /// - Returns: Whether the command ran and succeeded.
+    /// - Returns: What the command printed when it ran and succeeded, or nil otherwise.
     @discardableResult
     private func perform(
         title: String,
@@ -689,22 +713,22 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         input: Data? = nil,
         proving health: BridgeHealth?,
         explainsFailure: Bool = false
-    ) async -> Bool {
-        guard operation == nil else { return false }
+    ) async -> String? {
+        guard operation == nil else { return nil }
         begin(title)
         defer { operation = nil }
         if health != nil { serviceChangeObserver?() }
         await discovery.cancel()
-        let succeeded = await runLogged(
+        let output = await runLogged(
             title,
             executable: executable,
             arguments: arguments,
             input: input,
             explainsFailure: explainsFailure
         )
-        if succeeded, let health { healthObserver?(health) }
+        if output != nil, let health { healthObserver?(health) }
         await readSnapshot()
-        return succeeded
+        return output
     }
 
     /// Marks the start of an operation, which its caller ends.
@@ -717,7 +741,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Runs a command, logs its output and reports a failure in the panel.
     ///
     /// - Parameter explainsFailure: Whether the last line of the output tells the user what to do.
-    /// - Returns: Whether the command succeeded.
+    /// - Returns: What the command printed when it succeeded, or nil when it failed.
     @discardableResult
     private func runLogged(
         _ title: String,
@@ -725,7 +749,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         arguments: [String],
         input: Data? = nil,
         explainsFailure: Bool = false
-    ) async -> Bool {
+    ) async -> String? {
         do {
             let result = try await execute(
                 executable,
@@ -733,14 +757,14 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
                 input: input
             )
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
-            if result.exitCode == 0 { return true }
+            if result.exitCode == 0 { return result.text }
             let reason = explainsFailure ? failureReason(in: result.text) : nil
             issue = reason ?? failureMessage("Action failed", logged: logged)
         } catch {
             let logged = appendLog(title, details: error.localizedDescription)
             issue = failureMessage("Action failed", logged: logged)
         }
-        return false
+        return nil
     }
 
     private func readSnapshot() async {

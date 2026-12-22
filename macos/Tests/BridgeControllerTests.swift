@@ -405,12 +405,41 @@ struct BridgeControllerTests {
         await controller.refresh()
 
         let paused = await controller.pausePaidAccounts()
-        let again = await controller.pausePaidAccounts()
 
         #expect(paused)
-        #expect(again)
-        #expect(fixture.accountCommands == [["pause", "custom-lab"], ["pause", "openrouter-work"]])
+        #expect(fixture.accountCommands == [["pause-paid"]])
         #expect(controller.connections.filter(\.isPaused).map(\.id) == ["custom-lab", "openrouter-work"])
+    }
+
+    @Test func test_pausePaidAccounts_statusNotReadYet_stillPausesThem() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude", "openrouter-work"]
+        fixture.statusExitCode = 1
+        let controller = fixture.makeController()
+        await controller.refresh()
+        #expect(controller.connections.isEmpty)
+
+        let paused = await controller.pausePaidAccounts()
+
+        #expect(paused)
+        #expect(fixture.accountCommands == [["pause-paid"]])
+    }
+
+    @Test func test_addApiAccount_statusUnreadableAfterwards_stillReturnsTheNewAccount() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude"]
+        let controller = fixture.makeController()
+        await controller.refresh()
+        fixture.statusExitCode = 1
+
+        let created = await controller.addApiAccount(
+            provider: "openrouter",
+            name: "Work",
+            baseUrl: nil,
+            apiKey: "sk-test-key"
+        )
+
+        #expect(created == "openrouter-work")
     }
 
     @Test func test_pausePaidAccounts_failure_reportsIt() async throws {

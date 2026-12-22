@@ -8,6 +8,10 @@
 // - A summary cut off at the length limit that replaces the whole history
 // - Codex's tool choice ignored, a tool call without an id, or agent messages dropped from the history
 // - Tokens of a billed reply lost when the turn then fails, or counts sent as text
+// - A reply cut off or filtered, or one with nothing in it, that Codex takes as finished
+// - A named tool choice lost, or tool calls Codex did not allow passed on
+// - Two calls with one id, a custom tool call without its input, or a result lost after an agent message
+// - Usage that is missing, or out of range, counted as a known number
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -134,6 +138,30 @@ test('test_chatRequest_toolChoice_keepsWhatCodexAskedFor', () => {
   assert.equal(choice(undefined), 'auto');
 });
 
+test('test_chatRequest_agentMessageBetweenACallAndItsResult_keepsTheResult', () => {
+  const input = [
+    { type: 'function_call', call_id: 'call_1', name: 'exec_command', arguments: '{"cmd":"ls"}' },
+    { type: 'agent_message', id: 'am_1', author: 'reviewer', recipient: 'builder', content: [{ type: 'input_text', text: 'Still there?' }] },
+    { type: 'function_call_output', call_id: 'call_1', output: 'a.txt' },
+  ];
+
+  const request = chatRequest({ input, tools }, 'vendor/model');
+
+  assert.deepEqual(request.messages, [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'exec_command', arguments: '{"cmd":"ls"}' } }] },
+    { role: 'tool', tool_call_id: 'call_1', content: 'a.txt' },
+    { role: 'user', content: 'Codex agent message from reviewer to builder:\nStill there?' },
+  ]);
+});
+
+test('test_chatRequest_namedToolChoice_namesTheToolTheModelKnows', () => {
+  const choice = (toolChoice) => chatRequest({ input: [], tools, tool_choice: toolChoice }, 'vendor/model').tool_choice;
+
+  assert.deepEqual(choice({ type: 'function', name: 'js', namespace: 'mcp__repl' }), { type: 'function', function: { name: 'repl__js' } });
+  assert.deepEqual(choice({ type: 'custom', name: 'apply_patch' }), { type: 'function', function: { name: 'apply_patch' } });
+  assert.equal(choice({ type: 'function', name: 'not_offered' }), 'auto');
+});
+
 test('test_chatRequest_compactionSummary_comesBackAsContext', () => {
   const input = [{ type: 'compaction', id: 'cmp_ccb_1', encrypted_content: summaryCompaction('Edited src/a.js.') }, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Next' }] }];
 
@@ -196,6 +224,40 @@ test('test_runApiTurn_summaryCutOffAtTheLengthLimit_failsAndKeepsTheHistory', as
   assert.equal(outcome().type, 'response.failed');
   assert.match(outcome().response.error.message, /Lab stopped the summary before it finished\. The chat was not compacted; try again\./);
   assert.equal(outcome().response.output?.some((item) => item.type === 'compaction') ?? false, false);
+});
+
+test('test_runApiTurn_filteredSummary_failsAndKeepsTheHistory', async (t) => {
+  const { baseUrl } = await server(t, sse([delta({ content: 'Goal: fix the' }), { choices: [{ index: 0, delta: {}, finish_reason: 'content_filter' }] }]));
+  const { stream, outcome } = codex();
+  const body = { ...turn(baseUrl).body, input: [{ type: 'compaction_trigger' }] };
+
+  await runApiTurn({ ...turn(baseUrl), body, stream });
+
+  assert.equal(outcome().type, 'response.failed');
+  assert.match(outcome().response.error.message, /Lab's content filter stopped the summary\. The chat was not compacted; try again\./);
+});
+
+test('test_runApiTurn_errorWithUsage_stillCountsItsTokens', async (t) => {
+  const { baseUrl } = await server(t, sse([{ error: { message: 'Overloaded' }, usage: { prompt_tokens: 5, completion_tokens: 1 } }]));
+  const reports = [];
+  const { stream, outcome } = codex({ onUsage: (result, consumed) => reports.push([result, consumed]) });
+
+  await runApiTurn({ ...turn(baseUrl), stream });
+
+  assert.equal(outcome().type, 'response.failed');
+  assert.deepEqual(reports, [['failed', { input: 5, cacheRead: 0, cacheWrite: 0, output: 1 }]]);
+});
+
+test('test_runApiTurn_emptyOrOutOfRangeUsage_isCountedAsMissing', async (t) => {
+  for (const usage of [{}, { prompt_tokens: 1e300, completion_tokens: 'many' }]) {
+    const { baseUrl } = await server(t, sse([delta({ content: 'Hi' }), { choices: [], usage }]));
+    const reports = [];
+    const { stream } = codex({ onUsage: (result, consumed) => reports.push([result, consumed]) });
+
+    await runApiTurn({ ...turn(baseUrl), stream });
+
+    assert.deepEqual(reports, [['completed', null]], JSON.stringify(usage));
+  }
 });
 
 test('test_runApiTurn_failureAfterABilledReply_stillCountsItsTokens', async (t) => {
@@ -274,6 +336,11 @@ test('test_runApiTurn_toolCalls_handsThemToCodexUnderTheirOwnNames', async (t) =
 for (const [name, chunks, message] of [
   ['unknownTool', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'rm_everything', arguments: '{}' } }] })], /tool Codex did not offer: rm_everything/],
   ['toolCallWithoutId', [delta({ tool_calls: [{ index: 0, function: { name: 'exec_command', arguments: '{}' } }] })], /Lab asked for exec_command without a call id/],
+  ['duplicateCallIds', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'exec_command', arguments: '{}' } }, { index: 1, id: 'call_a', function: { name: 'exec_command', arguments: '{}' } }] })], /Lab sent two tool calls with the id call_a/],
+  ['customToolWithoutInput', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'apply_patch', arguments: '{}' } }] })], /Lab sent apply_patch without its input/],
+  ['emptyReply', [], /Lab returned an empty reply/],
+  ['replyCutOff', [delta({ content: 'Hel' }), { choices: [{ index: 0, delta: {}, finish_reason: 'length' }] }], /Lab stopped the reply at its length limit/],
+  ['replyFiltered', [delta({ content: 'Hel' }), { choices: [{ index: 0, delta: {}, finish_reason: 'content_filter' }] }], /Lab's content filter stopped the reply/],
   ['argumentsNotJson', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'exec_command', arguments: '{"cmd":' } }] })], /arguments for exec_command that are not valid JSON/],
   ['malformedChunk', ['{not json'], /Lab sent a reply the bridge could not read/],
   ['errorInStream', [{ error: { message: `Upstream overloaded for ${apiKey}` } }], /Lab reported an error: Upstream overloaded for \[API key\]/],
@@ -312,6 +379,21 @@ for (const [status, message, code, problem] of [
   assert.equal(failed.response.error.code, code);
   assert.doesNotMatch(JSON.stringify(failed), new RegExp(apiKey));
   assert.deepEqual(problems, [problem]);
+});
+
+for (const [name, toolChoice, chunks, message] of [
+  ['noneButCalled', 'none', [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'exec_command', arguments: '{}' } }] })], /Lab called exec_command although Codex did not allow it/],
+  ['namedButAnotherCalled', { type: 'function', name: 'exec_command' }, [delta({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'apply_patch', arguments: '{"input":"patch"}' } }] })], /Lab called apply_patch although Codex did not allow it/],
+  ['requiredButNoneCalled', 'required', [delta({ content: 'Done.' })], /Lab answered without the tool call Codex required/],
+]) test(`test_runApiTurn_toolChoice_${name}_failsTheTurn`, async (t) => {
+  const { baseUrl } = await server(t, sse(chunks));
+  const { stream, outcome } = codex();
+  const base = turn(baseUrl);
+
+  await runApiTurn({ ...base, body: { ...base.body, tool_choice: toolChoice }, stream });
+
+  assert.equal(outcome().type, 'response.failed');
+  assert.match(outcome().response.error.message, message);
 });
 
 test('test_runApiTurn_unreachableOrAnswered_reportsTheProblemOrItsEnd', async (t) => {

@@ -21,6 +21,7 @@ final class UsageMonitor: ObservableObject {
     @Published var budget: UsageBudget {
         didSet {
             if oldValue.monthlyLimit != budget.monthlyLimit {
+                budgetRevision += 1
                 defaults.removeObject(forKey: Self.announcedKey)
                 defaults.removeObject(forKey: Self.pausedKey)
             }
@@ -51,6 +52,9 @@ final class UsageMonitor: ObservableObject {
 
     /// Whether paid accounts are being paused, so that a read meanwhile does not pause them again.
     private var isPausing = false
+
+    /// Counts the changes of the limit, so that a pause that outlived its limit is not recorded for the new one.
+    private var budgetRevision = 0
 
     /// Stores the monthly limit.
     private static let limitKey = "usageMonthlyLimit"
@@ -156,9 +160,12 @@ final class UsageMonitor: ObservableObject {
         if isNew { defaults.set("\(key):\(percent)", forKey: Self.announcedKey) }
         var paused = false
         if pauseDue {
+            let revision = budgetRevision
             isPausing = true
             paused = await pausePaidAccounts()
             isPausing = false
+            // A new limit has thresholds of its own: the next read checks it.
+            if revision != budgetRevision { return }
             if paused { defaults.set(key, forKey: Self.pausedKey) }
         }
         if !isNew && !paused { return }

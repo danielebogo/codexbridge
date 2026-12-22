@@ -29,6 +29,9 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Hands the API account problems of each status to the alerts.
     private var problemUpdates: AnyCancellable?
 
+    /// Forgets what the monitor remembers about accounts that each status no longer lists.
+    private var accountUpdates: AnyCancellable?
+
     /// Observes clicks while the panel is open or a forwarded button action is pending.
     private var clickMonitors: [Any] = []
 
@@ -62,6 +65,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         services.usage.start()
         services.alerts.start()
         observeProblems()
+        observeAccounts()
         let restartNeeded = services.updates.takeBridgeRestartRequest()
         Task {
             if restartNeeded { await services.bridge.restartAfterUpdate() }
@@ -102,6 +106,15 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .sink { [weak self] problems in
                 Task { @MainActor in await self?.services.alerts.observe(problems) }
             }
+    }
+
+    /// Forgets accounts removed outside the app, so their new models leave the icon and the lists. A status that
+    /// could not be read, or one from a service that does not list accounts, changes nothing.
+    private func observeAccounts() {
+        accountUpdates = services.bridge.$snapshot
+            .compactMap { $0?.connections.map { Set($0.map(\.id)) } }
+            .removeDuplicates()
+            .sink { [weak self] in self?.services.monitor.forgetAccounts(notIn: $0) }
     }
 
     /// Marks the icon and describes the same state in words.

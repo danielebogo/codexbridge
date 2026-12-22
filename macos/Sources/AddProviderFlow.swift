@@ -69,17 +69,29 @@ final class AddProviderFlow: ObservableObject {
     /// How the bridge reaches the models.
     @Published private(set) var method = Method.cli
 
-    /// The address of a custom API. A change needs another test of the connection.
+    /// The address of a custom API. A change needs another test of the connection, and a key already sent to the
+    /// previous address must be typed again: it is never sent to another address unasked.
     @Published var apiBaseUrl = "" {
-        didSet { if apiBaseUrl != oldValue { forgetApiTest() } }
+        didSet {
+            if apiBaseUrl == oldValue { return }
+            if keyWasSent { apiKey = "" }
+            forgetApiTest()
+        }
     }
 
     /// The API key the user typed. It is kept only until the flow ends, and reaches the bridge on standard input.
     ///
     /// A change needs another test of the connection.
     @Published var apiKey = "" {
-        didSet { if apiKey != oldValue { forgetApiTest() } }
+        didSet {
+            if apiKey == oldValue { return }
+            keyWasSent = false
+            forgetApiTest()
+        }
     }
+
+    /// Whether the key on screen was sent to the address on screen by a test.
+    private var keyWasSent = false
 
     /// The supported tools, or nil until they have been looked up.
     @Published private(set) var tools: [ProviderTool]?
@@ -157,7 +169,10 @@ final class AddProviderFlow: ObservableObject {
     func choose(method: Method) async {
         if isBusy || method == self.method { return }
         if let account { signIn.stop(account) }
-        guard await discardCreatedAccount() else { return }
+        isBusy = true
+        let discarded = await discardCreatedAccount()
+        isBusy = false
+        guard discarded else { return }
         // A name the user typed stays. One the flow suggested belongs to the method it was suggested for.
         if accountName.isEmpty || accountName == self.method.suggestedName { accountName = method.suggestedName ?? "" }
         apiKey = ""
@@ -179,6 +194,7 @@ final class AddProviderFlow: ObservableObject {
         issue = nil
         guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
+        keyWasSent = true
         guard
             let created = await bridge.addApiAccount(
                 provider: provider,
@@ -212,7 +228,10 @@ final class AddProviderFlow: ObservableObject {
     func choose(_ tool: ProviderTool) async {
         if isBusy || !canChoose(tool) || (provider == tool.provider && createdAccount != nil) { return }
         if let account { signIn.stop(account) }
-        guard await discardCreatedAccount() else { return }
+        isBusy = true
+        let discarded = await discardCreatedAccount()
+        isBusy = false
+        guard discarded else { return }
         issue = nil
         chosenModels = []
         provider = tool.provider
@@ -281,9 +300,12 @@ final class AddProviderFlow: ObservableObject {
     /// Ends the flow and removes an account that never got a model.
     ///
     /// - Returns: Whether the flow can close. It stays open, with `issue` explaining, when the account it created
-    ///   could not be removed, so that the account is never left behind unseen.
+    ///   could not be removed, so that the account is never left behind unseen, and while another action runs.
     @discardableResult
     func cancel() async -> Bool {
+        if isBusy { return false }
+        isBusy = true
+        defer { isBusy = false }
         apiKey = ""
         if let account { signIn.stop(account) }
         return await discardCreatedAccount()
@@ -305,15 +327,15 @@ final class AddProviderFlow: ObservableObject {
     @discardableResult
     private func discardCreatedAccount() async -> Bool {
         guard let created = createdAccount else { return true }
-        createdAccount = nil
         account = nil
         signIn.stop(created)
         await bridge.waitUntilIdle()
+        // Kept until the bridge confirms the removal, so a failed one can be tried again.
         guard await bridge.removeAccount(created) else {
-            createdAccount = created
             issue = bridge.issue ?? "Could not remove the account added here. Try again, or remove it in Providers."
             return false
         }
+        createdAccount = nil
         monitor.forget(created)
         return true
     }

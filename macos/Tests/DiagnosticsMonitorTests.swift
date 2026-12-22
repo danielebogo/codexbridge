@@ -8,6 +8,7 @@ import Testing
 // - Samples that grow without bound while the page stays open
 // - An export that reports success when the file could not be written
 // - Reads that overlap, or one that finishes after the page closed
+// - A page opened and closed at once that still reads
 @MainActor
 struct DiagnosticsMonitorTests {
     /// What the next read returns.
@@ -171,5 +172,15 @@ struct DiagnosticsMonitorTests {
 
         #expect(monitor.report == nil)
         #expect(monitor.samples.isEmpty)
+    }
+
+    @Test func test_start_stoppedAtOnce_neverReads() async {
+        let monitor = makeMonitor()
+
+        monitor.start()
+        monitor.stop()
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(source.reads == 0)
     }
 }

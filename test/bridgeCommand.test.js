@@ -464,6 +464,7 @@ test('test_command_accountAdd_afterRemovingAnApiAccount_neverReusesItsId', async
   const again = await f.run(['account', 'add', 'custom', 'Lab', 'https://api.other.example/v1'], {}, undefined, apiKey);
 
   assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^Account ID: custom-lab-2$/m);
   assert.deepEqual(readConfig(f).connections.map(({ id, removed }) => ({ id, removed })), [
     { id: 'custom-lab', removed: true },
     { id: 'custom-lab-2', removed: undefined },
@@ -479,10 +480,46 @@ test('test_command_accountRemove_keyThatCannotBeDeleted_removesTheAccountAndSays
   fs.chmodSync(credentials, 0o000); // The fixture's folder is removed with it.
 
   const result = await f.run(['account', 'remove', 'openrouter-router']);
+  fs.chmodSync(credentials, 0o600);
+  const retried = await f.run(['account', 'remove', 'openrouter-router']);
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Removed Router, but its API key could not be deleted from credentials\.json/);
   assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-router', provider: 'openrouter', name: 'Router', removed: true }]);
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.doesNotMatch(fs.readFileSync(credentials, 'utf8'), new RegExp(apiKey));
+});
+
+test('test_command_accountDisable_afterAPause_keepsItPaused', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+  await f.run(['account', 'pause', 'openrouter-router']);
+
+  const disabled = await f.run(['account', 'disable', 'openrouter-router']);
+
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-router', provider: 'openrouter', name: 'Router', disabled: true, paused: true }]);
+});
+
+test('test_command_accountPausePaid_pausesEveryPaidAccountAtOnce', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+  await f.run(['account', 'add', 'custom', 'Lab', 'https://api.example.com/v1'], {}, undefined, apiKey);
+  await f.run(['account', 'add', 'nim', 'NVIDIA NIM'], {}, undefined, apiKey);
+  await f.run(['account', 'disable', 'custom-lab']);
+
+  const paused = await f.run(['account', 'pause-paid']);
+  const again = await f.run(['account', 'pause-paid']);
+
+  assert.equal(paused.status, 0, paused.stderr);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(Object.fromEntries(readConfig(f).connections.map(({ id, disabled, paused: isPaused }) => [id, { disabled, paused: isPaused }])), {
+    'openrouter-router': { disabled: true, paused: true },
+    'custom-lab': { disabled: true, paused: true },
+    'nim-nvidia-nim': { disabled: undefined, paused: undefined },
+  });
 });
 
 test('test_command_accountPause_stopsAnAccountUntilItIsTurnedOnAgain', async (t) => {

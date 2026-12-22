@@ -10,6 +10,7 @@ import Testing
 // - An OpenRouter key near its spending cap left unannounced because the account balance is high
 // - A balance in yuan compared with a threshold in dollars
 // - Several accounts announced under one identifier, so that each notification replaces the one before
+// - A notification that still names an account after it recovered
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -154,5 +155,32 @@ struct ProviderAlertsTests {
         #expect(BridgeNotice.providerProblems(accounts: ["Lab", "OpenRouter"]).title == "Lab and OpenRouter need attention")
         #expect(BridgeNotice.lowCredits(accounts: ["Lab", "OpenRouter"]).title == "Lab and OpenRouter are low on credit")
         #expect(BridgeNotice.lowCredits(accounts: ["Lab", "OpenRouter"]).destination == .providers)
+    }
+
+    @Test func test_observe_oneOfTwoRecovers_namesOnlyTheOther() async {
+        let alerts = makeAlerts()
+        let lab = ProviderProblem(connection: "custom-lab", kind: .credits)
+
+        await alerts.observe([lab, ProviderProblem(connection: "openrouter-work", kind: .auth)])
+        await alerts.observe([lab])
+
+        #expect(notifier.notices.last == .providerProblem(account: "Lab", kind: .credits))
+    }
+
+    @Test func test_refreshCredits_oneOfTwoToppedUp_namesOnlyTheOther() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "custom-lab", remaining: 1),
+            ProviderCredit(account: "openrouter-work", remaining: 3.2),
+        ]
+        await alerts.refreshCredits()
+        source.credits = [
+            ProviderCredit(account: "custom-lab", remaining: 1),
+            ProviderCredit(account: "openrouter-work", remaining: 30),
+        ]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.last == .lowCredit(account: "Lab", remaining: 1, cap: nil))
     }
 }

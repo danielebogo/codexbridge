@@ -54,8 +54,8 @@ export function readUsage(file) {
 
 /** A token count as a number: text, negative or missing values from a provider count as zero. */
 function tokenCount(value) {
-  const count = Number(value);
-  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0; // The app reads whole counts.
+  const count = Math.floor(Number(value));
+  return Number.isSafeInteger(count) && count > 0 ? count : 0; // The app reads whole counts it can hold.
 }
 
 /** The counts of one route on one day, before any turn. */

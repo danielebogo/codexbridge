@@ -40,7 +40,7 @@ struct ModelsSettings: View {
             filters(entries)
             if navigation.modelFilter.scope == .new && !services.newModels.isEmpty { newModelsBanner }
             if refreshFailed {
-                Text("No provider answered. Check that Claude Code, Grok or Google Antigravity is installed and signed in, then refresh.")
+                Text(refreshFailure)
                     .foregroundStyle(.orange)
             }
             if shown.isEmpty {
@@ -140,6 +140,18 @@ struct ModelsSettings: View {
         var seen: Set<String> = []
         let filtered = [navigation.modelFilter.account].compactMap { $0 }
         return (entries.map(\.identity.account) + filtered).filter { seen.insert($0).inserted }
+    }
+
+    /// Why the last refresh found nothing, about the account the list is filtered by when there is one.
+    private var refreshFailure: String {
+        guard let account = navigation.modelFilter.account else {
+            return "No provider answered. Check that Claude Code, Grok or Google Antigravity is installed and signed in, then refresh."
+        }
+        let name = accountNames[account] ?? account
+        if bridge.connections.first(where: { $0.id == account })?.usesApiKey == true {
+            return "\(name) did not answer. Check its API key and address in Providers, then refresh."
+        }
+        return "\(name) did not answer. Check that it is installed and signed in, then refresh."
     }
 
     /// Names by connection identifier.

@@ -13,6 +13,8 @@ import Testing
 // - A key or address typed for one API that is sent to another
 // - A connection shown as tested after its name, address or key changed
 // - A cancel that closes the sheet although the account it created could not be removed
+// - A key tested with one address that is sent to another one
+// - A second cancel that closes the sheet before the first one knows whether the account was removed
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -267,5 +269,39 @@ struct AddProviderFlowTests {
         fixture.commandExitCode = 0
         #expect(await flow.cancel())
         #expect(fixture.accountCommands.suffix(2) == [["remove", "openrouter-work"], ["remove", "openrouter-work"]])
+    }
+
+    @Test func test_connectApi_addressChangedAfterATest_asksForTheKeyAgain() async {
+        await flow.choose(method: .custom)
+        flow.accountName = "Lab"
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+
+        flow.apiBaseUrl = "https://api.other.example/v1"
+
+        #expect(flow.apiKey.isEmpty)
+        #expect(!flow.canConnectApi)
+    }
+
+    @Test func test_cancel_twiceDuringRemoval_waitsForTheFirst() async {
+        await flow.choose(method: .openRouter)
+        flow.accountName = "Work"
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { arguments in
+            if arguments.contains("remove") { await suspension.hold() }
+        }
+        let first = Task { await flow.cancel() }
+        await suspension.reached()
+
+        let second = await flow.cancel()
+        suspension.release()
+        let ended = await first.value
+
+        #expect(!second)
+        #expect(ended)
+        #expect(fixture.accountCommands.filter { $0.first == "remove" }.count == 1)
     }
 }

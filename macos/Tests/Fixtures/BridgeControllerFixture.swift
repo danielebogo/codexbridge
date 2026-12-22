@@ -144,7 +144,8 @@ final class BridgeControllerFixture {
         guard arguments[0].hasSuffix("app-state.js") else {
             commands.append(arguments[1])
             if arguments[1] == "account" {
-                changeAccount(Array(arguments[2...]))
+                let output = changeAccount(Array(arguments[2...]))
+                return .init(exitCode: commandExitCode, text: commandExitCode == 0 ? output : failureText)
             } else if arguments[1] == "keep-running" {
                 if commandExitCode == 0 { try? saveAgent(keepAlive: arguments[2] == "on") }
             } else {
@@ -200,11 +201,21 @@ final class BridgeControllerFixture {
     }
 
     /// Records a command that changes an account, and applies it when it succeeds.
-    private func changeAccount(_ arguments: [String]) {
+    ///
+    /// - Returns: What the command prints when it succeeds, such as the identifier of an account it added.
+    private func changeAccount(_ arguments: [String]) -> String {
         accountCommands.append(arguments)
-        if commandExitCode != 0 { return }
+        if commandExitCode != 0 { return "" }
         switch arguments[0] {
-        case "add": connections.append("\(arguments[1])-\(arguments[2].lowercased())")
+        case "add":
+            let id = "\(arguments[1])-\(arguments[2].lowercased())"
+            connections.append(id)
+            return "Added \(arguments[2]).\nAccount ID: \(id)\n"
+        case "pause-paid":
+            for account in connections where ["metered", "credits"].contains(billing(of: account)) {
+                disabledAccounts.insert(account)
+                pausedAccounts.insert(account)
+            }
         case "remove": connections.removeAll { $0 == arguments[1] }
         case "enable":
             disabledAccounts.remove(arguments[1])
@@ -215,6 +226,7 @@ final class BridgeControllerFixture {
         case "key": break
         default: disabledAccounts.insert(arguments[1])
         }
+        return ""
     }
 
     /// Records a command that changes a model, and applies it when it succeeds.

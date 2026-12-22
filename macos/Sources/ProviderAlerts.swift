@@ -77,25 +77,31 @@ final class ProviderAlerts: ObservableObject {
     }
 
     /// Takes the problems from a bridge status and announces the ones that are new.
+    ///
+    /// Any change in the affected accounts or their problems replaces the notification, so it never names an account
+    /// that recovered.
     func observe(_ reported: [ProviderProblem]) async {
         let previous = problems
         problems = Dictionary(reported.map { ($0.connection, $0.kind) }) { first, _ in first }
+        if problems == previous { return }
         if problems.isEmpty {
-            if !previous.isEmpty { notifier.withdraw(.providerProblem) }
+            notifier.withdraw(.providerProblem)
             return
         }
-        if !reported.contains(where: { previous[$0.connection] != $0.kind }) { return }
-        let affected = reported.map(\.connection).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        let notice: BridgeNotice
-        if affected.count == 1, let problem = reported.first {
-            notice = .providerProblem(
-                account: accountName(problem.connection),
-                kind: problem.kind
+        // Described when macOS is ready, so the notification names the accounts affected by then.
+        _ = await notifier.notify(.providerProblem) { problemNotice() }
+    }
+
+    /// The notification for the accounts that have a problem now, or nil when none has one.
+    private func problemNotice() -> BridgeNotice? {
+        let affected = problems.keys.sorted { accountName($0) < accountName($1) }
+        if affected.count == 1, let account = affected.first, let kind = problems[account] {
+            return .providerProblem(
+                account: accountName(account),
+                kind: kind
             )
-        } else {
-            notice = .providerProblems(accounts: affected.map(accountName))
         }
-        _ = await notifier.notify(.providerProblem) { notice }
+        return affected.isEmpty ? nil : .providerProblems(accounts: affected.map(accountName))
     }
 
     /// Reads the balances and announces the ones that fell below the threshold.
@@ -105,31 +111,36 @@ final class ProviderAlerts: ObservableObject {
     func refreshCredits() async {
         let read = await readCredits()
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
-        let hadLowAccounts = !lowAccounts.isEmpty
-        var newlyLow = false
+        let previous = lowAccounts
         for credit in read {
             // Only dollars are compared with the threshold, which is set in dollars.
             guard let left = credit.dollarsLeft else { continue }
             if left.amount >= lowCreditThreshold {
                 lowAccounts.remove(credit.account)
-            } else if lowAccounts.insert(credit.account).inserted {
-                newlyLow = true
+            } else {
+                lowAccounts.insert(credit.account)
             }
         }
         lowAccounts.formIntersection(read.map(\.account))
-        if hadLowAccounts, lowAccounts.isEmpty { notifier.withdraw(.lowCredit) }
-        if !newlyLow { return }
-        let low = read.filter { lowAccounts.contains($0.account) }
-        let notice: BridgeNotice
-        if low.count == 1, let credit = low.first, let left = credit.dollarsLeft {
-            notice = .lowCredit(
-                account: accountName(credit.account),
+        if lowAccounts == previous { return }
+        if lowAccounts.isEmpty {
+            notifier.withdraw(.lowCredit)
+            return
+        }
+        // Described when macOS is ready, so the notification names the accounts that are low by then.
+        _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
+    }
+
+    /// The notification for the accounts that are low on credit now, or nil when none is.
+    private func lowCreditNotice() -> BridgeNotice? {
+        let low = lowAccounts.sorted { accountName($0) < accountName($1) }
+        if low.count == 1, let account = low.first, let left = credits[account]?.dollarsLeft {
+            return .lowCredit(
+                account: accountName(account),
                 remaining: left.amount,
                 cap: left.cap
             )
-        } else {
-            notice = .lowCredits(accounts: low.map { accountName($0.account) })
         }
-        _ = await notifier.notify(.lowCredit) { notice }
+        return low.isEmpty ? nil : .lowCredits(accounts: low.map(accountName))
     }
 }

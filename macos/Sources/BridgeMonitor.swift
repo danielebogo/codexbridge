@@ -181,6 +181,19 @@ final class BridgeMonitor: ObservableObject {
         history.forget(account)
     }
 
+    /// Forgets the named accounts the bridge no longer lists, such as one removed with the CLI while the app was closed.
+    ///
+    /// A provider's default login is kept: the bridge lists it only once it is changed.
+    /// - Parameter accounts: The accounts the latest status lists.
+    func forgetAccounts(notIn accounts: Set<String>) {
+        let remembered = Set(history.known.keys)
+            .union(history.unseen.map(\.id.account))
+            .union(catalogs.map(\.account))
+        for account in remembered.subtracting(accounts) where BridgeProvider.names[account] == nil {
+            forget(account)
+        }
+    }
+
     /// Hides models the user does not want to add.
     func dismissNewModels() {
         history.dismissUnseen()

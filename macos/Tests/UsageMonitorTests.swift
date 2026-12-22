@@ -9,6 +9,7 @@ import Testing
 // - An unreadable record that empties the Usage page or crashes instead of explaining
 // - A budget that is lost when the app restarts
 // - A pause that failed and is never tried again this month
+// - A limit changed during a pause, and reached at once, that never pauses
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -21,6 +22,7 @@ struct UsageMonitorTests {
         var now = Date.fixture("2026-12-22")
         var pauses = 0
         var pauseSucceeds = true
+        var duringPause: () -> Void = {}
     }
 
     private let source = Source()
@@ -32,6 +34,7 @@ struct UsageMonitorTests {
             defaults: defaults,
             pausePaidAccounts: { [source] in
                 source.pauses += 1
+                source.duringPause()
                 return source.pauseSucceeds
             },
             now: { [source] in source.now },
@@ -110,6 +113,20 @@ struct UsageMonitorTests {
             .budget(percent: 100, spent: 60, limit: 60, paused: false),
             .budget(percent: 100, spent: 60, limit: 60, paused: true),
         ])
+    }
+
+    @Test func test_refresh_limitChangedDuringThePause_pausesForTheNewLimit() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60, pausesPaidAccounts: true)
+        spend(60)
+        source.duringPause = { monitor.budget = UsageBudget(monthlyLimit: 50, pausesPaidAccounts: true) }
+        await monitor.refresh()
+        source.duringPause = {}
+
+        await monitor.refresh()
+
+        #expect(source.pauses == 2)
+        #expect(notifier.notices.last == .budget(percent: 100, spent: 60, limit: 50, paused: true))
     }
 
     @Test func test_refresh_withoutBudget_announcesNothing() async {

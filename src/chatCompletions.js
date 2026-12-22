@@ -8,7 +8,8 @@
 // an outage, a malformed or unfinished stream, or a server that stops answering; a key sent
 // to another origin through a redirect, or quoted in an error; a request left open after
 // Codex cancels the turn; a summary cut off at the length limit; a tool call without an id;
-// token counts sent as text; the tokens of a billed reply lost when the turn then fails.
+// token counts sent as text; the tokens of a billed reply lost when the turn then fails; a
+// reply cut off, filtered or empty; tool calls that break Codex's tool choice or share an id.
 import { codexToolCatalog } from './codexTools.js';
 import { normalizeAgentMessageForClaude, sanitizeInputForOpenAI, summaryCompaction } from './codexInput.js';
 import { usageObject } from './responsesStream.js';
@@ -40,14 +41,17 @@ function chatMessages(instructions, input, toolName) {
   let calls = null; // The assistant message whose tool calls are being answered.
   let answered = new Set();
   let images = [];
+  let deferred = []; // Agent messages that arrived while tool calls waited for their results.
   const closeCalls = () => {
     if (!calls) return;
     for (const { id } of calls.tool_calls) if (!answered.has(id)) messages.push({ role: 'tool', tool_call_id: id, content: INTERRUPTED });
     // Tool messages carry text only, so images returned by tools follow them as a user message.
     if (images.length) messages.push({ role: 'user', content: [{ type: 'text', text: 'Images returned by the tool calls above:' }, ...images] });
+    messages.push(...deferred);
     calls = null;
     answered = new Set();
     images = [];
+    deferred = [];
   };
   const addCall = (id, name, args) => {
     if (!calls || answered.size) {
@@ -69,6 +73,8 @@ function chatMessages(instructions, input, toolName) {
   for (const original of sanitizeInputForOpenAI(input).input) {
     // Messages from other agents arrive as user messages that name their sender.
     const item = normalizeAgentMessageForClaude(original, { reader: 'this model' });
+    // Results must follow their calls directly, and an agent message does not end a call: it waits.
+    if (item !== original && calls) { deferred.push({ role: 'user', content: userContent(item.content) }); continue; }
     if (item?.type === 'function_call') addCall(item.call_id, toolName(item), item.arguments);
     else if (item?.type === 'custom_tool_call') addCall(item.call_id, toolName(item), JSON.stringify({ input: item.input }));
     else if (['function_call_output', 'custom_tool_call_output'].includes(item?.type)) addResult(item.call_id, item.output);
@@ -100,21 +106,44 @@ function isCompaction(body) {
   return Array.isArray(body.input) && body.input.some((item) => item?.type === 'compaction_trigger');
 }
 
-/** The tool choice Codex asked for. A compaction never calls tools; a named tool is left to the model. */
-function toolChoice(body, compaction) {
+/**
+ * The tool choice Codex asked for, under the names the model knows. A compaction never calls tools.
+ * A tool Codex did not offer cannot be forced, so the model then chooses among those it did.
+ */
+function toolChoice(body, compaction, { catalog, toolName }) {
   if (compaction) return 'none';
-  return ['none', 'required'].includes(body.tool_choice) ? body.tool_choice : 'auto';
+  const choice = body.tool_choice;
+  if (choice === 'none' || choice === 'required') return choice;
+  if (['function', 'custom'].includes(choice?.type) && typeof choice.name === 'string') {
+    const name = toolName({ namespace: choice.namespace, name: choice.name });
+    if (catalog.has(name)) return { type: 'function', function: { name } };
+  }
+  return 'auto';
 }
 
-/** A token count as a number. Some providers send counts as text, or values that are not counts. */
+/** Fails a reply whose tool calls break the choice Codex made, since Codex would run them anyway. */
+function checkToolChoice(choice, calls, name) {
+  const allowed = choice === 'none' ? [] : choice?.function ? [choice.function.name] : null;
+  const refused = allowed && calls.find((call) => !allowed.includes(call.name));
+  if (refused) throw new TurnError(`${name} called ${refused.name} although Codex did not allow it.`);
+  if ((choice === 'required' || choice?.function) && !calls.length) throw new TurnError(`${name} answered without the tool call Codex required.`);
+}
+
+/** Whether a provider's value is a token count: a whole, non-negative number the app can hold. Some send text. */
+function isCount(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return false;
+  const count = Math.floor(Number(value));
+  return Number.isSafeInteger(count) && count >= 0;
+}
+
+/** A token count as a number, or zero for a value that is not one. */
 function tokenCount(value) {
-  const count = Number(value);
-  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0; // The app reads whole counts.
+  return isCount(value) ? Math.floor(Number(value)) : 0;
 }
 
-/** The tokens a Chat Completions usage object reports, for the usage record, or undefined without one. */
+/** The tokens a Chat Completions usage object reports, for the usage record, or undefined when it reports none. */
 function consumedFrom(usage) {
-  if (!usage) return undefined;
+  if (!usage || (!isCount(usage.prompt_tokens) && !isCount(usage.completion_tokens))) return undefined;
   // OpenRouter adds what it charged and the tokens written to a cache; other APIs report neither.
   const cacheRead = tokenCount(usage.prompt_tokens_details?.cached_tokens);
   const cacheWrite = tokenCount(usage.prompt_tokens_details?.cache_write_tokens);
@@ -141,14 +170,15 @@ function effortSetting(body, { provider, efforts = [] }) {
  * - Parameter route: The route's `provider` and the `efforts` it offers in the picker.
  */
 export function chatRequest(body, model, route = {}) {
-  const { definitions, toolName } = chatTools(body.tools);
+  const tools = chatTools(body.tools);
+  const { definitions, toolName } = tools;
   const compaction = isCompaction(body);
   const messages = chatMessages(body.instructions, body.input, toolName);
   if (compaction) messages.push({ role: 'user', content: SUMMARY_REQUEST });
   return {
     model,
     messages,
-    ...(definitions.length ? { tools: definitions, tool_choice: toolChoice(body, compaction) } : {}),
+    ...(definitions.length ? { tools: definitions, tool_choice: toolChoice(body, compaction, tools) } : {}),
     ...effortSetting(body, route),
     ...(definitions.length && typeof body.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: body.parallel_tool_calls } : {}),
     stream: true,
@@ -207,14 +237,19 @@ async function* events(body, onActivity) {
 
 /** Gives Codex the tool calls the model asked for, under the names Codex offered them. */
 function handOver(calls, catalog, stream, name) {
+  const ids = new Set();
+  // Every call is checked before any reaches Codex, so a bad one never leaves the others half run.
   const entries = calls.map((call) => {
-    // Codex answers a call by its id, so a call without one could never get its result back.
+    // Codex answers a call by its id, so a call without one, or sharing one, could never get its own result back.
     if (!call.id) throw new TurnError(`${name} asked for ${call.name || 'a tool'} without a call id.`);
+    if (ids.has(call.id)) throw new TurnError(`${name} sent two tool calls with the id ${call.id}.`);
+    ids.add(call.id);
     const entry = catalog.get(call.name);
     if (!entry) throw new TurnError(`${name} asked for a tool Codex did not offer: ${call.name}.`);
     let args;
     try { args = JSON.parse(call.arguments || '{}'); } catch { args = null; }
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TurnError(`${name} sent arguments for ${call.name} that are not valid JSON.`);
+    if (entry.custom && typeof args.input !== 'string') throw new TurnError(`${name} sent ${call.name} without its input.`);
     return { callId: call.id, entry, args: entry.custom ? { input: args.input } : args };
   });
   for (const call of entries) stream.codexToolCall(call);
@@ -264,15 +299,17 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
     const calls = [];
     let summary = '';
     let finishReason = null;
+    let answered = false; // Whether the reply had text or tool calls, which is all Codex can use.
     try {
       for await (const event of events(response.body, resetIdle)) {
+        if (event?.usage) usage = event.usage; // Read first: an error can still come with billed usage.
         if (event?.error) throw new TurnError(`${name} reported an error: ${detail(JSON.stringify(event), apiKey)}`, 'server_error');
-        if (event?.usage) usage = event.usage;
         finishReason = event?.choices?.[0]?.finish_reason ?? finishReason;
         const delta = event?.choices?.[0]?.delta ?? {};
         if (compaction) { summary += delta.content ?? ''; continue; }
         stream.reasoningDelta(delta.reasoning ?? delta.reasoning_content);
         stream.textDelta(delta.content);
+        if (delta.content || delta.tool_calls?.length) answered = true;
         for (const part of delta.tool_calls ?? []) {
           const call = calls[part.index ?? 0] ??= { id: part.id, name: '', arguments: '' };
           if (part.id) call.id = part.id;
@@ -295,13 +332,19 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
     if (compaction) {
       // Codex replaces its history with this item, so an empty or cut-off one would lose the conversation.
       if (finishReason === 'length') throw new TurnError(`${name} stopped the summary before it finished. The chat was not compacted; try again.`);
+      if (finishReason === 'content_filter') throw new TurnError(`${name}'s content filter stopped the summary. The chat was not compacted; try again.`);
       if (!summary.trim()) throw new TurnError(`${name} returned an empty summary. The chat was not compacted; try again.`, 'server_error');
       stream.compaction(summaryCompaction(summary.trim()));
       stream.complete(used, { consumed });
       onProblem(null);
       return;
     }
+    // Codex would take a cut-off, filtered or empty reply as a finished one.
+    if (finishReason === 'length') throw new TurnError(`${name} stopped the reply at its length limit. Try again, or ask for a shorter answer.`);
+    if (finishReason === 'content_filter') throw new TurnError(`${name}'s content filter stopped the reply.`);
+    if (!answered) throw new TurnError(`${name} returned an empty reply. Try again.`, 'server_error');
     const requested = calls.filter(Boolean);
+    if (request.tool_choice !== undefined) checkToolChoice(request.tool_choice, requested, name);
     handOver(requested, catalog, stream, name);
     stream.complete(used, { endTurn: !requested.length, consumed });
     onProblem(null);

@@ -17,7 +17,10 @@ import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
 
 /** The numbers of arguments each account action accepts. Only an API account is added with an address. */
-export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3], key: [1], enable: [1], disable: [1], pause: [1], remove: [1] });
+export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3], key: [1], enable: [1], disable: [1], pause: [1], 'pause-paid': [0], remove: [1] });
+
+/** Billing types whose turns cost money, which the monthly budget pauses. */
+const PAID_BILLING = new Set(['metered', 'credits']);
 
 /** Whether an account action needs an API key on standard input. */
 export function takesApiKey(action, provider) {
@@ -76,6 +79,7 @@ function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
     saveCredential(directory, connection, apiKey);
     try { writeModelConfig(configFile, updated); } catch (error) { removeCredential(directory, id); throw error; }
     console.log(`Added ${name}. Run codexbridge add to discover its models.`);
+    console.log(`Account ID: ${id}`); // The app reads the new account from this line.
     return;
   }
   const updated = { ...config, models, connections: [...config.connections ?? [], { id, provider, name, configDir }] };
@@ -83,6 +87,7 @@ function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   writeModelConfig(configFile, updated);
   console.log(`Added ${name}. Run codexbridge sign-in ${id}, then codexbridge add.`);
+  console.log(`Account ID: ${id}`);
 }
 
 function replaceKey(configFile, id, apiKey) {
@@ -92,8 +97,22 @@ function replaceKey(configFile, id, apiKey) {
   console.log(`Saved a new API key for ${account.name}.`);
 }
 
+/** Deletes a removed API account's key, explaining what was done when that fails. */
+function deleteApiKey(configFile, account, done) {
+  try { removeCredential(path.dirname(path.resolve(configFile)), account.id); } catch (error) {
+    throw new Error(`${done}, but its API key could not be deleted from credentials.json (${error.message}). Run codexbridge account remove ${account.id} again, or delete the entry for ${account.id} in that file.`);
+  }
+}
+
 function removeAccount(configFile, id) {
   const { config, connections, models } = readConfig(configFile);
+  // Removing a removed API account again deletes a key that an earlier removal could not.
+  const retired = connections.find((connection) => connection.id === id && connection.removed && connection.method !== 'cli');
+  if (retired) {
+    deleteApiKey(configFile, retired, `${retired.name} was already removed`);
+    console.log(`${retired.name} was already removed. Its API key is deleted.`);
+    return;
+  }
   const account = findAccount(connections, id);
   const routes = models.filter((model) => connectionForModel({ connections }, model).id === id);
   let entries;
@@ -112,11 +131,7 @@ function removeAccount(configFile, id) {
   writeModelConfig(configFile, { ...config, models, connections: entries });
   // A removed account cannot be turned on again, so its key has no further use. It goes after
   // the account, so that a failed write never leaves an account without its key.
-  if (account.method !== 'cli') {
-    try { removeCredential(path.dirname(path.resolve(configFile)), id); } catch (error) {
-      throw new Error(`Removed ${account.name}, but its API key could not be deleted from credentials.json (${error.message}). Delete the entry for ${id} in that file.`);
-    }
-  }
+  if (account.method !== 'cli') deleteApiKey(configFile, account, `Removed ${account.name}`);
   const kept = account.method === 'cli' ? 'Its login stays in the CLI.' : 'Its API key was deleted.';
   console.log(`Removed ${account.name}. ${kept} Changes apply when Codex refreshes its model list.`);
 }
@@ -125,16 +140,33 @@ function removeAccount(configFile, id) {
  * Changes the accounts in config.json, and their API keys in credentials.json. Call it under the
  * configuration lock. `apiKey` is what the user piped in, for the actions that take one.
  */
+/**
+ * Pauses every paid account not paused yet, in one change, as the app does when the monthly budget is
+ * reached. It reads the configuration itself, so it never depends on what the app last saw.
+ */
+function pausePaidAccounts(configFile) {
+  const { config, connections, models } = readConfig(configFile);
+  const due = connections.filter((connection) => PAID_BILLING.has(connection.billing) && !connection.removed && !connection.paused);
+  if (!due.length) { console.log('Every paid account is already paused.'); return; }
+  let entries = config.connections ?? [];
+  for (const account of due) entries = withConnectionState(entries, account, { disabled: true, paused: true });
+  writeModelConfig(configFile, { ...config, models, connections: entries });
+  console.log(`Paused ${due.map(({ name }) => name).join(', ')}. Their models leave the picker, and their chats stop until you turn them on.`);
+}
+
 export function manageAccounts(configFile, [action, id, name, baseUrl], apiKey) {
   if (action === 'add') { addAccount(configFile, id, name, baseUrl, apiKey); return; }
+  if (action === 'pause-paid') { pausePaidAccounts(configFile); return; }
   if (action === 'key') { replaceKey(configFile, id, apiKey); return; }
   if (action === 'remove') { removeAccount(configFile, id); return; }
   const { config, connections, models } = readConfig(configFile);
   const account = findAccount(connections, id);
-  const paused = action === 'pause';
+  // Only enable ends a pause, so turning a paused account off keeps its chats stopped.
+  const paused = action === 'pause' || (action === 'disable' && account.paused);
   const disabled = paused || action === 'disable';
   writeModelConfig(configFile, { ...config, models, connections: withConnectionState(config.connections, account, { disabled, paused }) });
-  if (paused) console.log(`Paused ${account.name}. Its models leave the picker, and its chats stop until you turn it on.`);
+  if (action === 'pause') console.log(`Paused ${account.name}. Its models leave the picker, and its chats stop until you turn it on.`);
+  else if (paused) console.log(`Turned off ${account.name}. It stays paused, so its chats stay stopped until you turn it on.`);
   else if (disabled) console.log(`Turned off ${account.name}. Its models leave the picker, and existing chats can still use them.`);
   else console.log(`Turned on ${account.name}. The models you had chosen return to the picker.`);
 }

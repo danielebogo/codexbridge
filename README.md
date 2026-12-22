@@ -141,7 +141,8 @@ When upgrading from a version without local authentication, rerun the installer 
 | `pbpaste \| codexbridge account add custom <name> <url>` | Add an OpenAI-compatible API at `url`, which must use https unless it runs on this Mac. The key is read from standard input. |
 | `pbpaste \| codexbridge account key <account>` | Replace an API account's key. |
 | `codexbridge account disable <account>` | Turn off a provider or named account. Its models leave the picker, and existing chats can still use them. `account enable` restores the same models. |
-| `codexbridge account pause <account>` | Turn off an account and stop its existing chats too, as the app does when the monthly budget is reached. `account enable` turns it on again. |
+| `codexbridge account pause <account>` | Turn off an account and stop its existing chats too. `account enable` turns it on again; `account disable` keeps it paused. |
+| `codexbridge account pause-paid` | Pause every metered and credit account at once, as the app does when the monthly budget is reached. |
 | `codexbridge account remove <account>` | Remove a provider or named account. Its older chats explain that it was removed. The CLI's login is not deleted; an API account's key is. |
 | `codexbridge locate <path>` | Use a `claude`, `grok` or `agy` command installed where discovery does not look. |
 | `codexbridge sign-in <account>` | Open the CLI's own sign-in in Terminal for a provider or named account. |
