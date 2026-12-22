@@ -5,6 +5,7 @@
 // - Compaction that replaces the history without a summary of it
 // - Usage and cost lost, or estimated when the provider reported its own cost
 // - A provider problem the app cannot see, or one that stays after the provider answers again
+// - An account paused by the budget that still runs turns
 import { localAuth, securePath } from './fixtures/local-auth.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,15 +57,18 @@ before(async () => {
     connections: [
       { id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl },
       { id: 'custom-empty', provider: 'custom', name: 'Empty', baseUrl },
+      { id: 'custom-paused', provider: 'custom', name: 'Paused Lab', baseUrl, disabled: true, paused: true },
     ],
     models: [
       { slug: 'lab--model', displayName: 'Lab Model', provider: 'custom', connection: 'custom-lab', model: 'vendor/model' },
       { slug: 'empty--model', displayName: 'Empty Model', provider: 'custom', connection: 'custom-empty', model: 'vendor/model' },
+      { slug: 'paused--model', displayName: 'Paused Model', provider: 'custom', connection: 'custom-paused', model: 'vendor/model' },
       { slug: 'lab--priced', displayName: 'Lab Priced', provider: 'custom', connection: 'custom-lab', model: 'vendor/priced', pricing: { input: 2, output: 10 } },
       { slug: 'lab--thinker', displayName: 'Lab Thinker', provider: 'custom', connection: 'custom-lab', model: 'vendor/thinker', reasoningEfforts: ['low', 'medium', 'high'] },
     ],
   };
   saveCredential(tmp, { id: 'custom-lab', method: 'api', baseUrl }, apiKey, { exclude: () => {} });
+  saveCredential(tmp, { id: 'custom-paused', method: 'api', baseUrl }, apiKey, { exclude: () => {} });
   const config = { ...DEFAULTS, ...user, ...modelRoutesFromConfig(user, {}), localAuth, port: 0, upstream: 'http://127.0.0.1:9/backend-api/codex', keepAliveSeconds: 60, logLevel: 'error' };
   bridge = createBridge(config, new State(path.join(tmp, 'state.json')));
   bridge.server.listen(0, '127.0.0.1');
@@ -125,6 +129,15 @@ test('test_apiRoute_withoutAKey_failsAndSendsNothing', async () => {
 
   assert.equal(providerRequests.length, 0);
   assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Empty has no API key\. Add it in Codex Bridge/);
+});
+
+test('test_apiRoute_pausedAccount_refusesTheTurnAndSendsNothing', async () => {
+  providerRequests = [];
+
+  const events = await postTurn({ model: 'paused--model', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+
+  assert.equal(providerRequests.length, 0);
+  assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Codex Bridge paused Paused Lab because this month's spending reached its budget\. Turn it on in Codex Bridge to continue\./);
 });
 
 test('test_apiRoute_compaction_asksTheModelForASummary', async () => {

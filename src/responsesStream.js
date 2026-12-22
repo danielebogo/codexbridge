@@ -274,12 +274,13 @@ export class ResponsesStream {
   }
 
   // Default to non-retryable; Codex may rerun a provider after a server error.
-  fail(message, code = 'invalid_prompt') {
+  // `consumed` keeps the tokens of a reply the provider billed before the turn failed.
+  fail(message, code = 'invalid_prompt', { consumed = null } = {}) {
     this.closeOpen('commentary');
     this.send('response.failed', {
       response: this.responseObject('failed', { error: { code, message } }),
     });
-    this.reportUsage('failed', null);
+    this.reportUsage('failed', consumed);
     this.end();
   }
 

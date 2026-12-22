@@ -124,12 +124,12 @@ struct ModelsSettings: View {
             Spacer()
             if monitor.isDiscovering { ProgressView().controlSize(.small) }
             Button {
-                Task { refreshFailed = !(await monitor.discoverNow()) }
+                Task { refreshFailed = !(await monitor.discoverNow(account: navigation.modelFilter.account)) }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
             .labelStyle(.iconOnly)
-            .help("Ask your providers for their current models. Nothing is added to Codex.")
+            .help("Ask your providers, or only the one chosen in the filter, for their current models. Nothing is added to Codex.")
             .disabled(monitor.isDiscovering || bridge.operation != nil || bridge.installation != .bundled)
         }
         .labelsHidden()

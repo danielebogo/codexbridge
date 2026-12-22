@@ -205,12 +205,12 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     return { type: 'invalid_request_error', code: 'previous_response_not_found', message: `Previous response with id '${id}' not found.`, param: 'previous_response_id' };
   }
 
-  // A GPT agent turn that continues a chat whose Claude process still waits for Codex tool results
-  // means the chat moved on to GPT (for example Stop, then a GPT message): those results can never
-  // reach Claude. The request must carry that turn's own pending call or marker, so prewarm frames,
+  // A GPT or API-model agent turn that continues a chat whose Claude process still waits for Codex
+  // tool results means the chat moved on to that model (for example Stop, then a GPT message):
+  // those results can never reach Claude. The request must carry that turn's own pending call or marker, so prewarm frames,
   // housekeeping, other threads (side chats, sub-agents) and auxiliary GPT calls that only share the
   // thread ID leave the waiting tool alone. GPT traffic never waits for Claude to exit.
-  function cancelAfterGptSwitch(threadId, body, route) {
+  function cancelAfterModelSwitch(threadId, body, route, reason = 'gpt-switch') {
     if (!threadId || !body || body.generate === false || !carriesAgentTools(body)) return; // Stricter than isAgentTurn: a summary of the history with <environment_context> but no tools is housekeeping.
     claudeSteer.retireForGpt(threadId, body.input); // An auxiliary GPT call can reuse the thread ID without this chat's history.
     const pending = waitingCodexTurns(threadId); // Usually empty: skip scanning the GPT request's history.
@@ -222,7 +222,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     }
     claudeSteer.clear(threadId); // The input explicitly referenced this chat's waiting Claude process.
     logLifecycle(log, 'model-switch', { thread: threadId, model: body.model, route, cancelling: turns.map((turn) => turn.id).join(',') });
-    cancelCodexTurns(turns, 'gpt-switch').catch((error) => log.error(`stopping waiting Claude turns after a GPT switch failed: ${error.message}`));
+    cancelCodexTurns(turns, reason).catch((error) => log.error(`stopping waiting Claude turns after a model switch failed: ${error.message}`));
   }
 
   function forwardHeaders(req, { bodyRewritten }) {
@@ -379,7 +379,10 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       stream.fail(problem);
       return;
     }
-    if (connection.method !== 'cli') return handleApiResponses(res, body, modelCfg, connection);
+    if (connection.method !== 'cli') {
+      cancelAfterModelSwitch(requestThreadId(req.headers, body), body, 'api', 'model-switch');
+      return handleApiResponses(res, body, modelCfg, connection);
+    }
     const { provider } = connection;
     const { nativeFork } = providerRegistry[provider];
     const nativeState = connectionState(state, connection.id);
@@ -635,7 +638,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       const metadata = body?.client_metadata || {};
       const frameHeaders = { ...req.headers, 'thread-id': metadata.thread_id || req.headers['thread-id'] };
       if (!modelCfg) {
-        cancelAfterGptSwitch(requestThreadId(frameHeaders, body), body, 'websocket');
+        cancelAfterModelSwitch(requestThreadId(frameHeaders, body), body, 'websocket');
         // GPT frame. Strip bridge-minted items first, exactly like the HTTP path in
         // handle() does. Bug fixed 2026-09-24: this path used to forward frames
         // untouched, so a GPT side chat forked from an Opus thread that Claude had
@@ -1040,7 +1043,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       }
     }
 
-    if (subpath === '/responses' && !modelCfg) cancelAfterGptSwitch(requestThreadId(req.headers, body), body, 'http');
+    if (subpath === '/responses' && !modelCfg) cancelAfterModelSwitch(requestThreadId(req.headers, body), body, 'http');
 
     // Everything else goes to OpenAI. Housekeeping calls made "as" a Claude model
     // (titles, summaries, memories) are answered by a GPT model instead.

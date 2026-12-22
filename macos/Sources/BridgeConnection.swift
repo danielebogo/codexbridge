@@ -33,8 +33,14 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     /// Whether an API connection's key is saved, or nil for a command-line tool and for older services.
     var hasKey: Bool?
 
+    /// Whether the monthly budget paused it, or nil when an older service does not report it.
+    var paused: Bool?
+
     /// Whether the user left it turned on.
     var isEnabled: Bool { enabled ?? true }
+
+    /// Whether the monthly budget paused it. A paused account is also turned off, and its chats stop too.
+    var isPaused: Bool { paused ?? false }
 
     /// Whether it is the login the provider's own CLI uses by default.
     var isDefaultLogin: Bool { id == provider }

@@ -7,9 +7,10 @@
 // chunks or naming a tool Codex did not offer; a refused key, a rate limit, a missing model,
 // an outage, a malformed or unfinished stream, or a server that stops answering; a key sent
 // to another origin through a redirect, or quoted in an error; a request left open after
-// Codex cancels the turn.
+// Codex cancels the turn; a summary cut off at the length limit; a tool call without an id;
+// token counts sent as text; the tokens of a billed reply lost when the turn then fails.
 import { codexToolCatalog } from './codexTools.js';
-import { sanitizeInputForOpenAI, summaryCompaction } from './codexInput.js';
+import { normalizeAgentMessageForClaude, sanitizeInputForOpenAI, summaryCompaction } from './codexInput.js';
 import { usageObject } from './responsesStream.js';
 
 /** How long a reply may stay silent before the turn fails. Reasoning models can pause for minutes. */
@@ -65,7 +66,9 @@ function chatMessages(instructions, input, toolName) {
     answered.add(id);
     images.push(...returned);
   };
-  for (const item of sanitizeInputForOpenAI(input).input) {
+  for (const original of sanitizeInputForOpenAI(input).input) {
+    // Messages from other agents arrive as user messages that name their sender.
+    const item = normalizeAgentMessageForClaude(original, { reader: 'this model' });
     if (item?.type === 'function_call') addCall(item.call_id, toolName(item), item.arguments);
     else if (item?.type === 'custom_tool_call') addCall(item.call_id, toolName(item), JSON.stringify({ input: item.input }));
     else if (['function_call_output', 'custom_tool_call_output'].includes(item?.type)) addResult(item.call_id, item.output);
@@ -97,6 +100,33 @@ function isCompaction(body) {
   return Array.isArray(body.input) && body.input.some((item) => item?.type === 'compaction_trigger');
 }
 
+/** The tool choice Codex asked for. A compaction never calls tools; a named tool is left to the model. */
+function toolChoice(body, compaction) {
+  if (compaction) return 'none';
+  return ['none', 'required'].includes(body.tool_choice) ? body.tool_choice : 'auto';
+}
+
+/** A token count as a number. Some providers send counts as text, or values that are not counts. */
+function tokenCount(value) {
+  const count = Number(value);
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0; // The app reads whole counts.
+}
+
+/** The tokens a Chat Completions usage object reports, for the usage record, or undefined without one. */
+function consumedFrom(usage) {
+  if (!usage) return undefined;
+  // OpenRouter adds what it charged and the tokens written to a cache; other APIs report neither.
+  const cacheRead = tokenCount(usage.prompt_tokens_details?.cached_tokens);
+  const cacheWrite = tokenCount(usage.prompt_tokens_details?.cache_write_tokens);
+  return {
+    input: Math.max(0, tokenCount(usage.prompt_tokens) - cacheRead - cacheWrite),
+    cacheRead,
+    cacheWrite,
+    output: tokenCount(usage.completion_tokens),
+    ...(Number.isFinite(usage.cost) ? { cost: usage.cost } : {}),
+  };
+}
+
 /** The effort Codex chose, in the shape the provider reads, when the route offers that effort. */
 function effortSetting(body, { provider, efforts = [] }) {
   const effort = body.reasoning?.effort;
@@ -118,7 +148,7 @@ export function chatRequest(body, model, route = {}) {
   return {
     model,
     messages,
-    ...(definitions.length ? { tools: definitions, tool_choice: compaction ? 'none' : 'auto' } : {}),
+    ...(definitions.length ? { tools: definitions, tool_choice: toolChoice(body, compaction) } : {}),
     ...effortSetting(body, route),
     ...(definitions.length && typeof body.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: body.parallel_tool_calls } : {}),
     stream: true,
@@ -178,6 +208,8 @@ async function* events(body, onActivity) {
 /** Gives Codex the tool calls the model asked for, under the names Codex offered them. */
 function handOver(calls, catalog, stream, name) {
   const entries = calls.map((call) => {
+    // Codex answers a call by its id, so a call without one could never get its result back.
+    if (!call.id) throw new TurnError(`${name} asked for ${call.name || 'a tool'} without a call id.`);
     const entry = catalog.get(call.name);
     if (!entry) throw new TurnError(`${name} asked for a tool Codex did not offer: ${call.name}.`);
     let args;
@@ -206,6 +238,7 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
     idle = setTimeout(() => { timedOut = true; controller.abort(); }, idleTimeoutMs);
   };
   const keepAlive = setInterval(() => stream.keepAlive(), keepAliveMs);
+  let usage; // Kept outside the stream so that a turn failing after a billed reply still counts it.
   try {
     if (signal?.aborted) return;
     const compaction = isCompaction(body);
@@ -229,12 +262,13 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
     if (!response.ok) throw statusError(response.status, await response.text().catch(() => ''), { name, apiKey, model });
 
     const calls = [];
-    let usage;
     let summary = '';
+    let finishReason = null;
     try {
       for await (const event of events(response.body, resetIdle)) {
         if (event?.error) throw new TurnError(`${name} reported an error: ${detail(JSON.stringify(event), apiKey)}`, 'server_error');
         if (event?.usage) usage = event.usage;
+        finishReason = event?.choices?.[0]?.finish_reason ?? finishReason;
         const delta = event?.choices?.[0]?.delta ?? {};
         if (compaction) { summary += delta.content ?? ''; continue; }
         stream.reasoningDelta(delta.reasoning ?? delta.reasoning_content);
@@ -253,16 +287,14 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
       throw error;
     }
     const used = usageObject({
-      input: usage?.prompt_tokens ?? 0,
-      cached: usage?.prompt_tokens_details?.cached_tokens ?? 0,
-      output: usage?.completion_tokens ?? 0,
+      input: tokenCount(usage?.prompt_tokens),
+      cached: tokenCount(usage?.prompt_tokens_details?.cached_tokens),
+      output: tokenCount(usage?.completion_tokens),
     });
-    // OpenRouter adds what it charged and the tokens written to a cache; other APIs report neither.
-    const cacheRead = usage?.prompt_tokens_details?.cached_tokens ?? 0;
-    const cacheWrite = usage?.prompt_tokens_details?.cache_write_tokens ?? 0;
-    const consumed = usage ? { input: Math.max(0, (usage.prompt_tokens ?? 0) - cacheRead - cacheWrite), cacheRead, cacheWrite, output: usage.completion_tokens ?? 0, ...(Number.isFinite(usage.cost) ? { cost: usage.cost } : {}) } : undefined;
+    const consumed = consumedFrom(usage);
     if (compaction) {
-      // Codex replaces its history with this item, so an empty one would lose the conversation.
+      // Codex replaces its history with this item, so an empty or cut-off one would lose the conversation.
+      if (finishReason === 'length') throw new TurnError(`${name} stopped the summary before it finished. The chat was not compacted; try again.`);
       if (!summary.trim()) throw new TurnError(`${name} returned an empty summary. The chat was not compacted; try again.`, 'server_error');
       stream.compaction(summaryCompaction(summary.trim()));
       stream.complete(used, { consumed });
@@ -274,16 +306,17 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, effo
     stream.complete(used, { endTurn: !requested.length, consumed });
     onProblem(null);
   } catch (error) {
+    const consumed = consumedFrom(usage) ?? null;
     if (timedOut) {
-      stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error');
+      stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error', { consumed });
       onProblem('unavailable');
     } else if (controller.signal.aborted) {
       return; // Codex cancelled the turn and no longer reads it.
     } else if (error instanceof TurnError) {
-      stream.fail(error.message, error.code);
+      stream.fail(error.message, error.code, { consumed });
       onProblem(error.kind);
     } else {
-      stream.fail(`${name} failed unexpectedly. Try again.`, 'server_error');
+      stream.fail(`${name} failed unexpectedly. Try again.`, 'server_error', { consumed });
       onProblem(null);
     }
   } finally {

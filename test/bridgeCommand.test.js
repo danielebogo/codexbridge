@@ -349,6 +349,9 @@ test('test_command_accountRemove_unusedAccount_leavesNoEntryAndKeepsItsLogin', a
 // - A key in config.json, in the output, or in an error message
 // - An account saved without its key, or a key left behind after its account is removed
 // - An endpoint that is not https, or an address given where the provider has its own
+// - A removed account's id given to a new account, whose chats and usage would then mix
+// - An account removed without its key being deleted, or a key deleted while the account stays
+// - A budget pause that only hides an account instead of stopping its turns
 const apiKey = 'sk-test-0123456789abcdef';
 const savedKey = (f, id) => readCredential(f.bridgeHome, connectionsFromConfig(readConfig(f)).find((connection) => connection.id === id));
 
@@ -445,8 +448,57 @@ test('test_command_accountRemove_apiAccount_deletesItsKeyEvenWhenChatsKeepIt', a
     assert.equal(result.status, 0, result.stderr);
   }
 
-  assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-router', provider: 'openrouter', name: 'Router', removed: true }]);
+  assert.deepEqual(readConfig(f).connections, [
+    { id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl: 'https://api.example.com/v1', removed: true },
+    { id: 'openrouter-router', provider: 'openrouter', name: 'Router', removed: true },
+  ]);
   assert.doesNotMatch(fs.readFileSync(path.join(f.bridgeHome, 'credentials.json'), 'utf8'), new RegExp(apiKey));
+});
+
+test('test_command_accountAdd_afterRemovingAnApiAccount_neverReusesItsId', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'custom', 'Lab', 'https://api.example.com/v1'], {}, undefined, apiKey);
+  await f.run(['account', 'remove', 'custom-lab']);
+
+  const again = await f.run(['account', 'add', 'custom', 'Lab', 'https://api.other.example/v1'], {}, undefined, apiKey);
+
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(readConfig(f).connections.map(({ id, removed }) => ({ id, removed })), [
+    { id: 'custom-lab', removed: true },
+    { id: 'custom-lab-2', removed: undefined },
+  ]);
+  assert.equal(savedKey(f, 'custom-lab-2'), apiKey);
+});
+
+test('test_command_accountRemove_keyThatCannotBeDeleted_removesTheAccountAndSaysSo', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+  const credentials = path.join(f.bridgeHome, 'credentials.json');
+  fs.chmodSync(credentials, 0o000); // The fixture's folder is removed with it.
+
+  const result = await f.run(['account', 'remove', 'openrouter-router']);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Removed Router, but its API key could not be deleted from credentials\.json/);
+  assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-router', provider: 'openrouter', name: 'Router', removed: true }]);
+});
+
+test('test_command_accountPause_stopsAnAccountUntilItIsTurnedOnAgain', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'openrouter', 'Router'], {}, undefined, apiKey);
+
+  const paused = await f.run(['account', 'pause', 'openrouter-router']);
+  const pausedEntry = readConfig(f).connections[0];
+  const resumed = await f.run(['account', 'enable', 'openrouter-router']);
+
+  assert.equal(paused.status, 0, paused.stderr);
+  assert.match(paused.stdout, /Paused Router/);
+  assert.deepEqual(pausedEntry, { id: 'openrouter-router', provider: 'openrouter', name: 'Router', disabled: true, paused: true });
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.deepEqual(readConfig(f).connections, [{ id: 'openrouter-router', provider: 'openrouter', name: 'Router' }]);
 });
 
 test('test_command_signIn_usesOnlyTheChosenLogin', async (t) => {

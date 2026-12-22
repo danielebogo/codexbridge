@@ -9,6 +9,7 @@ import Testing
 // - A threshold that is lost when the app restarts
 // - An OpenRouter key near its spending cap left unannounced because the account balance is high
 // - A balance in yuan compared with a threshold in dollars
+// - Several accounts announced under one identifier, so that each notification replaces the one before
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -122,5 +123,36 @@ struct ProviderAlertsTests {
         #expect(ProviderProblem.Kind.credits.label == "Out of credit")
         #expect(ProviderProblem.Kind.unavailable.label == "Not answering")
         #expect(ProviderProblem.Kind.other.label == "Last request failed")
+    }
+
+    @Test func test_observe_secondAccount_announcesBothTogether() async {
+        let alerts = makeAlerts()
+        let lab = ProviderProblem(connection: "custom-lab", kind: .credits)
+
+        await alerts.observe([lab])
+        await alerts.observe([lab, ProviderProblem(connection: "openrouter-work", kind: .auth)])
+
+        #expect(notifier.notices == [
+            .providerProblem(account: "Lab", kind: .credits),
+            .providerProblems(accounts: ["Lab", "OpenRouter"]),
+        ])
+    }
+
+    @Test func test_refreshCredits_severalLowAccounts_announcesThemTogether() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "custom-lab", remaining: 1),
+            ProviderCredit(account: "openrouter-work", remaining: 3.2),
+        ]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == [.lowCredits(accounts: ["Lab", "OpenRouter"])])
+    }
+
+    @Test func test_notices_severalAccounts_nameThemAll() {
+        #expect(BridgeNotice.providerProblems(accounts: ["Lab", "OpenRouter"]).title == "Lab and OpenRouter need attention")
+        #expect(BridgeNotice.lowCredits(accounts: ["Lab", "OpenRouter"]).title == "Lab and OpenRouter are low on credit")
+        #expect(BridgeNotice.lowCredits(accounts: ["Lab", "OpenRouter"]).destination == .providers)
     }
 }

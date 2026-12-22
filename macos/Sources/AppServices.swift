@@ -81,7 +81,7 @@ final class AppServices {
             usage: UsageMonitor(
                 read: { await bridge.readUsage() },
                 notifier: notifications,
-                pausePaidAccounts: { await bridge.turnOffPaidAccounts() }
+                pausePaidAccounts: { await bridge.pausePaidAccounts() }
             ),
             diagnostics: DiagnosticsMonitor(
                 read: { await bridge.readDiagnostics() },
@@ -97,25 +97,21 @@ final class AppServices {
 
     /// New models the user has not added since they were discovered.
     var newModels: [DiscoveredModel] {
-        let added = bridge.addedModels
-        let disabled = disabledAccounts
-        return monitor.newModels.filter { !added.contains($0.id) && !disabled.contains($0.id.account) }
+        monitor.newModels.waiting(
+            added: bridge.addedModels,
+            disabledAccounts: bridge.disabledAccounts
+        )
     }
 
     /// Everything the accounts that are turned on reported.
     var offeredModels: [DiscoveredModel] {
-        let disabled = disabledAccounts
+        let disabled = bridge.disabledAccounts
         return monitor.catalogs.filter { !disabled.contains($0.account) }.flatMap(\.discoveredModels)
     }
 
     /// Accounts in use whose CLI says that nobody is signed in.
     var signedOutAccounts: [BridgeConnection] {
         bridge.connections.filter { bridge.isEnabled($0) && monitor.accountStates[$0.id] == .signedOut }
-    }
-
-    /// Accounts the user turned off.
-    private var disabledAccounts: Set<String> {
-        Set(bridge.connections.filter { !bridge.isEnabled($0) }.map(\.id))
     }
 
     /// Removes an account with everything the app remembers about it.

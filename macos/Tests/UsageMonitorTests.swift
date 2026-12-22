@@ -8,6 +8,7 @@ import Testing
 // - A budget reached with the pause chosen, and paid accounts left on, or turned off again and again
 // - An unreadable record that empties the Usage page or crashes instead of explaining
 // - A budget that is lost when the app restarts
+// - A pause that failed and is never tried again this month
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -19,6 +20,7 @@ struct UsageMonitorTests {
         var result: Result<UsageRecord, UsageReadError> = .success(UsageRecord(days: [:]))
         var now = Date.fixture("2026-12-22")
         var pauses = 0
+        var pauseSucceeds = true
     }
 
     private let source = Source()
@@ -28,7 +30,10 @@ struct UsageMonitorTests {
             read: { [source] in source.result },
             notifier: notifier,
             defaults: defaults,
-            pausePaidAccounts: { [source] in source.pauses += 1 },
+            pausePaidAccounts: { [source] in
+                source.pauses += 1
+                return source.pauseSucceeds
+            },
             now: { [source] in source.now },
             calendar: .fixture
         )
@@ -89,6 +94,24 @@ struct UsageMonitorTests {
         #expect(notifier.notices == [.budget(percent: 100, spent: 60, limit: 60, paused: true)])
     }
 
+    @Test func test_refresh_pauseFails_triesAgainAtTheNextRead() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60, pausesPaidAccounts: true)
+        spend(60)
+        source.pauseSucceeds = false
+        await monitor.refresh()
+
+        source.pauseSucceeds = true
+        await monitor.refresh()
+        await monitor.refresh()
+
+        #expect(source.pauses == 2)
+        #expect(notifier.notices == [
+            .budget(percent: 100, spent: 60, limit: 60, paused: false),
+            .budget(percent: 100, spent: 60, limit: 60, paused: true),
+        ])
+    }
+
     @Test func test_refresh_withoutBudget_announcesNothing() async {
         let monitor = makeMonitor()
         spend(500)
@@ -144,7 +167,7 @@ struct UsageMonitorTests {
         let notice = BridgeNotice.budget(percent: 100, spent: 60.5, limit: 60, paused: true)
 
         #expect(notice.title == "Monthly budget reached")
-        #expect(notice.body == "$60.50 of $60.00 this month on metered and credit routes. Their accounts are turned off until you turn them on in Providers.")
+        #expect(notice.body == "$60.50 of $60.00 this month on metered and credit routes. Their accounts are paused, with the chats that use them, until you turn them on in Providers.")
         #expect(notice.destination == .usage)
     }
 }

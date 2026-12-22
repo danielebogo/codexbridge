@@ -47,8 +47,8 @@ function describeConnections(saved, models, problems) {
   };
   return [...all.values()].filter((connection) => !connection.removed)
     .map((connection) => {
-      const { id, provider, name, method, billing, disabled } = connection;
-      return { id, provider, name, method, billing, enabled: !disabled, ...(method === 'cli' ? {} : { hasKey: hasKey(connection) }) };
+      const { id, provider, name, method, billing, disabled, paused } = connection;
+      return { id, provider, name, method, billing, enabled: !disabled, paused, ...(method === 'cli' ? {} : { hasKey: hasKey(connection) }) };
     });
 }
 

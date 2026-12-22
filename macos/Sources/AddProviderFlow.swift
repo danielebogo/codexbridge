@@ -69,11 +69,17 @@ final class AddProviderFlow: ObservableObject {
     /// How the bridge reaches the models.
     @Published private(set) var method = Method.cli
 
-    /// The address of a custom API.
-    @Published var apiBaseUrl = ""
+    /// The address of a custom API. A change needs another test of the connection.
+    @Published var apiBaseUrl = "" {
+        didSet { if apiBaseUrl != oldValue { forgetApiTest() } }
+    }
 
     /// The API key the user typed. It is kept only until the flow ends, and reaches the bridge on standard input.
-    @Published var apiKey = ""
+    ///
+    /// A change needs another test of the connection.
+    @Published var apiKey = "" {
+        didSet { if apiKey != oldValue { forgetApiTest() } }
+    }
 
     /// The supported tools, or nil until they have been looked up.
     @Published private(set) var tools: [ProviderTool]?
@@ -84,8 +90,10 @@ final class AddProviderFlow: ObservableObject {
     /// The account being connected, or nil while a new one still needs a name.
     @Published private(set) var account: String?
 
-    /// The name of a new account.
-    @Published var accountName = ""
+    /// The name of a new account. For an API account, a change needs another test of the connection.
+    @Published var accountName = "" {
+        didSet { if accountName != oldValue { forgetApiTest() } }
+    }
 
     /// Identifiers of the models to add.
     @Published var chosenModels: Set<String> = []
@@ -143,12 +151,17 @@ final class AddProviderFlow: ObservableObject {
     }
 
     /// Chooses how to reach the models, and removes an account created for another method.
+    ///
+    /// The key and the address belong to the method they were typed for, so they are cleared. The method stays
+    /// when the account created for it could not be removed, and `issue` explains.
     func choose(method: Method) async {
         if isBusy || method == self.method { return }
         if let account { signIn.stop(account) }
-        await discardCreatedAccount()
+        guard await discardCreatedAccount() else { return }
         // A name the user typed stays. One the flow suggested belongs to the method it was suggested for.
         if accountName.isEmpty || accountName == self.method.suggestedName { accountName = method.suggestedName ?? "" }
+        apiKey = ""
+        apiBaseUrl = ""
         self.method = method
         issue = nil
         chosenModels = []
@@ -164,7 +177,7 @@ final class AddProviderFlow: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         issue = nil
-        await discardCreatedAccount()
+        guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
         guard
             let created = await bridge.addApiAccount(
@@ -199,7 +212,7 @@ final class AddProviderFlow: ObservableObject {
     func choose(_ tool: ProviderTool) async {
         if isBusy || !canChoose(tool) || (provider == tool.provider && createdAccount != nil) { return }
         if let account { signIn.stop(account) }
-        await discardCreatedAccount()
+        guard await discardCreatedAccount() else { return }
         issue = nil
         chosenModels = []
         provider = tool.provider
@@ -266,19 +279,42 @@ final class AddProviderFlow: ObservableObject {
     }
 
     /// Ends the flow and removes an account that never got a model.
-    func cancel() async {
+    ///
+    /// - Returns: Whether the flow can close. It stays open, with `issue` explaining, when the account it created
+    ///   could not be removed, so that the account is never left behind unseen.
+    @discardableResult
+    func cancel() async -> Bool {
         apiKey = ""
         if let account { signIn.stop(account) }
-        await discardCreatedAccount()
+        return await discardCreatedAccount()
+    }
+
+    /// Forgets the test of an API connection once a detail it used changes, so the next step waits for a new test.
+    ///
+    /// The account that test created stays known, so the next test or a cancel removes it.
+    private func forgetApiTest() {
+        guard method.apiProvider != nil, account != nil else { return }
+        account = nil
+        chosenModels = []
     }
 
     /// Removes the account created here. A login saved by the CLI stays where the CLI put it.
-    private func discardCreatedAccount() async {
-        guard let created = createdAccount else { return }
+    ///
+    /// - Returns: Whether no account created here remains. On failure the account is kept for another try, and
+    ///   `issue` explains.
+    @discardableResult
+    private func discardCreatedAccount() async -> Bool {
+        guard let created = createdAccount else { return true }
         createdAccount = nil
         account = nil
         signIn.stop(created)
         await bridge.waitUntilIdle()
-        if await bridge.removeAccount(created) { monitor.forget(created) }
+        guard await bridge.removeAccount(created) else {
+            createdAccount = created
+            issue = bridge.issue ?? "Could not remove the account added here. Try again, or remove it in Providers."
+            return false
+        }
+        monitor.forget(created)
+        return true
     }
 }

@@ -7,8 +7,8 @@ import path from 'node:path';
 import { BILLING_TYPES, providerForModel, providerRegistry } from './providerRegistry.js';
 
 const CONNECTION_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'billing', 'disabled', 'removed']);
-const LOGIN_SETTINGS = new Set(['id', 'provider', 'disabled', 'removed']);
+const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'billing', 'disabled', 'paused', 'removed']);
+const LOGIN_SETTINGS = new Set(['id', 'provider', 'disabled', 'paused', 'removed']);
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** Whether a connection is a provider's own login, which every CLI provider has without listing it. */
@@ -54,7 +54,7 @@ function parseConnection(entry) {
   if (typeof entry.provider !== 'string' || !Object.hasOwn(providerRegistry, entry.provider)) fail('unsupported provider');
   if (!isLogin && (typeof entry.name !== 'string' || !entry.name.trim())) fail('a name is required');
   if (entry.billing !== undefined && !BILLING_TYPES.includes(entry.billing)) fail(`billing must be one of ${BILLING_TYPES.join(', ')}`);
-  for (const key of ['disabled', 'removed']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') fail(`${key} must be a boolean`);
+  for (const key of ['disabled', 'paused', 'removed']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') fail(`${key} must be a boolean`);
   const provider = providerRegistry[entry.provider];
   return Object.freeze({
     id: entry.id,
@@ -65,6 +65,7 @@ function parseConnection(entry) {
     configDir: isLogin ? undefined : accountDirectory(entry, provider, fail),
     baseUrl: endpoint(entry, provider, fail),
     disabled: entry.disabled ?? false,
+    paused: entry.paused ?? false,
     removed: entry.removed ?? false,
   });
 }
@@ -96,24 +97,29 @@ export function connectionForModel({ connections = [] }, model) {
   const connection = connections.find((entry) => entry.id === id);
   if (!connection && id === provider && providerRegistry[provider].method === 'cli') {
     const { label, method, billing } = providerRegistry[provider];
-    return { id, provider, name: label, method, billing, disabled: false, removed: false };
+    return { id, provider, name: label, method, billing, disabled: false, paused: false, removed: false };
   }
   if (!connection) throw new Error(`Connection ${id} is not configured. Add it in Codex Bridge or choose another model.`);
   if (connection.provider !== provider) throw new Error(`Connection ${id} belongs to ${connection.provider}, not ${provider}.`);
   return connection;
 }
 
-/** Saves whether a connection is turned off or removed. A provider's own login is listed only while it is. */
-export function withConnectionState(entries = [], { id, provider }, { disabled = false, removed = false } = {}) {
-  const { disabled: _disabled, removed: _removed, ...settings } = entries.find((entry) => entry.id === id) ?? { id, provider };
-  const updated = { ...settings, ...(disabled ? { disabled } : {}), ...(removed ? { removed } : {}) };
+/**
+ * Saves whether a connection is turned off, paused or removed. A provider's own login is listed
+ * only while it is. A pause is a turned-off account whose existing chats stop too, set when the
+ * monthly budget is reached.
+ */
+export function withConnectionState(entries = [], { id, provider }, { disabled = false, paused = false, removed = false } = {}) {
+  const { disabled: _disabled, paused: _paused, removed: _removed, ...settings } = entries.find((entry) => entry.id === id) ?? { id, provider };
+  const updated = { ...settings, ...(disabled ? { disabled } : {}), ...(paused ? { paused } : {}), ...(removed ? { removed } : {}) };
   const others = entries.filter((entry) => entry.id !== id);
-  return isProviderLogin(updated) && !disabled && !removed ? others : [...others, updated];
+  return isProviderLogin(updated) && !disabled && !paused && !removed ? others : [...others, updated];
 }
 
 /** Explains why a connection cannot run a turn, or returns null when it can. */
 export function connectionProblem(connection) {
   if (connection.removed) return `The connection ${connection.name} was removed from Codex Bridge. Choose another model to continue this chat.`;
+  if (connection.paused) return `Codex Bridge paused ${connection.name} because this month's spending reached its budget. Turn it on in Codex Bridge to continue.`;
   return null;
 }
 

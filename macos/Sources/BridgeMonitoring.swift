@@ -11,6 +11,9 @@ protocol BridgeMonitoring: AnyObject {
     /// Whether Codex is set up to use the bridge, as read by the last status, or nil when that is not known.
     var isCodexConnected: Bool? { get }
 
+    /// Accounts the user turned off, whose new models are neither announced nor counted.
+    var disabledAccounts: Set<String> { get }
+
     /// The name the user knows an account by.
     func accountName(_ account: String) -> String
 

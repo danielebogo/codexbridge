@@ -397,14 +397,31 @@ struct BridgeControllerTests {
         ])
     }
 
-    @Test func test_turnOffPaidAccounts_leavesSubscriptionsAndFreeAccountsOn() async throws {
+    @Test func test_pausePaidAccounts_pausesPaidAccountsEvenWhenTurnedOff() async throws {
         let fixture = try BridgeControllerFixture()
         fixture.connections = ["claude", "custom-lab", "openrouter-work", "nim-trial"]
+        fixture.disabledAccounts = ["custom-lab"]
         let controller = fixture.makeController()
         await controller.refresh()
 
-        await controller.turnOffPaidAccounts()
+        let paused = await controller.pausePaidAccounts()
+        let again = await controller.pausePaidAccounts()
 
-        #expect(fixture.accountCommands == [["disable", "custom-lab"], ["disable", "openrouter-work"]])
+        #expect(paused)
+        #expect(again)
+        #expect(fixture.accountCommands == [["pause", "custom-lab"], ["pause", "openrouter-work"]])
+        #expect(controller.connections.filter(\.isPaused).map(\.id) == ["custom-lab", "openrouter-work"])
+    }
+
+    @Test func test_pausePaidAccounts_failure_reportsIt() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude", "openrouter-work"]
+        let controller = fixture.makeController()
+        await controller.refresh()
+        fixture.commandExitCode = 1
+
+        let paused = await controller.pausePaidAccounts()
+
+        #expect(!paused)
     }
 }

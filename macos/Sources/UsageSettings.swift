@@ -190,7 +190,7 @@ struct UsageSettings: View {
                         HStack {
                             Text("\(model.name) · \(bridge.accountName(model.connection))").lineLimit(1)
                             Spacer()
-                            Text(["subscription", "free"].contains(model.billing) ? tokens(model.tokens) : "\(tokens(model.tokens)) · \(dollars(model.cost))")
+                            Text(["subscription", "free"].contains(model.billing) ? tokens(model.tokens) : "\(tokens(model.tokens)) · \(dollars(model.cost))\(model.unpriced > 0 ? " + ?" : "")")
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }

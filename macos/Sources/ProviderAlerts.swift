@@ -2,8 +2,8 @@ import Foundation
 
 /// Tells the user when an API account stops answering or runs low on credit.
 ///
-/// Each problem and each low balance is announced once, and again only after the account recovers. The
-/// notification is withdrawn once no account is affected anymore.
+/// Each problem and each low balance is announced once, and again only after the account recovers. Several affected
+/// accounts are named in one notification, which replaces the one before. It is withdrawn once no account is affected.
 @MainActor
 final class ProviderAlerts: ObservableObject {
     /// Seconds between credit reads while the app runs. Balances change slowly and each read reaches the provider.
@@ -84,15 +84,18 @@ final class ProviderAlerts: ObservableObject {
             if !previous.isEmpty { notifier.withdraw(.providerProblem) }
             return
         }
-        for problem in reported where previous[problem.connection] != problem.kind {
-            let account = accountName(problem.connection)
-            _ = await notifier.notify(.providerProblem) {
-                .providerProblem(
-                    account: account,
-                    kind: problem.kind
-                )
-            }
+        if !reported.contains(where: { previous[$0.connection] != $0.kind }) { return }
+        let affected = reported.map(\.connection).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let notice: BridgeNotice
+        if affected.count == 1, let problem = reported.first {
+            notice = .providerProblem(
+                account: accountName(problem.connection),
+                kind: problem.kind
+            )
+        } else {
+            notice = .providerProblems(accounts: affected.map(accountName))
         }
+        _ = await notifier.notify(.providerProblem) { notice }
     }
 
     /// Reads the balances and announces the ones that fell below the threshold.
@@ -103,23 +106,30 @@ final class ProviderAlerts: ObservableObject {
         let read = await readCredits()
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
         let hadLowAccounts = !lowAccounts.isEmpty
+        var newlyLow = false
         for credit in read {
             // Only dollars are compared with the threshold, which is set in dollars.
             guard let left = credit.dollarsLeft else { continue }
             if left.amount >= lowCreditThreshold {
                 lowAccounts.remove(credit.account)
             } else if lowAccounts.insert(credit.account).inserted {
-                let account = accountName(credit.account)
-                _ = await notifier.notify(.lowCredit) {
-                    .lowCredit(
-                        account: account,
-                        remaining: left.amount,
-                        cap: left.cap
-                    )
-                }
+                newlyLow = true
             }
         }
         lowAccounts.formIntersection(read.map(\.account))
         if hadLowAccounts, lowAccounts.isEmpty { notifier.withdraw(.lowCredit) }
+        if !newlyLow { return }
+        let low = read.filter { lowAccounts.contains($0.account) }
+        let notice: BridgeNotice
+        if low.count == 1, let credit = low.first, let left = credit.dollarsLeft {
+            notice = .lowCredit(
+                account: accountName(credit.account),
+                remaining: left.amount,
+                cap: left.cap
+            )
+        } else {
+            notice = .lowCredits(accounts: low.map { accountName($0.account) })
+        }
+        _ = await notifier.notify(.lowCredit) { notice }
     }
 }

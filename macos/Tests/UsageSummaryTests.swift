@@ -91,6 +91,15 @@ struct UsageSummaryTests {
         #expect(result.accounts[1].cost == 0)
     }
 
+    @Test func test_summary_models_countTheirUnpricedRequests() {
+        let unpriced = UsageRoute.fixture(provider: "custom", connection: "custom-lab", name: "Lab", billing: "metered", input: 10, unpriced: 2)
+
+        let result = summary(["2026-12-22": ["lab": unpriced]])
+
+        #expect(result.models.first?.unpriced == 2)
+        #expect(result.models.first?.cost == 0)
+    }
+
     @Test func test_summary_models_listTheTopFourByTokens() {
         var routes: [String: UsageRoute] = [:]
         for index in 1...5 { routes["model-\(index)"] = .fixture(name: "Model \(index)", input: index * 10) }

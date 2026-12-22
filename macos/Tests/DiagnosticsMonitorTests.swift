@@ -7,6 +7,7 @@ import Testing
 // - A stopped bridge that reads as zero use instead of as stopped
 // - Samples that grow without bound while the page stays open
 // - An export that reports success when the file could not be written
+// - Reads that overlap, or one that finishes after the page closed
 @MainActor
 struct DiagnosticsMonitorTests {
     /// What the next read returns.
@@ -14,13 +15,19 @@ struct DiagnosticsMonitorTests {
         var report: BridgeDiagnostics?
         var export: Data? = Data(#"{"log":[]}"#.utf8)
         var now = Date(timeIntervalSince1970: 1_000_000)
+        var reads = 0
+        var duringRead: () async -> Void = {}
     }
 
     private let source = Source()
 
     private func makeMonitor() -> DiagnosticsMonitor {
         DiagnosticsMonitor(
-            read: { [source] in source.report },
+            read: { [source] in
+                source.reads += 1
+                await source.duringRead()
+                return source.report
+            },
             export: { [source] in source.export },
             now: { [source] in source.now }
         )
@@ -132,5 +139,37 @@ struct DiagnosticsMonitorTests {
         #expect(!saved)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(monitor.issue == "Could not create the diagnostics report. See Log.")
+    }
+
+    @Test func test_refresh_whileAReadRuns_doesNotReadAgain() async throws {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        source.report = try .fixture()
+        source.duringRead = { await suspension.hold() }
+        let first = Task { await monitor.refresh() }
+        await suspension.reached()
+
+        await monitor.refresh()
+        suspension.release()
+        await first.value
+
+        #expect(source.reads == 1)
+        #expect(monitor.samples.count == 1)
+    }
+
+    @Test func test_refresh_finishingAfterStop_isDropped() async throws {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        source.report = try .fixture()
+        source.duringRead = { await suspension.hold() }
+        let read = Task { await monitor.refresh() }
+        await suspension.reached()
+
+        monitor.stop()
+        suspension.release()
+        await read.value
+
+        #expect(monitor.report == nil)
+        #expect(monitor.samples.isEmpty)
     }
 }

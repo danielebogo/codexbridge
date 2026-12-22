@@ -29,6 +29,7 @@ const HELP = `Usage:
   codexbridge account add custom <name> <url>  Add an OpenAI-compatible API, with its key on standard input
   codexbridge account key <account>  Replace an API account's key with the one on standard input
   codexbridge account <enable|disable|remove> <account>  Turn an account on or off, or remove it
+  codexbridge account pause <account>  Turn an account off and stop its chats too, until account enable
   codexbridge sign-in <account>  Open the CLI's own sign-in for a provider or named account
   codexbridge locate <path>  Use a CLI installed in an unusual place
   codexbridge start       Start the bridge and restore its Codex route

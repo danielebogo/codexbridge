@@ -21,6 +21,8 @@ const { createBridge } = await import('../src/server.js');
 const { DEFAULTS } = await import('../src/config.js');
 const { State } = await import('../src/state.js');
 const { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } = await import('../src/processControl.js');
+const { modelRoutesFromConfig } = await import('../src/modelConfig.js');
+const { saveCredential } = await import('../src/credentials.js');
 
 // Bridge info lines, captured so lifecycle events can be asserted without printing them.
 const logLines = [];
@@ -55,8 +57,14 @@ before(async () => {
     socket.on('error', () => {});
   });
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  // An API account on the same test server, so that a chat can move from Claude to an API model.
+  const lab = { id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl: `http://127.0.0.1:${upstream.address().port}/v1` };
+  const routes = modelRoutesFromConfig({ connections: [lab], models: [...DEFAULTS.models, { slug: 'lab--model', displayName: 'Lab Model', provider: 'custom', connection: 'custom-lab', model: 'vendor/model' }] }, {});
+  saveCredential(tmp, { id: lab.id, method: 'api', baseUrl: lab.baseUrl }, 'sk-test-0123456789abcdef', { exclude: () => {} });
   const config = {
     ...DEFAULTS, localAuth,
+    models: routes.models,
+    connections: routes.connections,
     upstream: `http://127.0.0.1:${upstream.address().port}/backend-api/codex`,
     claudePath: fakeClaude,
     codexComputerUseMcpConfig: null,
@@ -193,6 +201,23 @@ test('a GPT agent turn in the same chat stops the Claude process still waiting f
   assert.equal(after.claude.totals.exited, after.claude.totals.spawned, 'every spawned process was counted out exactly once');
   assert.ok(logLines.some((line) => line.includes('lifecycle model-switch') && line.includes(`thread=${thread}`) && line.includes('route=http')));
   assert.ok(logLines.some((line) => line.includes('lifecycle exit') && line.includes(`pid=${handoff.pid}`) && line.includes('reason=gpt-switch')));
+});
+
+test('an API model turn in the same chat stops the Claude process still waiting for its Codex tool result', async () => {
+  const thread = 'switch-to-api';
+  const before = await health();
+  const handoff = await handOff(thread);
+  assert.ok(handoff.call, 'Claude handed a tool call to Codex');
+
+  upstreamRequests = [];
+  const switched = await responses(thread, body('lab--model', [...handoff.input, ...handoff.items, userMsg('carry on with the API model')]));
+
+  assert.equal(switched.status, 200);
+  assert.deepEqual(upstreamRequests.map(({ url }) => url), ['/v1/chat/completions'], 'the API turn still reaches its provider');
+  await waitFor(() => !alive(handoff.pid), 4000, 'the abandoned Claude process to exit');
+  await waitFor(async () => (await health()).claude.waiting === before.claude.waiting, 2000, 'the waiting count to drop');
+  assert.ok(logLines.some((line) => line.includes('lifecycle model-switch') && line.includes(`thread=${thread}`) && line.includes('route=api')));
+  assert.ok(logLines.some((line) => line.includes('lifecycle exit') && line.includes(`pid=${handoff.pid}`) && line.includes('reason=model-switch')));
 });
 
 test('GPT traffic in other chats, housekeeping, prewarms, auxiliary calls and unidentified requests leave a waiting tool alone', async () => {

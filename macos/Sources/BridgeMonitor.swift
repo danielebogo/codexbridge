@@ -152,9 +152,14 @@ final class BridgeMonitor: ObservableObject {
 
     /// Reads the provider catalogs now, for a user who is looking at them.
     ///
+    /// - Parameter account: The only account to ask, such as the one a list is filtered by, or nil for every account
+    ///   that is turned on. An API account is asked only when it is named, because its catalog can be long.
     /// - Returns: Whether any provider answered.
-    func discoverNow() async -> Bool {
-        await discoverModels(at: Date()) == true
+    func discoverNow(account: String? = nil) async -> Bool {
+        await discoverModels(
+            at: Date(),
+            account: account
+        ) == true
     }
 
     /// Asks one account whether it is signed in and what it offers.
@@ -307,8 +312,10 @@ final class BridgeMonitor: ObservableObject {
         var submitted: [DiscoveredModel] = []
         let accepted = await notifier.notify(.newModels) {
             if Task.isCancelled || !bridge.isModelListCurrent { return nil }
-            let added = bridge.addedModels
-            submitted = unannounced.filter { history.unseen.contains($0) && !added.contains($0.id) }
+            submitted = unannounced.filter { history.unseen.contains($0) }.waiting(
+                added: bridge.addedModels,
+                disabledAccounts: bridge.disabledAccounts
+            )
             unannounced = []
             return submitted.isEmpty ? nil : .newModels(submitted)
         }

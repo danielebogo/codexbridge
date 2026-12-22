@@ -9,6 +9,7 @@ enum AccountSummary {
         state: AccountState?,
         pausedModels: Int
     ) -> String {
+        if connection.isPaused { return "Paused by the monthly budget · \(login(of: connection))" }
         if !connection.isEnabled { return "Turned off · \(login(of: connection))" }
         let paused = pausedModels > 0 ? " · \(pausedModels) model\(pausedModels == 1 ? "" : "s") paused" : ""
         if connection.usesApiKey {

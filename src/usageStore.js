@@ -52,6 +52,12 @@ export function readUsage(file) {
   return saved;
 }
 
+/** A token count as a number: text, negative or missing values from a provider count as zero. */
+function tokenCount(value) {
+  const count = Number(value);
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0; // The app reads whole counts.
+}
+
 /** The counts of one route on one day, before any turn. */
 function emptyRoute(model, connection) {
   return {
@@ -121,11 +127,16 @@ export function createUsageStore(home, { log, now = () => new Date() } = {}) {
       else if (outcome === 'incomplete') route.incomplete += 1;
       else if (!consumed) route.withoutUsage += 1;
       if (consumed) {
-        for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) route[key] += consumed[key] ?? 0;
+        const tokens = { cost: consumed.cost };
+        for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+          tokens[key] = tokenCount(consumed[key]);
+          route[key] += tokens[key];
+        }
         if (PAID.has(connection.billing)) {
-          const cost = turnCost(consumed, model.pricing);
+          const cost = turnCost(tokens, model.pricing);
           if (cost === null) route.unpriced += 1;
-          else route.cost = Math.round((route.cost + cost) * 1_000_000) / 1_000_000;
+          // Rounded far below a cent only to drop floating-point noise, so tiny costs still add up.
+          else route.cost = Math.round((route.cost + cost) * 1e12) / 1e12;
         }
       }
       dirty = true;

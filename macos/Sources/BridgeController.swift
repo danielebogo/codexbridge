@@ -189,6 +189,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         accountName(model.account)
     }
 
+    /// The name the user knows an account by. Unknown providers and accounts keep their identifier.
     func accountName(_ account: String) -> String {
         connections.first { $0.id == account }?.name
             ?? BridgeProvider.names[account]
@@ -296,15 +297,22 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Whether launchd records an intentional stop.
     var stoppedByUser: Bool { snapshot?.enabled == false }
 
+    /// Models in the Codex picker, as the last status read them.
     var addedModels: Set<DiscoveredModel.ID> { snapshot?.addedModels ?? [] }
 
+    /// Accounts the user turned off, or asked to turn off in a change that is still running.
+    var disabledAccounts: Set<String> { Set(connections.filter { !isEnabled($0) }.map(\.id)) }
+
+    /// Whether Codex is set up to use the bridge, as the last status read it, or nil when that is not known.
     var isCodexConnected: Bool? { snapshot?.connected }
 
+    /// Whether `addedModels` can be relied on: no change is running and the last status read the models.
     var isModelListCurrent: Bool {
         guard operation == nil, let snapshot else { return false }
         return snapshot.modelsError == nil
     }
 
+    /// Reads the status without changing anything. A check during a change, or one a change overtook, proves nothing.
     func checkHealth() async -> BridgeHealth {
         guard operation == nil else { return .inconclusive }
         let started = operations
@@ -366,17 +374,25 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return .success(record)
     }
 
-    /// Turns off every metered and credit account that is on, once the monthly budget is reached.
+    /// Pauses every metered and credit account not paused yet, once the monthly budget is reached.
     ///
-    /// Waits for a running change first. Each account stays off until the user turns it on in Providers.
-    func turnOffPaidAccounts() async {
+    /// Waits for a running change first. A paused account is turned off and refuses its existing chats too, so an
+    /// account the user had only turned off is paused as well. Each stays paused until the user turns it on in
+    /// Providers.
+    /// - Returns: Whether every paid account is paused.
+    func pausePaidAccounts() async -> Bool {
         await waitUntilIdle()
-        for connection in connections where ["metered", "credits"].contains(connection.billing) && isEnabled(connection) {
-            await setEnabled(
-                false,
-                of: connection
+        var pausedAll = true
+        for connection in connections where ["metered", "credits"].contains(connection.billing) && !connection.isPaused {
+            let paused = await runBridgeCommand(
+                "account",
+                title: "Pausing \(connection.name)",
+                arguments: ["pause", connection.id],
+                explainsFailure: true
             )
+            pausedAll = pausedAll && paused
         }
+        return pausedAll
     }
 
     /// Reads the running bridge's resources, or nil when they could not be read.

@@ -122,6 +122,9 @@ struct UsageSummary {
         /// Dollars it cost, for paid routes.
         var cost = 0.0
 
+        /// Paid requests whose cost is unknown, so that `cost` is not mistaken for the whole amount.
+        var unpriced = 0
+
         /// The route itself, which is unique.
         var id: String { slug }
     }
@@ -171,6 +174,7 @@ struct UsageSummary {
             models[entry.slug]?.billing = route.billing
             models[entry.slug]?.tokens += tokens
             models[entry.slug]?.cost += route.cost
+            models[entry.slug]?.unpriced += route.unpriced
         }
         self.accounts = accounts.values.sorted { ($0.tokens, $1.connection) > ($1.tokens, $0.connection) }
         self.models = Array(models.values.sorted { ($0.tokens, $1.slug) > ($1.tokens, $0.slug) }.prefix(4))

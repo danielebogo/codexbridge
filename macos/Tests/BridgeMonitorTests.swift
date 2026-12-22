@@ -388,6 +388,16 @@ struct BridgeMonitorTests {
         #expect(monitor.catalogs == [catalog("claude", "opus")])
     }
 
+    @Test func test_discoverNow_oneAccount_asksOnlyThatAccount() async {
+        let monitor = makeMonitor()
+        bridge.stubbedCatalogs = [catalog("openrouter", "vendor/model")]
+
+        let answered = await monitor.discoverNow(account: "openrouter-work")
+
+        #expect(answered)
+        #expect(bridge.receivedAccounts == ["openrouter-work"])
+    }
+
     @Test func test_discoverNow_duringAnotherDiscovery_doesNotLaunchProvidersAgain() async {
         let monitor = makeMonitor()
         let suspension = MockSuspension()

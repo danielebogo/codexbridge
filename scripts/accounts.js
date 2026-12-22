@@ -1,7 +1,8 @@
 // Adds, turns off and removes the accounts the bridge uses, and opens a CLI's own sign-in.
 // Failure modes: a new account that inherits an old login, two accounts with one name, an
 // account other chats still use, ambient settings that sign in to the wrong login, an API
-// account saved without its key, and a key left behind after its account is removed.
+// account saved without its key, a key left behind after its account is removed, a removed
+// account's id given to a new one, and a budget pause that lets existing chats keep spending.
 //
 // A login always belongs to its CLI: the bridge creates an empty directory for it, and
 // never reads, copies or deletes what the CLI stores there.
@@ -16,7 +17,7 @@ import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
 
 /** The numbers of arguments each account action accepts. Only an API account is added with an address. */
-export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3], key: [1], enable: [1], disable: [1], remove: [1] });
+export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3], key: [1], enable: [1], disable: [1], pause: [1], remove: [1] });
 
 /** Whether an account action needs an API key on standard input. */
 export function takesApiKey(action, provider) {
@@ -96,7 +97,9 @@ function removeAccount(configFile, id) {
   const account = findAccount(connections, id);
   const routes = models.filter((model) => connectionForModel({ connections }, model).id === id);
   let entries;
-  if (!isProviderLogin(account) && !routes.length) {
+  // An API account stays listed as removed, so its id never names another endpoint: the running
+  // bridge, the usage record and old chats all know an account by its id.
+  if (account.method === 'cli' && !isProviderLogin(account) && !routes.length) {
     // No chat can refer to it, so nothing has to explain where it went.
     entries = config.connections.filter((entry) => entry.id !== id);
     // An empty directory was never signed in to. Any other stays, because its login is the user's.
@@ -106,9 +109,14 @@ function removeAccount(configFile, id) {
     // This login can come back, and must then show only what the user chooses.
     if (isProviderLogin(account)) for (const model of routes) model.discoveryHidden = true;
   }
-  // A removed account cannot be turned on again, so its key has no further use.
-  if (account.method !== 'cli') removeCredential(path.dirname(path.resolve(configFile)), id);
   writeModelConfig(configFile, { ...config, models, connections: entries });
+  // A removed account cannot be turned on again, so its key has no further use. It goes after
+  // the account, so that a failed write never leaves an account without its key.
+  if (account.method !== 'cli') {
+    try { removeCredential(path.dirname(path.resolve(configFile)), id); } catch (error) {
+      throw new Error(`Removed ${account.name}, but its API key could not be deleted from credentials.json (${error.message}). Delete the entry for ${id} in that file.`);
+    }
+  }
   const kept = account.method === 'cli' ? 'Its login stays in the CLI.' : 'Its API key was deleted.';
   console.log(`Removed ${account.name}. ${kept} Changes apply when Codex refreshes its model list.`);
 }
@@ -123,11 +131,12 @@ export function manageAccounts(configFile, [action, id, name, baseUrl], apiKey) 
   if (action === 'remove') { removeAccount(configFile, id); return; }
   const { config, connections, models } = readConfig(configFile);
   const account = findAccount(connections, id);
-  const disabled = action === 'disable';
-  writeModelConfig(configFile, { ...config, models, connections: withConnectionState(config.connections, account, { disabled }) });
-  console.log(disabled
-    ? `Turned off ${account.name}. Its models leave the picker, and existing chats can still use them.`
-    : `Turned on ${account.name}. The models you had chosen return to the picker.`);
+  const paused = action === 'pause';
+  const disabled = paused || action === 'disable';
+  writeModelConfig(configFile, { ...config, models, connections: withConnectionState(config.connections, account, { disabled, paused }) });
+  if (paused) console.log(`Paused ${account.name}. Its models leave the picker, and its chats stop until you turn it on.`);
+  else if (disabled) console.log(`Turned off ${account.name}. Its models leave the picker, and existing chats can still use them.`);
+  else console.log(`Turned on ${account.name}. The models you had chosen return to the picker.`);
 }
 
 /** Uses a CLI installed where discovery does not look. Call it under the configuration lock. */

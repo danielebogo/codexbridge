@@ -78,12 +78,16 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             services.monitor.$newModels
         )
         .map { isUnresponsive, snapshot, offer, newModels in
-            let added = snapshot?.addedModels ?? []
+            // Read from the published values: the services still hold the previous ones while these arrive.
+            let disabled = Set((snapshot?.connections ?? []).filter { !$0.isEnabled }.map(\.id))
             return BridgeIndicator(
                 isUnresponsive: isUnresponsive,
                 isStopped: snapshot?.enabled == false,
                 hasUpdate: offer != nil,
-                newModels: newModels.filter { !added.contains($0.id) }.count
+                newModels: newModels.waiting(
+                    added: snapshot?.addedModels ?? [],
+                    disabledAccounts: disabled
+                ).count
             )
         }
         .removeDuplicates()

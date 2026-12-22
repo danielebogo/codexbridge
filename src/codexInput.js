@@ -83,12 +83,13 @@ function textOf(item) {
 }
 
 // Keep the sender visible when Claude receives a Codex task, follow-up or result; these are agent messages, not new human instructions.
-export function normalizeAgentMessageForClaude(item) {
+// `reader` names the model in the note that replaces encrypted parts, for routes that are not Claude.
+export function normalizeAgentMessageForClaude(item, { reader = 'Claude' } = {}) {
   let text;
   if (item?.type === 'agent_message') {
     const content = (item.content || []).map((part) => part.type === 'input_text'
       ? part.text
-      : '(This part is encrypted by another model and cannot be read by Claude.)').join('\n'); // Never reinterpret real OpenAI ciphertext as plaintext.
+      : `(This part is encrypted by another model and cannot be read by ${reader}.)`).join('\n'); // Never reinterpret real OpenAI ciphertext as plaintext.
     text = `Codex agent message from ${item.author} to ${item.recipient}:\n${content}`;
   } else if (item?.type === 'function_call_output' && item.namespace === 'codex_app' && item.name === 'send_message_to_thread' && !item.call_id && typeof item.id === 'string' && typeof item.output === 'string') {
     const source = item.output.match(/^\s*<codex_delegation>\s*<source_thread_id>([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/source_thread_id>[\s\S]*<\/codex_delegation>\s*$/i); // Incoming app deliveries have no call_id; a result from Claude's own send tool must stay a result.
@@ -230,7 +231,7 @@ export function isPromptMessage(item) {
  */
 export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude', connection = provider, resumeAfter = null } = {}) {
   const rawInput = Array.isArray(body.input) ? body.input : [];
-  const input = rawInput.map(normalizeAgentMessageForClaude);
+  const input = rawInput.map((item) => normalizeAgentMessageForClaude(item));
   let cwd = null;
   let sandboxMode = null;
   let planMode = false;

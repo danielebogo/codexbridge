@@ -147,6 +147,27 @@ struct AccountTests {
         #expect(text(.failed).hasPrefix("Could not check the sign-in"))
     }
 
+    @Test func test_summary_pausedAccount_saysTheBudgetPausedIt() {
+        let router = BridgeConnection(
+            id: "openrouter-work",
+            provider: "openrouter",
+            name: "Work",
+            method: "openrouter",
+            billing: "credits",
+            enabled: false,
+            hasKey: true,
+            paused: true
+        )
+
+        let text = AccountSummary.text(
+            for: router,
+            state: .signedIn,
+            pausedModels: 0
+        )
+
+        #expect(text == "Paused by the monthly budget · API key saved")
+    }
+
     @Test func test_summary_apiAccount_talksAboutItsKey() {
         var router = BridgeConnection(
             id: "openrouter-work",

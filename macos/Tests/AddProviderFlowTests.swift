@@ -10,6 +10,9 @@ import Testing
 // - An API key passed as an argument, where other processes can read it
 // - An API account that stays behind after another test, a change of method or a cancel
 // - A name suggested for one API that stays after switching to another, or replaces a typed one
+// - A key or address typed for one API that is sent to another
+// - A connection shown as tested after its name, address or key changed
+// - A cancel that closes the sheet although the account it created could not be removed
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -216,5 +219,53 @@ struct AddProviderFlowTests {
         #expect(fixture.accountCommands.last == ["remove", "openrouter-work"])
         #expect(flow.account == nil)
         #expect(flow.provider == nil)
+    }
+
+    @Test func test_chooseMethod_anotherApi_clearsTheKeyAndAddress() async {
+        await flow.choose(method: .custom)
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.apiKey = "sk-test-key"
+
+        await flow.choose(method: .nim)
+
+        #expect(flow.apiKey.isEmpty)
+        #expect(flow.apiBaseUrl.isEmpty)
+    }
+
+    @Test(arguments: ["name", "address", "key"])
+    func test_connectApi_detailEditedAfterATest_needsAnotherTest(detail: String) async {
+        await flow.choose(method: .custom)
+        flow.accountName = "Lab"
+        flow.apiBaseUrl = "https://api.example.com/v1"
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+        flow.chosenModels = ["opus"]
+        #expect(flow.isConnected)
+
+        switch detail {
+        case "name": flow.accountName = "Lab 2"
+        case "address": flow.apiBaseUrl = "https://api.other.example/v1"
+        default: flow.apiKey = "sk-test-other"
+        }
+
+        #expect(!flow.isConnected)
+        #expect(flow.chosenModels.isEmpty)
+    }
+
+    @Test func test_cancel_accountThatCannotBeRemoved_staysOpenAndExplains() async {
+        await flow.choose(method: .openRouter)
+        flow.accountName = "Work"
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+        fixture.commandExitCode = 1
+        fixture.failureText = "Could not write config.json."
+
+        let ended = await flow.cancel()
+
+        #expect(!ended)
+        #expect(flow.issue != nil)
+        fixture.commandExitCode = 0
+        #expect(await flow.cancel())
+        #expect(fixture.accountCommands.suffix(2) == [["remove", "openrouter-work"], ["remove", "openrouter-work"]])
     }
 }

@@ -32,6 +32,12 @@ final class DiagnosticsMonitor: ObservableObject {
     /// Reads again while the page is open.
     private var timer: Timer?
 
+    /// Whether a read is running, so that a slow bridge never gets a second one on top.
+    private var isReading = false
+
+    /// Counts the times reading stopped, so that a read that outlived its page is dropped.
+    private var generation = 0
+
     /// Starts without reading anything.
     init(
         read: @escaping () async -> BridgeDiagnostics?,
@@ -60,15 +66,24 @@ final class DiagnosticsMonitor: ObservableObject {
         self.timer = timer
     }
 
-    /// Stops reading. The last report and samples stay for the next visit.
+    /// Stops reading. The last report and samples stay for the next visit; a read still running is dropped.
     func stop() {
         timer?.invalidate()
         timer = nil
+        generation += 1
     }
 
     /// Reads the report and adds a sample while the bridge runs. A failed read keeps the last report.
+    ///
+    /// Does nothing while another read runs, and drops a read that finishes after `stop()`.
     func refresh() async {
-        guard let report = await read() else {
+        if isReading { return }
+        isReading = true
+        defer { isReading = false }
+        let started = generation
+        let report = await read()
+        if started != generation { return }
+        guard let report else {
             issue = "Could not read the bridge’s resources. It may be restarting."
             return
         }

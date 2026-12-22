@@ -21,3 +21,18 @@ struct DiscoveredModel: Codable, Equatable {
     /// The name shown to the user.
     let name: String
 }
+
+extension Array where Element == DiscoveredModel {
+    /// The models that still wait for a decision: not in the picker yet, and from accounts that are turned on.
+    ///
+    /// The menu bar dot, the popover and the notifications all count with this, so they always agree.
+    /// - Parameters:
+    ///   - added: Models in the Codex picker.
+    ///   - disabledAccounts: Accounts the user turned off.
+    func waiting(
+        added: Set<DiscoveredModel.ID>,
+        disabledAccounts: Set<String>
+    ) -> [DiscoveredModel] {
+        filter { !added.contains($0.id) && !disabledAccounts.contains($0.id.account) }
+    }
+}

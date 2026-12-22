@@ -302,6 +302,15 @@ struct BridgeNotificationsTests {
         #expect(center.bodies == [announcement("Fable", "Sonnet")])
     }
 
+    @Test func test_newModels_ofATurnedOffAccount_areNotSubmitted() async {
+        let monitor = await makeMonitorWithNewModels()
+        bridge.disabledAccounts = ["claude"]
+
+        await checkTwice(monitor)
+
+        #expect(center.submitted.isEmpty)
+    }
+
     @Test func test_newModels_dismissedBeforeSubmission_areNotSubmitted() async {
         let monitor = await makeMonitorWithNewModels()
         center.duringPermissionCheck = { monitor.dismissNewModels() }

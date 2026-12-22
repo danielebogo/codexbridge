@@ -80,4 +80,19 @@ struct BridgeIndicatorTests {
 
         #expect(!monitor.isUnresponsive)
     }
+
+    @Test func test_waiting_leavesOutAddedModelsAndTurnedOffAccounts() {
+        let models = [
+            DiscoveredModel(id: .init(provider: "claude", model: "opus"), name: "Opus"),
+            DiscoveredModel(id: .init(provider: "grok", model: "grok-5"), name: "Grok 5"),
+            DiscoveredModel(id: .init(provider: "claude", connection: "claude-work", model: "fable"), name: "Fable"),
+        ]
+
+        let waiting = models.waiting(
+            added: [.init(provider: "claude", model: "opus")],
+            disabledAccounts: ["grok"]
+        )
+
+        #expect(waiting.map(\.name) == ["Fable"])
+    }
 }

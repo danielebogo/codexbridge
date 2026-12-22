@@ -109,8 +109,10 @@ struct AddProviderSheet: View {
             if flow.isBusy { ProgressView().controlSize(.small) }
             Spacer()
             Button("Cancel", role: .cancel) {
-                navigation.isAddingProvider = false
-                Task { await flow.cancel() }
+                Task {
+                    // The sheet stays open, with the reason, when the account added here could not be removed.
+                    if await flow.cancel() { navigation.isAddingProvider = false }
+                }
             }
             .keyboardShortcut(.cancelAction)
             .disabled(flow.isBusy)

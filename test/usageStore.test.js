@@ -7,6 +7,7 @@
 // - An unreadable file overwritten, or a crash instead of a fresh record
 // - Many turns ending together, with writes that interleave or are lost
 // - Prompts, replies or keys written to the record
+// - Token counts sent as text, or costs too small to survive rounding, that add up wrongly
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -86,6 +87,28 @@ test('test_record_priceChange_keepsEarlierCosts', () => {
   store.record({ model: { ...priced, pricing: { input: 4, output: 10 } }, connection: metered, outcome: 'completed', consumed });
 
   assert.equal(routeOn(store, 'lab--model').cost, 6);
+});
+
+test('test_record_tokenCountsAsText_areAddedAsNumbers', () => {
+  const store = createUsageStore(home(), { now: () => day });
+
+  store.record({ model: priced, connection: metered, outcome: 'completed', consumed: { input: '10', cacheRead: 'many', cacheWrite: -3, output: 5.7 } });
+
+  const route = routeOn(store, 'lab--model');
+  assert.equal(route.input, 10);
+  assert.equal(route.cacheRead, 0);
+  assert.equal(route.cacheWrite, 0);
+  assert.equal(route.output, 5);
+});
+
+test('test_record_tinyCosts_addUpInsteadOfRoundingAway', () => {
+  const store = createUsageStore(home(), { now: () => day });
+
+  for (let turn = 0; turn < 10; turn += 1) {
+    store.record({ model: priced, connection: { ...metered, billing: 'credits' }, outcome: 'completed', consumed: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0.0000004 } });
+  }
+
+  assert.ok(Math.abs(routeOn(store, 'lab--model').cost - 0.000004) < 1e-12);
 });
 
 test('test_record_missingUsageAndFailures_areCountedApart', () => {

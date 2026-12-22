@@ -7,6 +7,9 @@ final class MockBridgeMonitoring: BridgeMonitoring {
     /// Whether the models in the picker are known.
     var isModelListCurrent = true
 
+    /// Accounts the user turned off.
+    var disabledAccounts: Set<String> = []
+
     /// Whether Codex is set up to use the bridge.
     var isCodexConnected: Bool? = true
 

@@ -20,7 +20,10 @@ final class UsageMonitor: ObservableObject {
     /// A new limit has thresholds of its own, so they can be announced again this month.
     @Published var budget: UsageBudget {
         didSet {
-            if oldValue.monthlyLimit != budget.monthlyLimit { defaults.removeObject(forKey: Self.announcedKey) }
+            if oldValue.monthlyLimit != budget.monthlyLimit {
+                defaults.removeObject(forKey: Self.announcedKey)
+                defaults.removeObject(forKey: Self.pausedKey)
+            }
             saveBudget()
         }
     }
@@ -34,8 +37,8 @@ final class UsageMonitor: ObservableObject {
     /// Keeps the budget and the thresholds already announced.
     private let defaults: UserDefaults
 
-    /// Turns off the metered and credit accounts.
-    private let pausePaidAccounts: () async -> Void
+    /// Pauses the metered and credit accounts, and returns whether every one of them is paused.
+    private let pausePaidAccounts: () async -> Bool
 
     /// The current moment.
     private let now: () -> Date
@@ -46,6 +49,9 @@ final class UsageMonitor: ObservableObject {
     /// Reads again while the app runs.
     private var timer: Timer?
 
+    /// Whether paid accounts are being paused, so that a read meanwhile does not pause them again.
+    private var isPausing = false
+
     /// Stores the monthly limit.
     private static let limitKey = "usageMonthlyLimit"
 
@@ -55,12 +61,15 @@ final class UsageMonitor: ObservableObject {
     /// Stores the month and the highest threshold announced in it, such as `2026-12:80`.
     private static let announcedKey = "usageAnnouncedThreshold"
 
+    /// Stores the month in which every paid account was paused, such as `2026-12`.
+    private static let pausedKey = "usagePausedMonth"
+
     /// Restores the saved budget without reading anything yet.
     init(
         read: @escaping () async -> Result<UsageRecord, UsageReadError>,
         notifier: BridgeNotifying,
         defaults: UserDefaults = .standard,
-        pausePaidAccounts: @escaping () async -> Void,
+        pausePaidAccounts: @escaping () async -> Bool,
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = .current
     ) {
@@ -130,24 +139,35 @@ final class UsageMonitor: ObservableObject {
         }
     }
 
-    /// Announces the highest threshold reached this month, unless it already was.
+    /// Announces the highest threshold reached this month, unless it already was, and pauses the paid accounts
+    /// when the budget is reached and the user chose so.
+    ///
+    /// A pause that failed is tried again at the next read, and announced once it succeeds.
     private func checkBudget() async {
         let spent = monthSpent
         guard let percent = budget.reachedPercent(spent: spent), let limit = budget.monthlyLimit else { return }
         let month = calendar.dateComponents([.year, .month], from: now())
         let key = String(format: "%04d-%02d", month.year ?? 0, month.month ?? 0)
         let announced = (defaults.string(forKey: Self.announcedKey) ?? "").split(separator: ":")
-        if announced.count == 2, announced[0] == key, let previous = Int(announced[1]), previous >= percent { return }
-        // Saved first, so a slow notification or pause cannot be repeated by the next read.
-        defaults.set("\(key):\(percent)", forKey: Self.announcedKey)
-        let pauses = percent == 100 && budget.pausesPaidAccounts
-        if pauses { await pausePaidAccounts() }
+        let isNew = !(announced.count == 2 && announced[0] == key && (Int(announced[1]) ?? 0) >= percent)
+        let pauseDue = percent == 100 && budget.pausesPaidAccounts && defaults.string(forKey: Self.pausedKey) != key && !isPausing
+        if !isNew && !pauseDue { return }
+        // Saved first, so a slow notification cannot be repeated by the next read.
+        if isNew { defaults.set("\(key):\(percent)", forKey: Self.announcedKey) }
+        var paused = false
+        if pauseDue {
+            isPausing = true
+            paused = await pausePaidAccounts()
+            isPausing = false
+            if paused { defaults.set(key, forKey: Self.pausedKey) }
+        }
+        if !isNew && !paused { return }
         _ = await notifier.notify(.budget) {
             .budget(
                 percent: percent,
                 spent: spent,
                 limit: limit,
-                paused: pauses
+                paused: paused
             )
         }
     }
