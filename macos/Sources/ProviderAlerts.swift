@@ -41,8 +41,8 @@ final class ProviderAlerts: ObservableObject {
     /// Reads balances again while the app runs.
     private var timer: Timer?
 
-    /// Counts the keys replaced, so that a read that started with an old key is dropped.
-    private var keyReplacements = 0
+    /// Counts the replaced keys and the removed accounts, so that a read that started before one is dropped.
+    private var creditGeneration = 0
 
     /// Stores the threshold.
     private static let thresholdKey = "lowCreditThreshold"
@@ -114,8 +114,8 @@ final class ProviderAlerts: ObservableObject {
     /// read, what was known stays, so a failed read never withdraws an alert, and a balance or a key cap that could
     /// not be read keeps the last one known. A read that a key replacement overtook is dropped.
     func refreshCredits() async {
-        let started = keyReplacements
-        guard let fetched = await readCredits(), started == keyReplacements else { return }
+        let started = creditGeneration
+        guard let fetched = await readCredits(), started == creditGeneration else { return }
         let read = fetched.map { $0.keepingLastKnown(of: credits[$0.account]) }
         credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
         let previous = lowAccounts
@@ -143,16 +143,33 @@ final class ProviderAlerts: ObservableObject {
     /// The old key's cap and balance no longer apply, and a read still running with the old key is dropped.
     /// - Parameter account: The account whose key changed.
     func replacedKey(of account: String) async {
-        keyReplacements += 1
-        credits[account] = nil
-        if lowAccounts.remove(account) != nil {
-            if lowAccounts.isEmpty {
-                notifier.withdraw(.lowCredit)
-            } else {
-                _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
-            }
-        }
+        await dropCredit(of: account)
         await refreshCredits()
+    }
+
+    /// Forgets the balance and the problem of an account the user removed, and updates the notifications that
+    /// named it. A read still running is dropped, so it cannot bring them back.
+    /// - Parameter account: The removed account.
+    func forget(_ account: String) async {
+        await dropCredit(of: account)
+        if problems.removeValue(forKey: account) == nil { return }
+        if problems.isEmpty {
+            notifier.withdraw(.providerProblem)
+        } else {
+            _ = await notifier.notify(.providerProblem) { problemNotice() }
+        }
+    }
+
+    /// Forgets an account's balance and its low-credit alert, and drops any read still running.
+    private func dropCredit(of account: String) async {
+        creditGeneration += 1
+        credits[account] = nil
+        if lowAccounts.remove(account) == nil { return }
+        if lowAccounts.isEmpty {
+            notifier.withdraw(.lowCredit)
+        } else {
+            _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
+        }
     }
 
     /// The notification for the accounts that are low on credit now, or nil when none is.

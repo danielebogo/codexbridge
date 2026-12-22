@@ -15,6 +15,7 @@ import Testing
 // - A key cap that could not be read, taken for a key without a cap
 // - A balance that could not be read, taken for a recovery because the key's cap is high
 // - The balance of a replaced key, still shown or announced
+// - The balance or the problem of a removed account, still shown or announced
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -277,5 +278,35 @@ struct ProviderAlertsTests {
         #expect(credit?.keyRemaining == 1)
         #expect(credit?.isCapFromAnEarlierRead == true)
         #expect(notifier.withdrawn.isEmpty)
+    }
+
+    @Test func test_refreshCredits_capChangedWithoutWhatIsLeft_keepsNoAmountLeft() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 50, keyRemaining: 40)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 3, keyProblem: "failed")]
+
+        await alerts.refreshCredits()
+
+        let credit = alerts.credits["openrouter-work"]
+        #expect(credit?.keyLimit == 3)
+        #expect(credit?.keyRemaining == nil)
+    }
+
+    @Test func test_forget_removedDuringARead_dropsItsBalanceAndItsProblem() async {
+        let alerts = makeAlerts()
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .auth)])
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1)]
+        source.duringRead = {
+            await alerts.forget("openrouter-work")
+            await alerts.forget("custom-lab")
+        }
+
+        await alerts.refreshCredits()
+
+        #expect(alerts.credits.isEmpty)
+        #expect(alerts.problems.isEmpty)
+        #expect(notifier.notices == [.providerProblem(account: "Lab", kind: .auth)])
+        #expect(notifier.withdrawn == [.providerProblem])
     }
 }

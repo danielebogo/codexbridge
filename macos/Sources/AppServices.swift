@@ -121,6 +121,7 @@ final class AppServices {
         signIn.stop(connection.id)
         guard await bridge.removeAccount(connection.id) else { return false }
         monitor.forget(connection.id)
+        await alerts.forget(connection.id)
         return true
     }
 

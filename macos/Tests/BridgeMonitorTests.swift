@@ -480,4 +480,20 @@ struct BridgeMonitorTests {
 
         #expect(monitor.newModels.isEmpty)
     }
+
+    @Test func test_forget_duringADiscovery_dropsThatAccountsResults() async {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        bridge.stubbedCatalogs = [ModelCatalog(provider: "claude", connection: "claude-work", models: [.init(model: "opus", name: "opus")])]
+        bridge.duringDiscovery = { await suspension.hold() }
+        let discovery = Task { await monitor.discoverNow() }
+        await suspension.reached()
+
+        monitor.forget("claude-work")
+        suspension.release()
+        _ = await discovery.value
+
+        #expect(monitor.catalogs.isEmpty)
+        #expect(monitor.accountStates["claude-work"] == nil)
+    }
 }

@@ -110,7 +110,7 @@ struct ProviderRow: View {
             let cap = "key cap \(Self.dollars(keyRemaining)) of \(Self.dollars(keyLimit)) left"
             parts.append(cap + (credit.isCapFromAnEarlierRead ? earlier : ""))
         } else if credit.keyProblem != nil {
-            parts.append("key cap could not be read")
+            parts.append(credit.keyLimit.map { "key cap \(Self.dollars($0)), amount left could not be read" } ?? "key cap could not be read")
         }
         return parts.joined(separator: " · ")
     }

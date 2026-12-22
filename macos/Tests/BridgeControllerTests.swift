@@ -11,6 +11,7 @@ import Testing
 // - A usage record that cannot be read, decoded as empty instead of explained
 // - A budget pause that turns off subscription or free accounts
 // - A problem of an account removed meanwhile that is still announced
+// - A configuration that could not be read, taken for the removal of every account
 @MainActor
 struct BridgeControllerTests {
     /// Isolates the controller from the real home and service.
@@ -472,5 +473,20 @@ struct BridgeControllerTests {
         let paused = await controller.pausePaidAccounts { true }
 
         #expect(!paused)
+    }
+
+    @Test func test_refresh_configurationUnreadable_keepsTheAccountsAndTheirProblems() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude", "custom-lab"]
+        fixture.problems = #"[{"connection":"custom-lab","kind":"auth","since":1}]"#
+        let controller = fixture.makeController()
+        await controller.refresh()
+        fixture.connections = []
+        fixture.modelsError = "The bridge model configuration could not be read."
+
+        await controller.refresh()
+
+        #expect(controller.connections.map(\.id) == ["claude", "custom-lab"])
+        #expect(controller.snapshot?.currentProblems == [ProviderProblem(connection: "custom-lab", kind: .auth)])
     }
 }

@@ -35,6 +35,9 @@ final class BridgeMonitor: ObservableObject {
     /// Whether provider catalogs are being read.
     @Published private(set) var isDiscovering = false
 
+    /// Accounts forgotten while a discovery runs, whose results it drops when it ends.
+    private var forgottenDuringDiscovery: Set<String> = []
+
     /// Whether the bridge failed two checks in a row and has not been seen to recover.
     @Published private(set) var isUnresponsive = false
 
@@ -174,6 +177,7 @@ final class BridgeMonitor: ObservableObject {
 
     /// Drops what is known about an account the user removed.
     func forget(_ account: String) {
+        if isDiscovering { forgottenDuringDiscovery.insert(account) }
         catalogs.removeAll { $0.account == account }
         accountStates[account] = nil
         unannounced.removeAll { $0.id.account == account }
@@ -307,9 +311,17 @@ final class BridgeMonitor: ObservableObject {
     ) async -> Bool? {
         if isDiscovering { return nil }
         isDiscovering = true
+        forgottenDuringDiscovery = []
         defer { isDiscovering = false }
-        let report = await bridge.readCatalogs(of: account)
-        guard let report, !Task.isCancelled else { return nil }
+        let read = await bridge.readCatalogs(of: account)
+        guard let read, !Task.isCancelled else { return nil }
+        // An account removed while its CLI answered must not come back with that answer.
+        let forgotten = forgottenDuringDiscovery
+        let report = ModelCatalog.Report(
+            catalogs: read.catalogs.filter { !forgotten.contains($0.account) },
+            problems: read.problems?.filter { !forgotten.contains($0.account) }
+        )
+        if let account, forgotten.contains(account) { return nil }
         let catalogs = report.catalogs
         if account == nil { lastDiscovery = date }
         for catalog in catalogs { accountStates[catalog.account] = .signedIn }

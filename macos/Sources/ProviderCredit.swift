@@ -63,7 +63,9 @@ struct ProviderCredit: Decodable, Equatable {
     func keepingLastKnown(of previous: ProviderCredit?) -> ProviderCredit {
         guard let previous else { return self }
         let keepsBalance = problem != nil && remaining == nil && previous.remaining != nil
+        // What was left of another cap says nothing about a new one.
         let keepsCap = keyProblem != nil && keyRemaining == nil && previous.keyRemaining != nil
+            && (keyLimit == nil || keyLimit == previous.keyLimit)
         if !keepsBalance && !keepsCap { return self }
         return ProviderCredit(
             account: account,

@@ -60,6 +60,9 @@ final class BridgeControllerFixture {
     /// Accounts whose check fails without a report, as after a timeout.
     var failingChecks: Set<String> = []
 
+    /// Why the status could not read the configuration, or nil when it could.
+    var modelsError: String?
+
     /// Accounts whose check gives a report that does not mention them, as after the CLI removed them.
     var unlistedChecks: Set<String> = []
 
@@ -168,7 +171,7 @@ final class BridgeControllerFixture {
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
-            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"connected":\#(isConnected),"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"problems":\#(problems),"connections":[\#(accounts)],"models":[\#(models)]}"#
+            text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"connected":\#(isConnected),"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"problems":\#(problems),"connections":[\#(accounts)],"models":[\#(models)]\#(modelsError.map { #","modelsError":"\#($0)""# } ?? "")}"#
         )
     }
 

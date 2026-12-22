@@ -176,6 +176,7 @@ final class AddProviderFlow: ObservableObject {
         let discarded = await discardCreatedAccount()
         isBusy = false
         guard discarded else { return }
+        forgetCheckedLogin()
         // A name the user typed stays. One the flow suggested belongs to the method it was suggested for.
         if accountName.isEmpty || accountName == self.method.suggestedName { accountName = method.suggestedName ?? "" }
         apiKey = ""
@@ -235,6 +236,7 @@ final class AddProviderFlow: ObservableObject {
         let discarded = await discardCreatedAccount()
         isBusy = false
         guard discarded else { return }
+        forgetCheckedLogin()
         issue = nil
         chosenModels = []
         provider = tool.provider
@@ -315,7 +317,16 @@ final class AddProviderFlow: ObservableObject {
         defer { isBusy = false }
         apiKey = ""
         if let account { signIn.stop(account) }
-        return await discardCreatedAccount()
+        guard await discardCreatedAccount() else { return false }
+        forgetCheckedLogin()
+        return true
+    }
+
+    /// Forgets what the check of a provider's default login found when its models were never added, so that a flow
+    /// that moves on or ends leaves nothing offered in the app.
+    private func forgetCheckedLogin() {
+        guard let account, createdAccount == nil, BridgeProvider.names[account] != nil, !isAdded(account) else { return }
+        monitor.forget(account)
     }
 
     /// Binds a key typed before the address to the server the address names now, so that changing the address to

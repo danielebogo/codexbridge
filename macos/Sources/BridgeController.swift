@@ -77,6 +77,18 @@ struct BridgeSnapshot: Decodable {
     /// or when the configuration could not be read.
     var removedLogins: [String]?
 
+    /// This status, with the accounts of the one before when it could not read the configuration.
+    ///
+    /// Such a status lists no accounts, which says nothing about them: keeping the last ones known stops their
+    /// details from closing and their alerts from being withdrawn. Without an earlier status they are unknown.
+    /// - Parameter previous: The status read before this one, if any.
+    func keepingAccounts(of previous: BridgeSnapshot?) -> BridgeSnapshot {
+        guard modelsError != nil else { return self }
+        var kept = self
+        kept.connections = previous?.connections
+        return kept
+    }
+
     /// The problems of accounts this status still lists, or nil when it reports none.
     ///
     /// The service learns about a removal only at its next request, so it can still report a removed account's
@@ -332,7 +344,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         let installed = readInstallation()
         guard let current = try? await loadSnapshot(timeout: 15), started == operations, !Task.isCancelled else { return .inconclusive }
         installation = installed
-        snapshot = current
+        snapshot = current.keepingAccounts(of: snapshot)
         return BridgeHealth(
             installation: installed,
             snapshot: current
@@ -810,7 +822,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         keepsRunning = readAgent()?["KeepAlive"] as? Bool ?? true
         do {
             let current = try await loadSnapshot()
-            snapshot = current
+            snapshot = current.keepingAccounts(of: snapshot)
             healthObserver?(
                 BridgeHealth(
                     installation: installation,

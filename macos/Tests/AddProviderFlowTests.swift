@@ -18,6 +18,7 @@ import Testing
 // - A key typed for one address, then sent to another before any test
 // - A second account created while the first could not be removed, which is then left behind
 // - A key typed before the address, then sent to another server than the one confirmed
+// - A login checked here and never added, whose models stay offered after a cancel
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -364,5 +365,15 @@ struct AddProviderFlowTests {
         flow.apiBaseUrl = "https://api.other.example/v1"
 
         #expect(flow.apiKey.isEmpty)
+    }
+
+    @Test func test_cancel_loginCheckedButNotAdded_isForgotten() async {
+        await flow.loadTools()
+        #expect(flow.isConnected)
+
+        await flow.cancel()
+
+        #expect(services.monitor.catalogs.allSatisfy { $0.account != "antigravity" })
+        #expect(services.monitor.accountStates["antigravity"] == nil)
     }
 }

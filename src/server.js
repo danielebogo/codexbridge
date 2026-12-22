@@ -1142,13 +1142,13 @@ if (isMain) {
   const exitGracefully = async () => { // Planned exits must save the final marker; startup failures must not overwrite another bridge's state.
     if (exiting) return;
     exiting = true;
-    state.flush();
     await usage.flush(); // The last turns' usage is written asynchronously and would otherwise be lost.
     // A reload still listens while the usage is saved: a turn admitted meanwhile finishes first, and the idle check tries again.
     if (reloadPending && (active > 0 || hasActiveNativeTurns())) {
       exiting = false;
       return;
     }
+    state.flush(); // Synchronous and last, so a turn that ran during the usage flush keeps its marker.
     process.exit(0);
   };
   const restartIfIdle = () => {
