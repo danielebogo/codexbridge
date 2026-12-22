@@ -56,7 +56,8 @@ function describeModel(connections, model) {
     model: model.model ?? model.claudeModel,
     visible: isModelSelectable({ connections }, model),
     reasoning: (model.reasoningEfforts ?? provider.defaultEfforts).length > 0,
-    images: provider.inputModalities.includes('image'),
+    images: (model.inputModalities ?? provider.inputModalities).includes('image'),
+    pricing: model.pricing, // Dollars per million tokens. Omitted when unknown.
     contextWindow: model.contextWindow ?? provider.contextWindow, // Omitted until the size is known.
   };
 }
@@ -78,7 +79,12 @@ try {
       catalogs: results.filter((result) => result.models).map(({ provider, connection, models }) => ({
         provider,
         connection: connection?.id, // Omitted for the provider's own login.
-        models: models.map(({ model, displayName }) => ({ model, name: displayName })),
+        models: models.map(({ model, displayName, contextWindow, inputModalities, pricing }) => ({
+          model, name: displayName,
+          ...(contextWindow && providerRegistry[provider].method !== 'cli' ? { contextWindow } : {}),
+          ...(inputModalities?.includes('image') ? { images: true } : {}),
+          ...(pricing ? { pricing } : {}),
+        })),
       })),
       // Only the kind of problem: a CLI's own message can contain account details.
       problems: results.filter((result) => result.reason).map(({ provider, connection, reason }) => ({ provider, connection: connection?.id, reason })),

@@ -31,7 +31,7 @@ function accountDirectory(entry, provider, fail) {
 }
 
 function endpoint(entry, provider, fail) {
-  if (provider.method !== 'api') {
+  if (provider.method === 'cli' || provider.baseUrl) {
     if (entry.baseUrl !== undefined) fail(`baseUrl cannot be changed for ${provider.label}`);
     return provider.baseUrl;
   }

@@ -262,7 +262,7 @@ for (const [name, args, message] of [
   ['emptyName', ['grok', ' '], /name/],
   ['singleAccountProvider', ['antigravity', 'Second'], /does not support more than one account/],
   ['apiAccountWithoutKey', ['openrouter', 'Router'], /standard input/],
-  ['unknownProvider', ['gemini', 'Work'], /Choose claude, grok, openrouter or custom/],
+  ['unknownProvider', ['gemini', 'Work'], /Choose claude, grok, nim, openrouter or custom/],
 ]) test(`test_command_accountAdd_${name}_explainsAndChangesNothing`, async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [], connections: [{ id: 'grok-work', provider: 'grok', name: 'Work', configDir: '/accounts/work' }] });
@@ -378,6 +378,7 @@ for (const [name, args, input, message] of [
   ['insecureEndpoint', ['custom', 'Lab', 'http://api.example.com/v1'], apiKey, /https/],
   ['missingEndpoint', ['custom', 'Lab'], apiKey, /address of the API/],
   ['endpointForOpenRouter', ['openrouter', 'Router', 'https://api.example.com/v1'], apiKey, /OpenRouter uses its own address/],
+  ['endpointForNim', ['nim', 'Work', 'https://api.example.com/v1'], apiKey, /NVIDIA NIM uses its own address/],
   ['endpointForCli', ['grok', 'Work', 'https://api.example.com/v1'], apiKey, /Grok signs in with its CLI/],
 ]) test(`test_command_accountAdd_${name}_explainsAndSavesNothing`, async (t) => {
   const f = fixture(t);
@@ -391,6 +392,17 @@ for (const [name, args, input, message] of [
   assert.doesNotMatch(result.stdout + result.stderr, new RegExp(apiKey));
   assert.equal(fs.readFileSync(f.configFile, 'utf8'), before);
   assert.equal(fs.existsSync(path.join(f.bridgeHome, 'credentials.json')), false);
+});
+
+test('test_command_accountAdd_nim_savesTheKeyForNvidiasAddress', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const result = await f.run(['account', 'add', 'nim', 'NVIDIA NIM'], {}, undefined, apiKey);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readConfig(f).connections, [{ id: 'nim-nvidia-nim', provider: 'nim', name: 'NVIDIA NIM' }]);
+  assert.equal(savedKey(f, 'nim-nvidia-nim'), apiKey);
 });
 
 test('test_command_accountAdd_apiAccountNamedLikeItsProvider_isAllowedOnce', async (t) => {

@@ -53,7 +53,7 @@ export function claudeEntries(config, state, template, maxPriority = 0) {
       service_tiers: supportsFast ? [{ ...FAST_TIER }] : [],
       context_window: contextWindow,
       max_context_window: contextWindow,
-      input_modalities: [...provider.inputModalities],
+      input_modalities: [...(m.inputModalities ?? provider.inputModalities)],
       supports_reasoning_effort_updates: false,
       // Classic request shape (tools in `tools`, prompt in `instructions`), not responses-lite.
       use_responses_lite: false,

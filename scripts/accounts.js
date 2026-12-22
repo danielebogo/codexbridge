@@ -51,12 +51,12 @@ function newAccountDirectory(accounts, provider, name, connections) {
 
 function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
   const { config, connections, models } = readConfig(configFile);
-  if (!Object.hasOwn(providerRegistry, provider)) throw new Error('Choose claude, grok, openrouter or custom.');
-  const { label, method, accountVariable } = providerRegistry[provider];
+  if (!Object.hasOwn(providerRegistry, provider)) throw new Error('Choose claude, grok, nim, openrouter or custom.');
+  const { label, method, accountVariable, baseUrl: ownAddress } = providerRegistry[provider];
   if (method === 'cli' && !accountVariable) throw new Error(`${label} does not support more than one account.`);
   if (method === 'cli' && baseUrl !== undefined) throw new Error(`${label} signs in with its CLI and does not take an address.`);
-  if (method === 'openrouter' && baseUrl !== undefined) throw new Error('OpenRouter uses its own address. Leave it out.');
-  if (method === 'api' && baseUrl === undefined) throw new Error('Give the address of the API, such as https://api.example.com/v1.');
+  if (method !== 'cli' && ownAddress && baseUrl !== undefined) throw new Error(`${label} uses its own address. Leave it out.`);
+  if (method !== 'cli' && !ownAddress && baseUrl === undefined) throw new Error('Give the address of the API, such as https://api.example.com/v1.');
   const name = givenName.trim();
   if (!name) throw new Error('Give the account a name.');
   // A CLI's default login goes by the provider's name. An API provider has no such login.

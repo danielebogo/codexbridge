@@ -102,6 +102,13 @@ test('test_connections_localEndpoint_mayUseHttp', () => {
   }
 });
 
+test('test_connections_nim_usesNvidiasOwnAddress', () => {
+  const [nim] = connectionsFromConfig({ connections: [{ id: 'nim-work', provider: 'nim', name: 'Work' }] });
+
+  assert.deepEqual([nim.method, nim.billing, nim.baseUrl], ['api', 'free', 'https://integrate.api.nvidia.com/v1']);
+  assert.throws(() => connectionsFromConfig({ connections: [{ id: 'nim-work', provider: 'nim', name: 'Work', baseUrl: 'https://example.com/v1' }] }), /baseUrl cannot be changed/);
+});
+
 test('test_connections_credentialInConfiguration_isRejectedWithoutRepeatingIt', () => {
   for (const key of ['apiKey', 'token', 'headers']) {
     assert.throws(() => connectionsFromConfig({ connections: [{ ...custom, [key]: 'secret-value' }] }), (error) => {

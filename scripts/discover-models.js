@@ -377,7 +377,7 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results, on
           delete old.discoveryHidden; // Restore matching routes hidden by remove or a previous discovery.
           if (only) delete old.hidden; // Naming a model is an explicit choice.
           if (!old.discovered) continue; // Preserve the settings of manual routes.
-          for (const key of ['reasoningEfforts', 'contextWindow']) {
+          for (const key of ['reasoningEfforts', 'contextWindow', 'inputModalities', 'pricing']) {
             delete old[key];
             if (model[key] !== undefined) old[key] = model[key];
           }

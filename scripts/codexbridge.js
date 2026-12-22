@@ -25,7 +25,7 @@ const HELP = `Usage:
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
   codexbridge account add <claude|grok> <name>  Add a separate account with its own login
-  codexbridge account add openrouter <name>  Add an OpenRouter account, with its API key on standard input
+  codexbridge account add <nim|openrouter> <name>  Add an NVIDIA NIM or OpenRouter account, with its API key on standard input
   codexbridge account add custom <name> <url>  Add an OpenAI-compatible API, with its key on standard input
   codexbridge account key <account>  Replace an API account's key with the one on standard input
   codexbridge account <enable|disable|remove> <account>  Turn an account on or off, or remove it

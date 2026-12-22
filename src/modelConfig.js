@@ -45,6 +45,8 @@ export function modelsFromConfig(user) {
     if (model.hidden !== undefined && typeof model.hidden !== 'boolean') throw new Error('Model hidden must be a boolean');
     for (const key of ['discovered', 'discoveryHidden']) if (model[key] !== undefined && typeof model[key] !== 'boolean') throw new Error(`Model ${key} must be a boolean`);
     if (model.reasoningEfforts !== undefined && (!Array.isArray(model.reasoningEfforts) || model.reasoningEfforts.some((effort) => !EFFORTS.includes(effort)))) throw new Error('Model reasoningEfforts must be a list of supported effort levels');
+    if (model.inputModalities !== undefined && (!Array.isArray(model.inputModalities) || !model.inputModalities.includes('text') || model.inputModalities.some((kind) => !['text', 'image'].includes(kind)))) throw new Error('Model inputModalities must list text, and image when the model reads images');
+    if (model.pricing !== undefined && (!model.pricing || ['input', 'output'].some((key) => typeof model.pricing[key] !== 'number' || !Number.isFinite(model.pricing[key]) || model.pricing[key] < 0))) throw new Error('Model pricing must give input and output dollars per million tokens');
     if (provider === 'antigravity' && model.reasoningEfforts?.includes('max')) throw new Error('Google Antigravity does not support max effort. Run codexbridge add to discover available levels.');
     slugs.add(model.slug);
   }

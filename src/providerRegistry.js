@@ -6,6 +6,7 @@ export const BILLING_TYPES = Object.freeze(['subscription', 'metered', 'credits'
 
 /**
  * - method: 'cli' runs a signed-in command, 'api' and 'openrouter' call an HTTP endpoint.
+ * - baseUrl: the provider's own endpoint. A custom endpoint has none, and each account gives its own.
  * - signIn: arguments that open the CLI's own interactive sign-in.
  * - accountVariable: environment variable that points the CLI at a separate login directory.
  * - defaultEfforts: levels offered when the model's own list is unknown.
@@ -32,6 +33,10 @@ export const providerRegistry = Object.freeze({
   antigravity: Object.freeze({
     label: 'Google Antigravity', method: 'cli', billing: 'subscription', command: 'agy', signIn: Object.freeze(['login']),
     defaultEfforts: Object.freeze([]), nativeFork: true, inputModalities: Object.freeze(['text', 'image']),
+  }),
+  nim: Object.freeze({
+    label: 'NVIDIA NIM', method: 'api', billing: 'free', baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultEfforts: Object.freeze([]), nativeFork: false, inputModalities: Object.freeze(['text']),
   }),
   openrouter: Object.freeze({
     label: 'OpenRouter', method: 'openrouter', billing: 'credits', baseUrl: 'https://openrouter.ai/api/v1',

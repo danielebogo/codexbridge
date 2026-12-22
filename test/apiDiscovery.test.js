@@ -15,12 +15,21 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { routeSlug } from '../src/connections.js';
 import { saveCredential } from '../src/credentials.js';
+import { claudeEntries } from '../src/catalog.js';
+import { modelRoutesFromConfig } from '../src/modelConfig.js';
 
 const run = promisify(execFile);
 const appState = fileURLToPath(new URL('../scripts/app-state.js', import.meta.url));
 const command = fileURLToPath(new URL('../scripts/codexbridge.js', import.meta.url));
 const apiKey = 'sk-test-0123456789abcdef';
-const catalog = { data: [{ id: 'vendor/a', name: 'Vendor A', context_length: 131072 }, { id: 'vendor/b' }, { id: 'vendor/thinker', supported_parameters: ['tools', 'reasoning'] }] };
+const catalog = { data: [
+  { id: 'vendor/a', name: 'Vendor A', context_length: 131072 },
+  { id: 'vendor/b' },
+  { id: 'vendor/thinker', supported_parameters: ['tools', 'reasoning'] },
+  { id: 'vendor/vision', name: 'Vision', supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'image'] }, pricing: { prompt: '0.0000004', completion: '0.0000016' } },
+  { id: 'vendor/chat-only', supported_parameters: ['temperature'] },
+  { id: 'vendor/free:free', supported_parameters: ['tools'], pricing: { prompt: '0', completion: '0' } },
+] };
 
 /** A bridge home with one API account, and an endpoint that answers as `reply` says. */
 async function fixture(t, reply, { saveKey = true } = {}) {
@@ -57,7 +66,13 @@ test('test_catalogs_apiAccount_isReadOnlyWhenNamed', async (t) => {
   const named = await f.catalogs('custom-lab');
 
   assert.equal(everyone.catalogs.some((entry) => entry.connection === 'custom-lab'), false);
-  assert.deepEqual(named.catalogs, [{ provider: 'custom', connection: 'custom-lab', models: [{ model: 'vendor/a', name: 'Vendor A' }, { model: 'vendor/b', name: 'vendor/b' }, { model: 'vendor/thinker', name: 'vendor/thinker' }] }]);
+  assert.deepEqual(named.catalogs, [{ provider: 'custom', connection: 'custom-lab', models: [
+    { model: 'vendor/a', name: 'Vendor A', contextWindow: 131072 },
+    { model: 'vendor/b', name: 'vendor/b' },
+    { model: 'vendor/thinker', name: 'vendor/thinker' },
+    { model: 'vendor/vision', name: 'Vision', images: true, pricing: { input: 0.4, output: 1.6 } },
+    { model: 'vendor/free:free', name: 'vendor/free:free', pricing: { input: 0, output: 0 } },
+  ] }], 'a model that cannot call tools cannot work in Codex');
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0].url, '/v1/models');
   assert.equal(f.requests[0].headers.authorization, `Bearer ${apiKey}`);
@@ -71,6 +86,19 @@ test('test_add_apiAccountModel_addsOnlyThatModelWithItsContext', async (t) => {
   const config = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
   assert.deepEqual(config.models, [{ slug: routeSlug('custom-lab', 'vendor/a'), displayName: 'Vendor A (Lab)', provider: 'custom', model: 'vendor/a', discovered: true, reasoningEfforts: [], contextWindow: 131072, connection: 'custom-lab' }]);
   assert.equal(Object.keys(config).some((key) => key.startsWith('undefined')), false);
+});
+
+test('test_add_apiVisionModel_acceptsImagesAndKeepsItsPrice', async (t) => {
+  const f = await fixture(t, json(200, catalog));
+
+  await f.cli('add', 'custom-lab', 'vendor/vision');
+
+  const user = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
+  const [model] = user.models;
+  assert.deepEqual(model.inputModalities, ['text', 'image']);
+  assert.deepEqual(model.pricing, { input: 0.4, output: 1.6 });
+  const [entry] = claudeEntries(modelRoutesFromConfig(user, {}), { contextWindow: () => 0 });
+  assert.deepEqual(entry.input_modalities, ['text', 'image']);
 });
 
 test('test_add_apiReasoningModel_offersEffortLevels', async (t) => {
@@ -103,4 +131,12 @@ test('test_add_apiAccountRefusingItsKey_explainsWithoutTheKey', async (t) => {
 
   assert.match(error.stderr, /Lab refused its API key\. Replace the key in Codex Bridge\./);
   assert.doesNotMatch(error.stderr, new RegExp(apiKey));
+});
+
+test('test_models_invalidCapabilities_areRejected', () => {
+  const connections = [{ id: 'custom-lab', provider: 'custom', name: 'Lab', baseUrl: 'https://models.example.test/v1' }];
+  for (const bad of [{ inputModalities: ['audio'] }, { inputModalities: 'image' }, { pricing: { input: -1, output: 0 } }, { pricing: { input: '1', output: 1 } }]) {
+    const models = [{ slug: 'm', displayName: 'M', provider: 'custom', connection: 'custom-lab', model: 'm', ...bad }];
+    assert.throws(() => modelRoutesFromConfig({ connections, models }, {}), /inputModalities|pricing/);
+  }
 });
