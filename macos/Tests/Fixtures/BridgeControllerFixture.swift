@@ -54,6 +54,9 @@ final class BridgeControllerFixture {
     /// Accounts whose CLI says that nobody is signed in.
     var signedOutAccounts: Set<String> = []
 
+    /// What each command received on standard input, in order. Commands without input are left out.
+    private(set) var inputs: [String] = []
+
     /// Every command that changes an account, with its arguments.
     private(set) var accountCommands: [[String]] = []
 
@@ -98,7 +101,8 @@ final class BridgeControllerFixture {
 
     /// Builds a controller confined to this fixture.
     func makeController() -> BridgeController {
-        BridgeController(userHome: home) { [self] _, arguments, _, _ in
+        BridgeController(userHome: home) { [self] _, arguments, _, _, input in
+            if let input { inputs.append(String(decoding: input, as: UTF8.self)) }
             let answer = await run(arguments)
             await beforeAnswer(arguments)
             return answer
@@ -130,13 +134,22 @@ final class BridgeControllerFixture {
             .map { #"{"id":"\#($0)","name":"\#(aliases[$0] ?? $0)","originalName":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0)),"reasoning":true,"images":true,"contextWindow":256000}"# }
             .joined(separator: ",")
         let accounts = connections
-            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"cli","billing":"subscription","enabled":\#(!disabledAccounts.contains($0))}"# }
+            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"\#(method(of: $0))","billing":"subscription","enabled":\#(!disabledAccounts.contains($0))}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
             exitCode: statusExitCode,
             text: #"{"state":"\#(state)","enabled":\#(enabledState),"verifiable":true,"connected":\#(isConnected),"port":\#(port),"pid":4821,"revision":"0123456789abcdef","uptimeSeconds":11520,"connections":[\#(accounts)],"models":[\#(models)]}"#
         )
+    }
+
+    /// How the bridge reaches an account, by its provider.
+    private func method(of account: String) -> String {
+        switch owner(of: account) {
+        case "openrouter": return "openrouter"
+        case "custom": return "api"
+        default: return "cli"
+        }
     }
 
     /// The provider of an account named like `claude-work`.

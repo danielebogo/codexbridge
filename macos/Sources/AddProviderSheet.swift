@@ -68,7 +68,12 @@ struct AddProviderSheet: View {
     private var title: String {
         switch flow.step {
         case .method: return "Add Provider"
-        case .connect: return "Add Command-Line Tool"
+        case .connect:
+            switch flow.method {
+            case .cli: return "Add Command-Line Tool"
+            case .api: return "Connect Custom Provider"
+            case .openRouter: return "Connect OpenRouter"
+            }
         case .models: return "Choose Models"
         }
     }
@@ -76,13 +81,20 @@ struct AddProviderSheet: View {
     /// The visible step.
     @ViewBuilder private var step: some View {
         switch flow.step {
-        case .method: AddProviderMethodStep()
+        case .method: AddProviderMethodStep(flow: flow)
         case .connect:
-            AddProviderToolStep(
-                flow: flow,
-                monitor: monitor,
-                signIn: signIn
-            )
+            if flow.method == .cli {
+                AddProviderToolStep(
+                    flow: flow,
+                    monitor: monitor,
+                    signIn: signIn
+                )
+            } else {
+                AddProviderApiStep(
+                    flow: flow,
+                    monitor: monitor
+                )
+            }
         case .models: AddProviderModelStep(flow: flow)
         }
     }

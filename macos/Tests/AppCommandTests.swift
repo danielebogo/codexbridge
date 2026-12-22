@@ -4,6 +4,17 @@ import Testing
 struct AppCommandTests {
     private let shell = URL(fileURLWithPath: "/bin/sh")
 
+    @Test func test_run_input_reachesStandardInputButNotTheArguments() async throws {
+        let result = try await AppCommand.run(
+            shell,
+            arguments: ["-c", "cat; echo \" $#\""],
+            from: URL(fileURLWithPath: "/"),
+            input: Data("sk-test-key".utf8)
+        )
+
+        #expect(result.text == "sk-test-key 0")
+    }
+
     @Test func test_run_commandThatHangs_endsAtItsTimeout() async throws {
         let result = try await AppCommand.run(shell, arguments: ["-c", "exec sleep 30"], from: URL(fileURLWithPath: "/"), timeout: 0.2)
 

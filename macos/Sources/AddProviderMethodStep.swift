@@ -1,62 +1,68 @@
 import SwiftUI
 
-/// Explains the ways to reach models. Only the command-line tools can be connected so far.
+/// Chooses how Codex Bridge reaches the models: a command-line tool, an API key, or OpenRouter.
 struct AddProviderMethodStep: View {
+    /// Holds the choice.
+    @ObservedObject var flow: AddProviderFlow
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("How should Codex Bridge reach the models?").foregroundStyle(.secondary)
             method(
-                "Command-line tool",
+                .cli,
+                title: "Command-line tool",
                 symbol: "terminal",
-                detail: "Use a CLI you’re already signed in to. Runs on your subscription, without an API key.",
-                isAvailable: true
+                detail: "Use a CLI you’re already signed in to. Runs on your subscription, without an API key."
             )
-            // TODO: [#5] Make these selectable once API keys can be stored in the Keychain.
             method(
-                "Direct API",
+                .api,
+                title: "Direct API",
                 symbol: "key.fill",
-                detail: "Connect with an API key. Billed per token by the provider.",
-                isAvailable: false
+                detail: "Connect an OpenAI-compatible API with a key. Billed per token by the provider."
             )
             method(
-                "OpenRouter",
+                .openRouter,
+                title: "OpenRouter",
                 symbol: "arrow.triangle.branch",
-                detail: "One key for models from many providers. Billed from your OpenRouter credit.",
-                isAvailable: false
+                detail: "One key for models from many providers. Billed from your OpenRouter credit."
             )
         }
+        .disabled(flow.isBusy)
     }
 
-    /// A way to reach models, selected when it is available.
+    /// A way to reach models, which becomes the choice when clicked.
     private func method(
-        _ title: String,
+        _ method: AddProviderFlow.Method,
+        title: String,
         symbol: String,
-        detail: String,
-        isAvailable: Bool
+        detail: String
     ) -> some View {
+        let isSelected = flow.method == method
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: isAvailable ? "largecircle.fill.circle" : "circle")
-                .foregroundStyle(isAvailable ? Color.accentColor : .secondary)
-                .accessibilityHidden(true)
-            Image(systemName: symbol)
-                .font(.system(size: 15))
-                .foregroundStyle(isAvailable ? Color.accentColor : .secondary)
-                .frame(width: 32, height: 32)
-                .background((isAvailable ? Color.accentColor : .secondary).opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
-            SettingsRowLabel(
-                title: title,
-                detail: detail
-            )
-            Spacer()
-            if !isAvailable { StatusChip(text: "Not available yet") }
+        return Button { Task { await flow.choose(method: method) } } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .accessibilityHidden(true)
+                Image(systemName: symbol)
+                    .font(.system(size: 15))
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .frame(width: 32, height: 32)
+                    .background((isSelected ? Color.accentColor : .secondary).opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                SettingsRowLabel(
+                    title: title,
+                    detail: detail
+                )
+                Spacer()
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor), in: shape)
+            .overlay(shape.strokeBorder(isSelected ? Color.accentColor : .primary.opacity(0.1), lineWidth: isSelected ? 2 : 0.5))
+            .contentShape(shape)
         }
-        .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor), in: shape)
-        .overlay(shape.strokeBorder(isAvailable ? Color.accentColor : .primary.opacity(0.1), lineWidth: isAvailable ? 2 : 0.5))
-        .opacity(isAvailable ? 1 : 0.6)
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isAvailable ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

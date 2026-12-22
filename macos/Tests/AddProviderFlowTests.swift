@@ -7,6 +7,8 @@ import Testing
 // - A second login offered for a tool that supports one
 // - A refused name that loses what the user typed
 // - An account added while a status check was running, and silently dropped
+// - An API key passed as an argument, where other processes can read it
+// - An API account that stays behind after another test, a change of method or a cancel
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -122,5 +124,72 @@ struct AddProviderFlowTests {
         await creation.value
 
         #expect(flow.account == "claude-work")
+    }
+
+    @Test func test_connectApi_openRouter_sendsTheKeyOnlyOnStandardInput() async {
+        await flow.choose(method: .openRouter)
+        flow.accountName = "OpenRouter"
+        flow.apiKey = "sk-test-key"
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "openrouter", "OpenRouter"]])
+        #expect(fixture.inputs == ["sk-test-key"])
+        #expect(flow.account == "openrouter-openrouter")
+        #expect(flow.isConnected)
+        #expect(flow.offeredModels.map(\.id.model) == ["opus", "fable"])
+    }
+
+    @Test func test_connectApi_customEndpoint_passesItsAddress() async {
+        await flow.choose(method: .api)
+        flow.accountName = "Lab"
+        flow.apiBaseUrl = " https://api.example.com/v1 "
+        flow.apiKey = "sk-test-key"
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "custom", "Lab", "https://api.example.com/v1"]])
+        #expect(flow.account == "custom-lab")
+    }
+
+    @Test func test_connectApi_testedAgain_replacesTheAccountItCreated() async {
+        await flow.choose(method: .openRouter)
+        flow.accountName = "Work"
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "openrouter", "Work"], ["remove", "openrouter-work"], ["add", "openrouter", "Work"]])
+        #expect(flow.account == "openrouter-work")
+    }
+
+    @Test func test_connectApi_refusedKey_explainsAndIsRemovedOnCancel() async {
+        fixture.signedOutAccounts = ["openrouter-work"]
+        await flow.choose(method: .openRouter)
+        flow.accountName = "Work"
+        flow.apiKey = "sk-test-key"
+
+        await flow.connectApi()
+        #expect(flow.account == "openrouter-work")
+        #expect(!flow.isConnected)
+        #expect(services.monitor.accountStates["openrouter-work"] == .signedOut)
+        await flow.cancel()
+
+        #expect(fixture.accountCommands.last == ["remove", "openrouter-work"])
+        #expect(flow.apiKey.isEmpty)
+    }
+
+    @Test func test_chooseMethod_backToTheCli_removesTheApiAccount() async {
+        await flow.choose(method: .openRouter)
+        flow.accountName = "Work"
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+
+        await flow.choose(method: .cli)
+
+        #expect(fixture.accountCommands.last == ["remove", "openrouter-work"])
+        #expect(flow.account == nil)
+        #expect(flow.provider == nil)
     }
 }

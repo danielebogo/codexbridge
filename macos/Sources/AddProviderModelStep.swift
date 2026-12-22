@@ -5,15 +5,24 @@ struct AddProviderModelStep: View {
     /// Holds the choice.
     @ObservedObject var flow: AddProviderFlow
 
+    /// Text that narrows a long list, such as OpenRouter's, by name or identifier.
+    @State private var filter = ""
+
     var body: some View {
-        let models = flow.offeredModels
+        let offered = flow.offeredModels
+        let query = filter.trimmingCharacters(in: .whitespaces)
+        let models = query.isEmpty ? offered : offered.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.id.model.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 12) {
             Label {
-                Text("Connected. \(models.count) model\(models.count == 1 ? "" : "s") found. Pick the ones Codex should see. You can change this later in Models.")
+                Text("Connected. \(offered.count) model\(offered.count == 1 ? "" : "s") found. Pick the ones Codex should see. You can change this later in Models.")
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }
-            VStack(spacing: 0) {
+            if offered.count > 10 {
+                TextField("Filter", text: $filter, prompt: Text("Filter \(offered.count) models"))
+                    .textFieldStyle(.roundedBorder)
+            }
+            LazyVStack(spacing: 0) {
                 ForEach(models, id: \.id) { model in
                     Toggle(isOn: isChosen(model.id.model)) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -30,7 +39,7 @@ struct AddProviderModelStep: View {
                 }
             }
             .modifier(CardBackground())
-            Text("\(flow.chosenModels.count) of \(models.count) selected").font(.callout).foregroundStyle(.secondary)
+            Text("\(flow.chosenModels.count) of \(offered.count) selected").font(.callout).foregroundStyle(.secondary)
         }
         .disabled(flow.isBusy)
     }

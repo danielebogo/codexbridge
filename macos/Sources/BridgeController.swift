@@ -124,8 +124,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// The home directory that holds the LaunchAgent and the log.
     private let userHome: URL
 
-    /// Runs a command with its arguments, working directory and optional timeout.
-    private let runCommand: (URL, [String], URL, TimeInterval?) async throws -> AppCommand.Result
+    /// Runs a command with its arguments, working directory, optional timeout and optional standard input.
+    private let runCommand: (URL, [String], URL, TimeInterval?, Data?) async throws -> AppCommand.Result
 
     private var bridgeDirectory: URL { app.appendingPathComponent("Contents/Resources/bridge") }
     private var runtime: URL { app.appendingPathComponent("Contents/Helpers/node") }
@@ -136,8 +136,14 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     /// Manages the current user's bridge unless tests supply their own home and commands.
     init(
         userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
-        runCommand: @escaping (URL, [String], URL, TimeInterval?) async throws -> AppCommand.Result = {
-            try await AppCommand.run($0, arguments: $1, from: $2, timeout: $3)
+        runCommand: @escaping (URL, [String], URL, TimeInterval?, Data?) async throws -> AppCommand.Result = {
+            try await AppCommand.run(
+                $0,
+                arguments: $1,
+                from: $2,
+                timeout: $3,
+                input: $4
+            )
         }
     ) {
         self.userHome = userHome
@@ -384,6 +390,27 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return isAdded ? connections.first { !previous.contains($0.id) && $0.provider == provider }?.id : nil
     }
 
+    /// Creates an API account. Its key reaches the bridge on standard input, never in the arguments, which other processes can read.
+    ///
+    /// - Parameter baseUrl: The address of a custom API, or nil for a provider with its own.
+    /// - Returns: The new account's identifier, or nil when it was not created.
+    func addApiAccount(
+        provider: String,
+        name: String,
+        baseUrl: String?,
+        apiKey: String
+    ) async -> String? {
+        let previous = Set(connections.map(\.id))
+        let isAdded = await runBridgeCommand(
+            "account",
+            title: "Adding provider",
+            arguments: ["add", provider, name] + [baseUrl].compactMap { $0 },
+            input: Data(apiKey.utf8),
+            explainsFailure: true
+        )
+        return isAdded ? connections.first { !previous.contains($0.id) && $0.provider == provider }?.id : nil
+    }
+
     /// Removes an account and its models. Its login stays in the CLI.
     ///
     /// - Returns: Whether it was removed.
@@ -511,6 +538,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     /// Runs a bundled bridge command.
     ///
+    /// - Parameter input: Data for the command's standard input.
     /// - Parameter health: What the command's own verification proves when it succeeds.
     /// - Parameter explainsFailure: Whether the command's error message is meant for the user.
     /// - Returns: Whether the command ran and succeeded.
@@ -519,6 +547,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         _ command: String,
         title: String,
         arguments: [String] = [],
+        input: Data? = nil,
         proving health: BridgeHealth? = nil,
         explainsFailure: Bool = false
     ) async -> Bool {
@@ -528,6 +557,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             title: title,
             executable: runtime,
             arguments: [script("codexbridge.js"), command] + arguments,
+            input: input,
             proving: health,
             explainsFailure: explainsFailure
         )
@@ -544,6 +574,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         title: String,
         executable: URL,
         arguments: [String],
+        input: Data? = nil,
         proving health: BridgeHealth?,
         explainsFailure: Bool = false
     ) async -> Bool {
@@ -556,6 +587,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             title,
             executable: executable,
             arguments: arguments,
+            input: input,
             explainsFailure: explainsFailure
         )
         if succeeded, let health { healthObserver?(health) }
@@ -579,10 +611,15 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         _ title: String,
         executable: URL,
         arguments: [String],
+        input: Data? = nil,
         explainsFailure: Bool = false
     ) async -> Bool {
         do {
-            let result = try await execute(executable, arguments: arguments)
+            let result = try await execute(
+                executable,
+                arguments: arguments,
+                input: input
+            )
             let logged = appendLog(title, details: "Exit status \(result.exitCode)\n\(result.text)")
             if result.exitCode == 0 { return true }
             let reason = explainsFailure ? failureReason(in: result.text) : nil
@@ -675,7 +712,12 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         }
     }
 
-    private func execute(_ executable: URL, arguments: [String], timeout: TimeInterval? = nil) async throws -> AppCommand.Result {
-        try await runCommand(executable, arguments, bridgeDirectory, timeout)
+    private func execute(
+        _ executable: URL,
+        arguments: [String],
+        timeout: TimeInterval? = nil,
+        input: Data? = nil
+    ) async throws -> AppCommand.Result {
+        try await runCommand(executable, arguments, bridgeDirectory, timeout, input)
     }
 }

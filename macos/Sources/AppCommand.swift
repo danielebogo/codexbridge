@@ -15,11 +15,13 @@ enum AppCommand {
     ///
     /// Cancelling the calling task terminates the subprocess, so unattended checks end with the app.
     /// - Parameter timeout: Seconds before an unattended command is terminated. Service changes run without one.
+    /// - Parameter input: Data for the command's standard input, such as a secret that must not appear in its arguments.
     static func run(
         _ executable: URL,
         arguments: [String],
         from directory: URL,
-        timeout: TimeInterval? = nil
+        timeout: TimeInterval? = nil,
+        input: Data? = nil
     ) async throws -> Result {
         let process = Process()
         let cancellable = CancellableProcess(process)
@@ -39,7 +41,13 @@ enum AppCommand {
                 let pipe = Pipe()
                 process.standardOutput = pipe
                 process.standardError = pipe
+                let standardInput = input.map { _ in Pipe() }
+                if let standardInput { process.standardInput = standardInput }
                 try cancellable.run()
+                if let input, let standardInput {
+                    standardInput.fileHandleForWriting.write(input)
+                    try? standardInput.fileHandleForWriting.close()
+                }
                 let deadline = DispatchWorkItem { cancellable.cancel() }
                 if let timeout {
                     DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)

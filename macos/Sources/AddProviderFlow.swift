@@ -26,8 +26,38 @@ final class AddProviderFlow: ObservableObject {
         }
     }
 
+    /// How the bridge reaches the models.
+    enum Method {
+        /// A signed-in command-line tool.
+        case cli
+
+        /// An OpenAI-compatible API at an address the user gives.
+        case api
+
+        /// OpenRouter, which has its own address.
+        case openRouter
+
+        /// The bridge's provider for an API method, or nil for a command-line tool, whose provider is the tool's.
+        var apiProvider: String? {
+            switch self {
+            case .cli: return nil
+            case .api: return "custom"
+            case .openRouter: return "openrouter"
+            }
+        }
+    }
+
     /// The visible step.
     @Published var step = Step.method
+
+    /// How the bridge reaches the models.
+    @Published private(set) var method = Method.cli
+
+    /// The address of a custom API.
+    @Published var apiBaseUrl = ""
+
+    /// The API key the user typed. It is kept only until the flow ends, and reaches the bridge on standard input.
+    @Published var apiKey = ""
 
     /// The supported tools, or nil until they have been looked up.
     @Published private(set) var tools: [ProviderTool]?
@@ -90,6 +120,51 @@ final class AddProviderFlow: ObservableObject {
         monitor.catalogs.first { $0.account == account }?.discoveredModels ?? []
     }
 
+    /// Whether the API step has what a test of the connection needs.
+    var canConnectApi: Bool {
+        let hasAddress = method != .api || !apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return method != .cli && hasAddress && !accountName.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.isEmpty
+    }
+
+    /// Chooses how to reach the models, and removes an account created for another method.
+    func choose(method: Method) async {
+        if isBusy || method == self.method { return }
+        if let account { signIn.stop(account) }
+        await discardCreatedAccount()
+        self.method = method
+        issue = nil
+        chosenModels = []
+        provider = method.apiProvider
+        account = nil
+        if method == .openRouter, accountName.isEmpty { accountName = "OpenRouter" }
+    }
+
+    /// Saves the API account with its key, then lists its models, which tests the connection.
+    ///
+    /// An account created by an earlier test is removed first, so the account always has the name, address and key on screen.
+    func connectApi() async {
+        guard let provider = method.apiProvider, canConnectApi, !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        issue = nil
+        await discardCreatedAccount()
+        await bridge.waitUntilIdle()
+        guard
+            let created = await bridge.addApiAccount(
+                provider: provider,
+                name: accountName,
+                baseUrl: method == .api ? apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                apiKey: apiKey
+            )
+        else {
+            issue = bridge.issue ?? "Could not add the provider."
+            return
+        }
+        createdAccount = created
+        account = created
+        await checkAccount()
+    }
+
     /// Looks up the installed tools and selects the first one that is not in use.
     func loadTools() async {
         guard let found = await bridge.readTools() else {
@@ -98,7 +173,7 @@ final class AddProviderFlow: ObservableObject {
             return
         }
         tools = found
-        if provider == nil, let first = found.first(where: { $0.path != nil && !isAdded($0.provider) }) {
+        if method == .cli, provider == nil, let first = found.first(where: { $0.path != nil && !isAdded($0.provider) }) {
             await choose(first)
         }
     }
@@ -168,12 +243,14 @@ final class AddProviderFlow: ObservableObject {
             return nil
         }
         createdAccount = nil
+        apiKey = ""
         signIn.stop(account)
         return account
     }
 
     /// Ends the flow and removes an account that never got a model.
     func cancel() async {
+        apiKey = ""
         if let account { signIn.stop(account) }
         await discardCreatedAccount()
     }
