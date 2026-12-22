@@ -333,10 +333,6 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   async function handleApiResponses(res, body, modelCfg, connection) {
     const stream = new ResponsesStream(res, { model: body.model });
     stream.begin();
-    if (body.input?.some?.((item) => item?.type === 'compaction_trigger')) {
-      stream.fail(`${connection.name} cannot compact this chat yet. Start a new chat to continue.`);
-      return;
-    }
     let apiKey;
     try { apiKey = readCredential(BRIDGE_HOME, connection); } catch (error) { stream.fail(error.message); return; }
     if (!apiKey) {
@@ -345,7 +341,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     }
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000 });
+    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, efforts: modelCfg.reasoningEfforts ?? [], signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000 });
   }
 
   async function handleClaudeResponses(req, res, { body, modelCfg, lease, slot }) {

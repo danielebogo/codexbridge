@@ -10,6 +10,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { chatRequest, runApiTurn } from '../src/chatCompletions.js';
 import { ResponsesStream } from '../src/responsesStream.js';
+import { compactionSummary, summaryCompaction } from '../src/codexInput.js';
 
 const apiKey = 'sk-test-0123456789abcdef';
 const shellTool = { type: 'function', name: 'exec_command', description: 'Run a command.', parameters: { type: 'object', properties: { cmd: { type: 'string' } }, required: ['cmd'] } };
@@ -103,6 +104,58 @@ test('test_chatRequest_history_keepsInstructionsToolCallsResultsAndImages', () =
   assert.equal(request.model, 'vendor/model');
   assert.equal(request.stream, true);
   assert.equal(request.parallel_tool_calls, true);
+});
+
+test('test_chatRequest_compactionSummary_comesBackAsContext', () => {
+  const input = [{ type: 'compaction', id: 'cmp_ccb_1', encrypted_content: summaryCompaction('Edited src/a.js.') }, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Next' }] }];
+
+  const { messages } = chatRequest({ input }, 'vendor/model');
+
+  assert.match(messages[0].content, /<compacted_context>\nEdited src\/a\.js\.\n<\/compacted_context>/);
+  assert.deepEqual(messages[1], { role: 'user', content: 'Next' });
+});
+
+test('test_chatRequest_effort_isSentOnlyToRoutesThatOfferIt', () => {
+  const body = { input: [], reasoning: { effort: 'high' } };
+
+  const router = chatRequest(body, 'm', { provider: 'openrouter', efforts: ['low', 'medium', 'high'] });
+  const custom = chatRequest(body, 'm', { provider: 'custom', efforts: ['low', 'medium', 'high'] });
+  const plain = chatRequest(body, 'm', { provider: 'custom', efforts: [] });
+  const unsupported = chatRequest({ input: [], reasoning: { effort: 'max' } }, 'm', { provider: 'custom', efforts: ['low', 'medium', 'high'] });
+
+  assert.deepEqual(router.reasoning, { effort: 'high' });
+  assert.equal(router.reasoning_effort, undefined);
+  assert.equal(custom.reasoning_effort, 'high');
+  assert.equal(custom.reasoning, undefined);
+  for (const request of [plain, unsupported]) assert.equal('reasoning' in request || 'reasoning_effort' in request, false);
+});
+
+test('test_runApiTurn_compaction_returnsTheSummaryForCodexToKeep', async (t) => {
+  const { requests, baseUrl } = await server(t, sse([delta({ content: 'Goal: fix ' }), delta({ content: 'the parser.' })]));
+  const { events, stream, outcome } = codex();
+  const body = { ...turn(baseUrl).body, input: [...turn(baseUrl).body.input, { type: 'compaction_trigger' }] };
+
+  await runApiTurn({ ...turn(baseUrl), body, stream });
+
+  const request = requests[0].body;
+  assert.equal(request.tool_choice, 'none');
+  assert.match(request.messages.at(-1).content, /Summarize this conversation/);
+  assert.equal(events.some((event) => event.type === 'response.output_text.delta'), false);
+  const completed = outcome();
+  assert.equal(completed.type, 'response.completed');
+  const compaction = completed.response.output.find((item) => item.type === 'compaction');
+  assert.equal(compactionSummary(compaction.encrypted_content), 'Goal: fix the parser.');
+});
+
+test('test_runApiTurn_emptyCompaction_failsAndKeepsTheHistory', async (t) => {
+  const { baseUrl } = await server(t, sse([delta({ content: '  ' })]));
+  const { stream, outcome } = codex();
+  const body = { ...turn(baseUrl).body, input: [{ type: 'compaction_trigger' }] };
+
+  await runApiTurn({ ...turn(baseUrl), body, stream });
+
+  assert.equal(outcome().type, 'response.failed');
+  assert.match(outcome().response.error.message, /Lab returned an empty summary/);
 });
 
 test('test_runApiTurn_text_streamsDeltasReasoningAndUsageToCodex', async (t) => {

@@ -2,7 +2,7 @@
 // - A turn that reaches a CLI, or OpenAI, instead of the connection's own endpoint
 // - A connection without a saved key, or whose key was saved for another address
 // - A tool result over WebSocket that arrives without the history it belongs to
-// - Compaction, which an API connection cannot do yet, failing silently
+// - Compaction that replaces the history without a summary of it
 import { localAuth, securePath } from './fixtures/local-auth.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,6 +50,7 @@ before(async () => {
     models: [
       { slug: 'lab--model', displayName: 'Lab Model', provider: 'custom', connection: 'custom-lab', model: 'vendor/model' },
       { slug: 'empty--model', displayName: 'Empty Model', provider: 'custom', connection: 'custom-empty', model: 'vendor/model' },
+      { slug: 'lab--thinker', displayName: 'Lab Thinker', provider: 'custom', connection: 'custom-lab', model: 'vendor/thinker', reasoningEfforts: ['low', 'medium', 'high'] },
     ],
   };
   saveCredential(tmp, { id: 'custom-lab', method: 'api', baseUrl }, apiKey, { exclude: () => {} });
@@ -115,13 +116,24 @@ test('test_apiRoute_withoutAKey_failsAndSendsNothing', async () => {
   assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Empty has no API key\. Add it in Codex Bridge/);
 });
 
-test('test_apiRoute_compaction_explainsThatItIsNotAvailableYet', async () => {
+test('test_apiRoute_compaction_asksTheModelForASummary', async () => {
   providerRequests = [];
+  providerReplies = [[{ choices: [{ index: 0, delta: { content: 'Said hi.' } }] }]];
 
   const events = await postTurn({ model: 'lab--model', input: [userTurn('Hi'), { type: 'compaction_trigger' }], tools: [shellTool], stream: true });
 
-  assert.equal(providerRequests.length, 0);
-  assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Lab cannot compact this chat yet/);
+  assert.equal(providerRequests.length, 1);
+  const completed = events.find((event) => event.type === 'response.completed');
+  assert.equal(completed.response.output.some((item) => item.type === 'compaction'), true);
+});
+
+test('test_apiRoute_effort_reachesARouteThatOffersIt', async () => {
+  providerRequests = [];
+  providerReplies = [[{ choices: [{ index: 0, delta: { content: 'Thought.' } }] }]];
+
+  await postTurn({ model: 'lab--thinker', reasoning: { effort: 'high' }, input: [userTurn('Hi')], tools: [shellTool], stream: true });
+
+  assert.equal(providerRequests[0].body.reasoning_effort, 'high');
 });
 
 test('test_apiRoute_webSocketToolResult_continuesWithTheWholeHistory', async () => {

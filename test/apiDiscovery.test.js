@@ -20,7 +20,7 @@ const run = promisify(execFile);
 const appState = fileURLToPath(new URL('../scripts/app-state.js', import.meta.url));
 const command = fileURLToPath(new URL('../scripts/codexbridge.js', import.meta.url));
 const apiKey = 'sk-test-0123456789abcdef';
-const catalog = { data: [{ id: 'vendor/a', name: 'Vendor A', context_length: 131072 }, { id: 'vendor/b' }] };
+const catalog = { data: [{ id: 'vendor/a', name: 'Vendor A', context_length: 131072 }, { id: 'vendor/b' }, { id: 'vendor/thinker', supported_parameters: ['tools', 'reasoning'] }] };
 
 /** A bridge home with one API account, and an endpoint that answers as `reply` says. */
 async function fixture(t, reply, { saveKey = true } = {}) {
@@ -57,7 +57,7 @@ test('test_catalogs_apiAccount_isReadOnlyWhenNamed', async (t) => {
   const named = await f.catalogs('custom-lab');
 
   assert.equal(everyone.catalogs.some((entry) => entry.connection === 'custom-lab'), false);
-  assert.deepEqual(named.catalogs, [{ provider: 'custom', connection: 'custom-lab', models: [{ model: 'vendor/a', name: 'Vendor A' }, { model: 'vendor/b', name: 'vendor/b' }] }]);
+  assert.deepEqual(named.catalogs, [{ provider: 'custom', connection: 'custom-lab', models: [{ model: 'vendor/a', name: 'Vendor A' }, { model: 'vendor/b', name: 'vendor/b' }, { model: 'vendor/thinker', name: 'vendor/thinker' }] }]);
   assert.equal(f.requests.length, 1);
   assert.equal(f.requests[0].url, '/v1/models');
   assert.equal(f.requests[0].headers.authorization, `Bearer ${apiKey}`);
@@ -71,6 +71,15 @@ test('test_add_apiAccountModel_addsOnlyThatModelWithItsContext', async (t) => {
   const config = JSON.parse(fs.readFileSync(f.configFile, 'utf8'));
   assert.deepEqual(config.models, [{ slug: routeSlug('custom-lab', 'vendor/a'), displayName: 'Vendor A (Lab)', provider: 'custom', model: 'vendor/a', discovered: true, reasoningEfforts: [], contextWindow: 131072, connection: 'custom-lab' }]);
   assert.equal(Object.keys(config).some((key) => key.startsWith('undefined')), false);
+});
+
+test('test_add_apiReasoningModel_offersEffortLevels', async (t) => {
+  const f = await fixture(t, json(200, catalog));
+
+  await f.cli('add', 'custom-lab', 'vendor/thinker');
+
+  const [model] = JSON.parse(fs.readFileSync(f.configFile, 'utf8')).models;
+  assert.deepEqual(model.reasoningEfforts, ['low', 'medium', 'high']);
 });
 
 for (const [name, reply, saveKey, reason] of [

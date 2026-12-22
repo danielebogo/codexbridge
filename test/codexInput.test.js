@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildClaudeUserMessage, classifyUserText, isBridgeItem, makeMarker, parseMarker, parseCodexRequest, sanitizeInputForOpenAI } from '../src/codexInput.js';
+import { buildClaudeUserMessage, classifyUserText, compactionSummary, isBridgeItem, makeMarker, parseMarker, parseCodexRequest, sanitizeInputForOpenAI, summaryCompaction } from '../src/codexInput.js';
 
 const userMessage = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
 import { chatDelivery } from './fixtures/codex-delegation.js';
@@ -292,4 +292,19 @@ test('model-switch history keeps earlier image pixels separate from the current 
   }
   const resumed = parseCodexRequest({ input: [earlier, assistant, marker, latest] }, () => true);
   assert.deepEqual(buildClaudeUserMessage(resumed, { newSession: false }).message.content.filter((block) => block.type === 'image').map((block) => block.source.data), ['CURRENT'], 'do not resend images already in the resumed Claude session');
+});
+
+// Failure modes of a summary written by an API model at compaction:
+// - The summary lost when the chat continues on GPT, Claude or another API model
+// - Another bridge marker or foreign content read as a summary
+test('test_summaryCompaction_roundTrip_survivesTheSwitchToGpt', () => {
+  const encrypted = summaryCompaction('Goal: fix the parser. Edited src/a.js.');
+  const compaction = { type: 'compaction', id: 'cmp_ccb_1', encrypted_content: encrypted };
+
+  const sanitized = sanitizeInputForOpenAI([compaction]);
+
+  assert.equal(compactionSummary(encrypted), 'Goal: fix the parser. Edited src/a.js.');
+  assert.equal(isBridgeItem({ type: 'compaction', encrypted_content: encrypted }), true);
+  assert.match(sanitized.input[0].content[0].text, /<compacted_context>\nGoal: fix the parser\. Edited src\/a\.js\.\n<\/compacted_context>/);
+  for (const value of [makeMarker('s', 't'), 'ccb:v3:summary:', 'opaque', null]) assert.equal(compactionSummary(value), null);
 });

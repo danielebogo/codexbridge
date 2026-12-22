@@ -9,13 +9,14 @@
 // to another origin through a redirect, or quoted in an error; a request left open after
 // Codex cancels the turn.
 import { codexToolCatalog } from './codexTools.js';
-import { sanitizeInputForOpenAI } from './codexInput.js';
+import { sanitizeInputForOpenAI, summaryCompaction } from './codexInput.js';
 import { usageObject } from './responsesStream.js';
 
 /** How long a reply may stay silent before the turn fails. Reasoning models can pause for minutes. */
 export const IDLE_TIMEOUT_MS = 300_000;
 const INTERRUPTED = 'This tool call was interrupted before it returned a result.';
 const DETAIL_LENGTH = 300;
+const SUMMARY_REQUEST = 'Summarize this conversation so that another model can continue the work from the summary alone. Include the goal, decisions and their reasons, files and commands with their exact names, what has been done, what is still open, and the next step. Reply with the summary only.';
 
 /** Splits Responses content into its text and its images. */
 function contentParts(content) {
@@ -91,13 +92,34 @@ function chatTools(tools) {
   };
 }
 
-/** The Chat Completions request for a Codex Responses request. */
-export function chatRequest(body, model) {
+/** Whether Codex asks for the conversation to be compacted rather than continued. */
+function isCompaction(body) {
+  return Array.isArray(body.input) && body.input.some((item) => item?.type === 'compaction_trigger');
+}
+
+/** The effort Codex chose, in the shape the provider reads, when the route offers that effort. */
+function effortSetting(body, { provider, efforts = [] }) {
+  const effort = body.reasoning?.effort;
+  if (!efforts.includes(effort)) return {};
+  return provider === 'openrouter' ? { reasoning: { effort } } : { reasoning_effort: effort };
+}
+
+/**
+ * The Chat Completions request for a Codex Responses request. A compaction asks for a summary
+ * instead, with the tools still described so that earlier tool calls stay readable.
+ *
+ * - Parameter route: The route's `provider` and the `efforts` it offers in the picker.
+ */
+export function chatRequest(body, model, route = {}) {
   const { definitions, toolName } = chatTools(body.tools);
+  const compaction = isCompaction(body);
+  const messages = chatMessages(body.instructions, body.input, toolName);
+  if (compaction) messages.push({ role: 'user', content: SUMMARY_REQUEST });
   return {
     model,
-    messages: chatMessages(body.instructions, body.input, toolName),
-    ...(definitions.length ? { tools: definitions, tool_choice: 'auto' } : {}),
+    messages,
+    ...(definitions.length ? { tools: definitions, tool_choice: compaction ? 'none' : 'auto' } : {}),
+    ...effortSetting(body, route),
     ...(definitions.length && typeof body.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: body.parallel_tool_calls } : {}),
     stream: true,
     stream_options: { include_usage: true },
@@ -168,7 +190,7 @@ function handOver(calls, catalog, stream, name) {
  * finishes unless `signal` cancels the turn first. The key is sent only to the connection's own
  * address: redirects are refused rather than followed.
  */
-export async function runApiTurn({ body, stream, connection, apiKey, model, signal, idleTimeoutMs = IDLE_TIMEOUT_MS, keepAliveMs = 15_000 }) {
+export async function runApiTurn({ body, stream, connection, apiKey, model, efforts = [], signal, idleTimeoutMs = IDLE_TIMEOUT_MS, keepAliveMs = 15_000 }) {
   const { name } = connection;
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -182,8 +204,10 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, sign
   const keepAlive = setInterval(() => stream.keepAlive(), keepAliveMs);
   try {
     if (signal?.aborted) return;
-    const request = chatRequest(body, model);
+    const compaction = isCompaction(body);
+    const request = chatRequest(body, model, { provider: connection.provider, efforts });
     const { catalog } = chatTools(body.tools);
+    if (compaction) stream.reasoning(`**Compacting ${name} context**`);
     resetIdle();
     let response;
     try {
@@ -202,11 +226,13 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, sign
 
     const calls = [];
     let usage;
+    let summary = '';
     try {
       for await (const event of events(response.body, resetIdle)) {
         if (event?.error) throw new TurnError(`${name} reported an error: ${detail(JSON.stringify(event), apiKey)}`, 'server_error');
         if (event?.usage) usage = event.usage;
         const delta = event?.choices?.[0]?.delta ?? {};
+        if (compaction) { summary += delta.content ?? ''; continue; }
         stream.reasoningDelta(delta.reasoning ?? delta.reasoning_content);
         stream.textDelta(delta.content);
         for (const part of delta.tool_calls ?? []) {
@@ -222,13 +248,21 @@ export async function runApiTurn({ body, stream, connection, apiKey, model, sign
       if (error.message === 'unfinished') throw new TurnError(`${name} ended the reply before it finished.`, 'server_error');
       throw error;
     }
-    const requested = calls.filter(Boolean);
-    handOver(requested, catalog, stream, name);
-    stream.complete(usageObject({
+    const used = usageObject({
       input: usage?.prompt_tokens ?? 0,
       cached: usage?.prompt_tokens_details?.cached_tokens ?? 0,
       output: usage?.completion_tokens ?? 0,
-    }), { endTurn: !requested.length });
+    });
+    if (compaction) {
+      // Codex replaces its history with this item, so an empty one would lose the conversation.
+      if (!summary.trim()) throw new TurnError(`${name} returned an empty summary. The chat was not compacted; try again.`, 'server_error');
+      stream.compaction(summaryCompaction(summary.trim()));
+      stream.complete(used);
+      return;
+    }
+    const requested = calls.filter(Boolean);
+    handOver(requested, catalog, stream, name);
+    stream.complete(used, { endTurn: !requested.length });
   } catch (error) {
     if (timedOut) stream.fail(`${name} did not answer for ${idleTimeoutMs / 1000} seconds. Try again later.`, 'server_error');
     else if (controller.signal.aborted) return; // Codex cancelled the turn and no longer reads it.

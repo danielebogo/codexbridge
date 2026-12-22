@@ -25,8 +25,9 @@ export async function listApiModels({ connection, apiKey, timeoutMs = 15_000 }) 
     if (typeof entry?.id !== 'string' || !entry.id.trim() || models.has(entry.id)) continue;
     const displayName = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : entry.id;
     const context = entry.context_length;
-    // Effort levels are not forwarded to these APIs yet, so the picker offers none.
-    models.set(entry.id, { slug: entry.id, displayName, provider: connection.provider, model: entry.id, discovered: true, reasoningEfforts: [], ...(Number.isSafeInteger(context) && context > 0 ? { contextWindow: context } : {}) });
+    // OpenRouter lists what a model accepts. Other APIs say nothing, so their models offer no effort levels.
+    const efforts = Array.isArray(entry.supported_parameters) && entry.supported_parameters.includes('reasoning') ? ['low', 'medium', 'high'] : [];
+    models.set(entry.id, { slug: entry.id, displayName, provider: connection.provider, model: entry.id, discovered: true, reasoningEfforts: efforts, ...(Number.isSafeInteger(context) && context > 0 ? { contextWindow: context } : {}) });
   }
   if (!models.size) throw new Error(`${name} lists no models.`);
   return [...models.values()];
