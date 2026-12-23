@@ -256,12 +256,33 @@ for (const providers of [[], ['grok']]) test(`test_installer_${providers.length 
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(fs.readFileSync(path.join(installer.home, '.codex-claude-bridge/config.json')));
   assert.deepEqual(config.models, []);
+  assert.doesNotMatch(result.stdout, /choose a detected/);
   assert.match(result.stderr, /No provider is ready\. Sign in to Claude Code, Grok or Google Antigravity and rerun the installer, or add an API account in Codex Bridge Settings → Providers\./);
   assert.doesNotMatch(result.stderr, /private-token-do-not-print/);
   assert.match(fs.readFileSync(installer.config, 'utf8'), /^openai_base_url = "http:\/\/127\.0\.0\.1:\d+\/.+\/backend-api\/codex" # codex-claude-bridge$/m);
   const plist = fs.readFileSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), 'utf8');
   const servicePath = plist.match(/<key>PATH<\/key><string>([^<]*)<\/string>/)[1];
   assert.equal(servicePath.split(':').includes(''), false, 'An empty PATH entry would search the working directory.');
+});
+
+// An API-only reinstall must preserve routes and must not claim that the user needs a CLI.
+test('test_installer_existingApiRoutes_keepsThePickerWithoutSuggestingACli', async (t) => {
+  const installer = await isolatedInstaller(t, 'valid', []);
+  const directory = path.join(installer.home, '.codex-claude-bridge');
+  const models = [{ slug: 'router--nemotron', displayName: 'Nemotron', provider: 'openrouter', connection: 'router', model: 'nvidia/nemotron' }];
+  fs.mkdirSync(directory, { mode: 0o700 });
+  fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify({
+    connections: [{ id: 'router', provider: 'openrouter', name: 'OpenRouter' }],
+    models,
+  }));
+
+  const result = await installer.run('install.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'config.json'))).models, models);
+  assert.doesNotMatch(result.stderr, /No provider is ready/);
+  assert.doesNotMatch(result.stdout, /choose a detected/);
+  assert.match(result.stdout, /Quit and reopen/);
 });
 
 /** Writes the configuration, private URL and Codex route a 0.2.2 installation left, with one model hidden and Gemini removed. */

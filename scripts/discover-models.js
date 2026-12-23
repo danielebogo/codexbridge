@@ -438,7 +438,12 @@ async function main() {
   const [configFile, port, home] = process.argv.slice(2);
   const result = await publishInstallation(configFile, Number(port), { home, installing: true });
   for (const warning of result.warnings) console.error(warning);
-  if (!result.providers.length) console.error('No provider is ready. Sign in to Claude Code, Grok or Google Antigravity and rerun the installer, or add an API account in Codex Bridge Settings → Providers.');
+  // Automatic discovery skips API accounts. A reinstall can retain their models without finding any CLI.
+  if (!result.providers.length && !result.config.models.length && !result.config.connections?.some(({ removed }) => !removed)) {
+    console.error('No provider is ready. Sign in to Claude Code, Grok or Google Antigravity and rerun the installer, or add an API account in Codex Bridge Settings → Providers.');
+  } else if (!result.providers.length) {
+    console.error('No CLI returned a catalog. Your existing configuration was kept. Review them in Codex Bridge Settings → Providers.');
+  }
   for (const { provider, count } of result.providers) console.error(`${LABELS[provider]}: discovered ${count} models.`);
   process.stdout.write([...new Set(result.providers.map(({ executable }) => path.dirname(executable)))].join(path.delimiter));
 }

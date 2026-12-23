@@ -56,6 +56,18 @@ struct ModelListTests {
         )
     }
 
+    @Test func test_comparableModels_hiddenSecondRoute_includesOnlySharedModels() {
+        let routes = [
+            route("opus", model: "opus"),
+            route("work--opus", connection: "work", model: "opus", visible: false),
+            route("haiku", model: "haiku"),
+        ]
+
+        let comparable = RouteComparison.comparableModels(in: routes)
+
+        #expect(comparable == ["opus"])
+    }
+
     @Test func test_comparison_severalRoutes_includesHiddenOnes() throws {
         let routes = [
             route("opus", model: "opus", alias: "Daily driver"),

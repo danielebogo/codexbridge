@@ -54,7 +54,7 @@ struct ProvidersSettings: View {
                         SettingsRowLabel(
                             title: "No providers yet",
                             detail: bridge.installation == .bundled
-                                ? "Connect Claude Code, Grok or Google Antigravity and choose the models you want in Codex."
+                                ? "Connect a command-line tool, use an API key or set up OpenRouter, then choose your models."
                                 : "Install the bridge in General before adding a provider."
                         )
                     }

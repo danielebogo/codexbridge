@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 // Failure modes:
+// - Missing guidance after an empty install, or advising setup after a failed status read
 // - A discovered provider missing from the controls after adding its models
 // - A bridge that fails again before the status after a successful action is read
 // - A failed action mistaken for a recovery
@@ -26,6 +27,26 @@ struct BridgeControllerTests {
         let controller = fixture.makeController()
         await controller.refresh()
         return controller
+    }
+
+    @Test func test_needsFirstProvider_runningEmptyInstall_offersSetupUntilAnAccountIsAdded() async {
+        fixture.state = "running"
+        let controller = await makeController()
+        #expect(controller.needsFirstProvider)
+
+        fixture.connections = ["openrouter-work"]
+        await controller.refresh()
+
+        #expect(!controller.needsFirstProvider)
+    }
+
+    @Test func test_needsFirstProvider_unreadableConfiguration_doesNotOfferSetup() async {
+        fixture.state = "running"
+        fixture.modelsError = "Configuration unavailable"
+
+        let controller = await makeController()
+
+        #expect(!controller.needsFirstProvider)
     }
 
     @Test func test_observer_verifiedAction_reportsItsOutcomeBeforeTheStatusAfterIt() async {

@@ -151,7 +151,10 @@ struct ModelsSettings: View {
     /// Why the last refresh found nothing, about the account the list is filtered by when there is one.
     private var refreshFailure: String {
         guard let account = navigation.modelFilter.account else {
-            return "No provider answered. Check that Claude Code, Grok or Google Antigravity is installed and signed in, then refresh."
+            if bridge.connections.contains(where: \.usesApiKey) {
+                return "No command-line tool answered. To refresh API models, choose their account in the Provider filter."
+            }
+            return "No command-line tool answered. Check your sign-in or add an API account in Settings → Providers."
         }
         let name = accountNames[account] ?? account
         if bridge.connections.first(where: { $0.id == account })?.usesApiKey == true {
@@ -194,6 +197,7 @@ struct ModelsSettings: View {
         _ entries: [ModelListEntry],
         duplicates: Set<ModelListEntry.ID>
     ) -> some View {
+        let comparable = RouteComparison.comparableModels(in: bridge.snapshot?.models ?? [])
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return VStack(spacing: 0) {
             ModelTableRow {
@@ -223,7 +227,10 @@ struct ModelsSettings: View {
                         ModelRow(
                             entry: entry,
                             isDuplicate: duplicates.contains(entry.id),
-                            compare: entry.route.flatMap { comparison(of: $0.model) }.map { found in { comparedModel = found.id } },
+                            compare: entry.route.flatMap { route in
+                                guard comparable.contains(route.model) else { return nil }
+                                return { comparedModel = route.model }
+                            },
                             bridge: bridge
                         )
                         if entry.id != entries.last?.id { Divider().padding(.leading, 12) }
@@ -281,8 +288,10 @@ struct ModelsSettings: View {
         if bridge.installation == .missing { return "Install it in General to choose models." }
         if !filter.search.isEmpty || filter.account != nil || filter.capability != nil { return "Change the search or the filters." }
         switch filter.scope {
-        case .all: return "Sign in to Claude Code, Grok or Google Antigravity in Terminal, then refresh this list."
-        case .enabled: return "Choose All and turn on the models you want."
+        case .all: return "Open Settings → Providers → Add Provider to connect a command-line tool, an API key or OpenRouter."
+        case .enabled:
+            if bridge.needsFirstProvider { return "Open Settings → Providers → Add Provider to connect your first account." }
+            return "Choose All and turn on the models you want."
         case .new: return "Models that your providers add will wait here until you decide."
         }
     }

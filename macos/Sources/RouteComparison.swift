@@ -9,6 +9,16 @@ struct RouteComparison: Identifiable {
     /// Every configured route, including hidden ones.
     let routes: [BridgeModel]
 
+    /// Identifiers with multiple configured routes, including hidden ones.
+    static func comparableModels(in models: [BridgeModel]) -> Set<String> {
+        var seen: Set<String> = []
+        var comparable: Set<String> = []
+        for route in models where !seen.insert(route.model).inserted {
+            comparable.insert(route.model)
+        }
+        return comparable
+    }
+
     /// Compares the routes to a model.
     ///
     /// - Returns: Nil unless there are at least two.

@@ -198,6 +198,13 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         )
     }
 
+    /// Offers setup only when an installed service confirms it has no accounts or models.
+    var needsFirstProvider: Bool {
+        guard installation == .bundled, let snapshot else { return false }
+        return snapshot.state == "running" && snapshot.modelsError == nil
+            && snapshot.connections?.isEmpty == true && snapshot.models.isEmpty
+    }
+
     /// The accounts and endpoints in use.
     var connections: [BridgeConnection] { snapshot?.connections ?? [] }
 

@@ -49,6 +49,22 @@ struct BridgeMenuView: View {
                     },
                     dismissNewModels: monitor.dismissNewModels
                 )
+                if bridge.needsFirstProvider {
+                    PanelNotice(
+                        symbol: "plus.circle",
+                        tint: .accentColor,
+                        title: "Add your first provider",
+                        message: "Connect a command-line tool, use an API key or set up OpenRouter."
+                    ) {
+                        Button("Add Provider…") {
+                            services.navigation.showProviders()
+                            services.navigation.isAddingProvider = true
+                            openSettings()
+                        }
+                        .buttonStyle(PanelButtonStyle(prominence: .primary))
+                        .disabled(bridge.operation != nil)
+                    }
+                }
                 ServiceTiles(
                     bridge: bridge,
                     newModels: newModels.count
