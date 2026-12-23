@@ -19,7 +19,7 @@ import Testing
 // - A cap whose amount left is unknown, announced as all left, or taken for a recovery
 // - A balance read before the first status, for an account removed meanwhile
 // - An older status applied after a newer one while a notification is delivered
-// - An older read that ends last and replaces a newer balance
+// - An older read that ends last and replaces a newer balance, or restores one a newer read left out
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -413,5 +413,22 @@ struct ProviderAlertsTests {
         #expect(alerts.credits["custom-lab"]?.remaining == 1)
         #expect(notifier.notices == [.lowCredit(account: "Lab", remaining: 1, cap: nil)])
         #expect(notifier.withdrawn.isEmpty)
+    }
+
+    @Test func test_refreshCredits_olderReadEndsLast_doesNotRestoreAnAccountTheNewerOneLeftOut() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 20),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+        source.duringRead = { [source] in
+            source.credits = [ProviderCredit(account: "openrouter-work", remaining: 20)]
+            await alerts.replacedKey(of: "openrouter-work")
+        }
+
+        await alerts.refreshCredits()
+
+        #expect(alerts.credits["custom-lab"] == nil)
+        #expect(notifier.notices.isEmpty)
     }
 }
