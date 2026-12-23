@@ -31,7 +31,7 @@ function readAll(directory) {
   if (stat.mode & 0o077) throw new Error(`${file} can be read by other users. Run chmod 600 ${JSON.stringify(file)}, then replace the keys it holds.`);
   let saved;
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error(`${file} is not valid JSON. Remove it and enter the API keys again.`); }
-  if (!saved || typeof saved.credentials !== 'object' || Array.isArray(saved.credentials)) throw new Error(`${file} has an unexpected format. Remove it and enter the API keys again.`);
+  if (!saved || !saved.credentials || typeof saved.credentials !== 'object' || Array.isArray(saved.credentials)) throw new Error(`${file} has an unexpected format. Remove it and enter the API keys again.`);
   return saved.credentials;
 }
 

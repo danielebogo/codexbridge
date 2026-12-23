@@ -98,6 +98,13 @@ test('test_readCredential_malformedFile_failsWithoutItsContents', (t) => {
   assert.throws(() => readCredential(bridge, openRouter), (error) => /credentials\.json/.test(error.message) && !error.message.includes(key));
 });
 
+test('test_readCredential_nullCredentials_failsAsAnUnexpectedFormat', (t) => {
+  const bridge = directory(t);
+  fs.writeFileSync(path.join(bridge, 'credentials.json'), JSON.stringify({ version: 1, credentials: null }), { mode: 0o600 });
+
+  assert.throws(() => readCredential(bridge, openRouter), /unexpected format/);
+});
+
 test('test_saveCredential_onThisMac_isExcludedFromTimeMachine', { skip: process.platform !== 'darwin' }, (t) => {
   const bridge = directory(t);
 

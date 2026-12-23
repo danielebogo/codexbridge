@@ -45,6 +45,12 @@ final class ProviderAlerts: ObservableObject {
     /// account's result and keeps the others.
     private var creditGenerations: [String: Int] = [:]
 
+    /// Numbers the reads in the order they start.
+    private var readCount = 0
+
+    /// The number of the read that gave each account's balance, so that an older read ending later keeps it.
+    private var appliedReads: [String: Int] = [:]
+
     /// The accounts the last status that read the configuration listed, or nil before one. A balance of another
     /// account is neither kept nor announced, even from a read that started earlier.
     private var listedAccounts: Set<String>?
@@ -122,14 +128,20 @@ final class ProviderAlerts: ObservableObject {
     /// of an account the latest status does not list.
     func refreshCredits() async {
         let started = creditGenerations
+        readCount += 1
+        let number = readCount
         guard let fetched = await readCredits() else { return }
-        let isCurrent = { (account: String) in self.creditGenerations[account] == started[account] }
+        // Overtaken by a key replacement, a removal or a read that started later and already ended.
+        let isOvertaken = { (account: String) in
+            self.creditGenerations[account] != started[account] || (self.appliedReads[account] ?? 0) > number
+        }
         let isListed = { (account: String) in self.listedAccounts?.contains(account) ?? true }
         let read = fetched
-            .filter { isCurrent($0.account) && isListed($0.account) }
+            .filter { !isOvertaken($0.account) && isListed($0.account) }
             .map { $0.keepingLastKnown(of: credits[$0.account]) }
-        // An account a newer change overtook keeps what that change found.
-        let overtaken = credits.filter { !isCurrent($0.key) && isListed($0.key) }
+        // An account a newer change or read overtook keeps what that one found.
+        let overtaken = credits.filter { isOvertaken($0.key) && isListed($0.key) }
+        for credit in read { appliedReads[credit.account] = number }
         credits = overtaken.merging(read.map { ($0.account, $0) }) { _, new in new }
         let previous = lowAccounts
         for credit in read {
