@@ -8,8 +8,8 @@ struct ModelNameField: View {
     /// Saves the name.
     @ObservedObject var bridge: BridgeController
 
-    /// The text being edited.
-    @State private var draft: String
+    /// The text being edited, and whether the user changed it.
+    @State private var draft: ModelNameDraft
 
     /// Whether a rename is running, so finishing it does not start another one.
     @State private var isSaving = false
@@ -24,13 +24,13 @@ struct ModelNameField: View {
     ) {
         self.model = model
         self.bridge = bridge
-        _draft = State(initialValue: model.name)
+        _draft = State(initialValue: ModelNameDraft(name: model.name))
     }
 
     var body: some View {
         TextField(
             "Name in Codex",
-            text: $draft,
+            text: $draft.text,
             prompt: Text(model.originalName ?? model.name)
         )
         .labelsHidden()
@@ -38,14 +38,22 @@ struct ModelNameField: View {
         .focused($isFocused)
         .onSubmit(save)
         .onExitCommand {
-            draft = model.name
+            draft = ModelNameDraft(name: currentName)
             isFocused = false
         }
-        .onChange(of: isFocused) { if !$0 { save() } }
+        // Leaving an untouched field shows the latest name instead of saving the one it started with.
+        .onChange(of: isFocused) { focused in
+            if focused { return }
+            if draft.isEdited {
+                save()
+            } else {
+                draft.adopt(currentName)
+            }
+        }
         // A name the bridge reports during a save is older than what the user may be typing.
-        .onChange(of: model.name) { if !isFocused && !isSaving { draft = $0 } }
+        .onChange(of: model.name) { if !isSaving { draft.adopt($0) } }
         // A name entered while the bridge was busy is saved once it is free.
-        .onChange(of: bridge.operation == nil) { if $0 && !isFocused { save() } }
+        .onChange(of: bridge.operation == nil) { if $0 && !isFocused && draft.isEdited { save() } }
         .disabled(bridge.installation != .bundled)
         .accessibilityLabel("Name of \(model.originalName ?? model.name) in Codex")
         .help("Leave empty to use the original name")
@@ -59,21 +67,20 @@ struct ModelNameField: View {
 
     /// Saves a changed name, then shows the one the bridge kept, unless the user typed another one meanwhile.
     private func save() {
-        let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isSaving || name == currentName { return }
+        guard !isSaving, let submitted = draft.submission(currentName: currentName) else { return }
         isSaving = true
         Task {
             let hasRun = await bridge.rename(
                 model,
-                to: name
+                to: submitted.name
             )
             isSaving = false
-            // A name typed while this one was saved is newer: it stays, and is saved now or when the field is left.
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines) != name {
-                if !isFocused { save() }
-                return
-            }
-            if hasRun { draft = currentName }
+            guard hasRun else { return }
+            draft.saved(
+                submitted: submitted.text,
+                reported: currentName
+            )
+            if !isFocused && draft.isEdited { save() }
         }
     }
 }
