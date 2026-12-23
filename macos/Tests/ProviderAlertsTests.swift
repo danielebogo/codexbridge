@@ -18,6 +18,7 @@ import Testing
 // - The balance or the problem of a removed account, still shown or announced
 // - A cap whose amount left is unknown, announced as all left, or taken for a recovery
 // - A balance read before the first status, for an account removed meanwhile
+// - An older status applied after a newer one while a notification is delivered
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -333,24 +334,25 @@ struct ProviderAlertsTests {
         #expect(notifier.notices == [.lowCreditCap(account: "OpenRouter", cap: 3)])
     }
 
-    @Test func test_refreshCredits_highCapWithoutWhatIsLeft_isNoRecovery() async {
+    @Test(arguments: [20.0, 100.0])
+    func test_refreshCredits_highCapWithoutWhatIsLeft_isNoRecovery(cap: Double) async {
         let alerts = makeAlerts()
         source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1)]
         await alerts.refreshCredits()
-        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 20, keyProblem: "failed")]
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: cap, keyProblem: "failed")]
 
         await alerts.refreshCredits()
 
         #expect(notifier.withdrawn.isEmpty)
     }
 
-    @Test func test_keepAccounts_firstStatusDuringARead_keepsOnlyTheListedAccounts() async {
+    @Test func test_reconcile_firstStatusDuringARead_keepsOnlyTheListedAccounts() async {
         let alerts = makeAlerts()
         source.credits = [
             ProviderCredit(account: "openrouter-work", remaining: 1),
             ProviderCredit(account: "custom-lab", remaining: 2),
         ]
-        source.duringRead = { await alerts.keepAccounts(["custom-lab"]) }
+        source.duringRead = { await alerts.reconcile(listed: ["custom-lab"], forgetting: []) }
 
         await alerts.refreshCredits()
 
@@ -364,5 +366,30 @@ struct ProviderAlertsTests {
         #expect(notice.title == "OpenRouter’s API key is near its spending cap")
         #expect(notice.body.hasPrefix("At most $3.00 is available on this key"))
         #expect(notice.destination == .providers)
+    }
+
+    @Test func test_reconcile_newerStatusWhileANoticeIsDelivered_keepsTheNewerAccounts() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 2),
+        ]
+        await alerts.refreshCredits()
+        let suspension = MockSuspension()
+        notifier.whileDelivering = { await suspension.hold() }
+        let older = Task { await alerts.reconcile(listed: ["custom-lab"], forgetting: ["openrouter-work"]) }
+        await suspension.reached()
+        notifier.whileDelivering = {}
+
+        await alerts.reconcile(listed: ["custom-lab", "custom-new"], forgetting: [])
+        suspension.release()
+        await older.value
+        source.credits = [
+            ProviderCredit(account: "custom-lab", remaining: 2),
+            ProviderCredit(account: "custom-new", remaining: 3),
+        ]
+        await alerts.refreshCredits()
+
+        #expect(Set(alerts.credits.keys) == ["custom-lab", "custom-new"])
     }
 }

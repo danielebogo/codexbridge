@@ -5,6 +5,7 @@
 // - An OpenRouter key whose cap could not be read reported as a key without a cap
 // - An OpenRouter cap that says neither what is left nor what was used reported as untouched
 // - An OpenRouter key answer without its limit taken for a key without a cap
+// - A spent or invalid OpenRouter cap taken for a key without a cap
 // - A balance read from a host whose API is not the one CodexBar documents for it
 // - A balance in yuan compared with a threshold in dollars
 // - A down or slow endpoint that blocks the app
@@ -70,6 +71,23 @@ test('test_readCredits_openRouterKeyAnswerWithoutItsLimit_givesTheBalanceAndTheK
     const result = await readCredits({ connection, apiKey });
 
     assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', remaining: 12.4, keyProblem: 'failed' }, JSON.stringify(answer));
+  }
+});
+
+test('test_readCredits_openRouterSpentOrInvalidCap_isNotAKeyWithoutACap', async (t) => {
+  const cases = [
+    [{ limit: 0, limit_remaining: 0 }, { keyLimit: 0, keyRemaining: 0 }],
+    [{ limit: -1 }, { keyProblem: 'failed' }],
+  ];
+  for (const [key, expected] of cases) {
+    const { connection } = await provider(t, {
+      '/api/v1/credits': json(200, { data: { total_credits: 20, total_usage: 7.6 } }),
+      '/api/v1/key': json(200, { data: key }),
+    });
+
+    const result = await readCredits({ connection, apiKey });
+
+    assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', remaining: 12.4, ...expected }, JSON.stringify(key));
   }
 });
 

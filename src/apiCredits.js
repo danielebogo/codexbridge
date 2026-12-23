@@ -112,8 +112,9 @@ function totals(data) {
  */
 function keyCap(data) {
   if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'limit')) return { keyProblem: 'failed' };
+  if (data.limit === null) return null;
   const limit = optionalAmount(data.limit);
-  if (!limit || limit <= 0) return null;
+  if (limit < 0) return { keyProblem: 'failed' };
   const left = optionalAmount(data.limit_remaining);
   const used = optionalAmount(data.usage);
   if (left === null && used === null) return { keyLimit: limit, keyProblem: 'failed' };

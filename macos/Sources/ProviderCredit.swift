@@ -84,16 +84,17 @@ struct ProviderCredit: Decodable, Equatable {
     /// The dollars left before requests stop: the lower of the balance and the key's cap, with the cap when it is
     /// the lower one. Nil when neither was read, or when the balance is in another currency and the key has no cap.
     ///
-    /// `isUpperBound` is true when the amount is the key's cap itself, because what is left of it could not be read:
-    /// the key may have less.
+    /// `isUpperBound` is true while what is left of the key's cap could not be read: the key may have less than the
+    /// amount, whether that is the cap itself or the balance.
     var dollarsLeft: (amount: Double, cap: Double?, isUpperBound: Bool)? {
         let balance = currencyCode == "USD" ? remaining : nil
         // A cap whose amount left could not be read still bounds what the key can spend.
         let capLeft = keyRemaining ?? (keyProblem != nil ? keyLimit : nil)
+        let isUpperBound = keyProblem != nil && keyRemaining == nil
         if let capLeft, let keyLimit, capLeft <= balance ?? .infinity {
-            return (capLeft, keyLimit, keyRemaining == nil)
+            return (capLeft, keyLimit, isUpperBound)
         }
-        return balance.map { ($0, nil, false) }
+        return balance.map { ($0, nil, isUpperBound) }
     }
 
     /// An amount in the balance's currency, such as `$3.20` or `¥42.50`.

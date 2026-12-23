@@ -156,7 +156,7 @@ final class ProviderAlerts: ObservableObject {
     /// The old key's cap and balance no longer apply, and a read still running with the old key is dropped.
     /// - Parameter account: The account whose key changed.
     func replacedKey(of account: String) async {
-        await dropCredit(of: account)
+        await announce(drop([account], withProblems: false))
         await refreshCredits()
     }
 
@@ -164,34 +164,62 @@ final class ProviderAlerts: ObservableObject {
     /// named it. A read still running is dropped, so it cannot bring them back.
     /// - Parameter account: The removed account.
     func forget(_ account: String) async {
-        await dropCredit(of: account)
-        if problems.removeValue(forKey: account) == nil { return }
-        if problems.isEmpty {
-            notifier.withdraw(.providerProblem)
-        } else {
-            _ = await notifier.notify(.providerProblem) { problemNotice() }
-        }
+        await announce(drop([account], withProblems: true))
     }
 
-    /// Keeps balances and alerts only for the accounts a status lists, including ones from reads still running, so
-    /// that an account removed before the app read any status is never shown or announced.
-    /// - Parameter accounts: The accounts the latest status that read the configuration lists.
-    func keepAccounts(_ accounts: Set<String>) async {
-        listedAccounts = accounts
-        for account in Set(credits.keys).union(lowAccounts).subtracting(accounts).sorted() {
-            await dropCredit(of: account)
+    /// Applies the accounts of a status: forgets the removed ones, and keeps balances and alerts only for the listed
+    /// ones, including results of reads still running, so that an account removed before the app read any status
+    /// is never shown or announced.
+    ///
+    /// Every change is made before the notifications are updated, so a newer status applied meanwhile is never
+    /// overwritten by this one.
+    /// - Parameters:
+    ///   - accounts: The accounts the status lists, or nil when it could not read the configuration.
+    ///   - forgotten: Accounts to forget whether or not the status lists them.
+    func reconcile(
+        listed accounts: Set<String>?,
+        forgetting forgotten: Set<String>
+    ) async {
+        var dropped = forgotten
+        if let accounts {
+            listedAccounts = accounts
+            dropped.formUnion(Set(credits.keys).union(lowAccounts).union(problems.keys).subtracting(accounts))
         }
+        await announce(drop(dropped, withProblems: true))
     }
 
-    /// Forgets an account's balance and its low-credit alert, and drops its result from any read still running.
-    private func dropCredit(of account: String) async {
-        creditGenerations[account, default: 0] += 1
-        credits[account] = nil
-        if lowAccounts.remove(account) == nil { return }
-        if lowAccounts.isEmpty {
-            notifier.withdraw(.lowCredit)
-        } else {
-            _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
+    /// Forgets accounts' balances and low-credit alerts, and their problems when asked, and drops their results
+    /// from any read still running. Nothing waits here, so the changes are made together.
+    /// - Returns: Which of the notifications need to follow.
+    private func drop(
+        _ accounts: Set<String>,
+        withProblems: Bool
+    ) -> (low: Bool, problems: Bool) {
+        var changed = (low: false, problems: false)
+        for account in accounts {
+            creditGenerations[account, default: 0] += 1
+            credits[account] = nil
+            if lowAccounts.remove(account) != nil { changed.low = true }
+            if withProblems, problems.removeValue(forKey: account) != nil { changed.problems = true }
+        }
+        return changed
+    }
+
+    /// Updates or withdraws the notifications a change affected. Each one describes the state when macOS shows it.
+    private func announce(_ changed: (low: Bool, problems: Bool)) async {
+        if changed.low {
+            if lowAccounts.isEmpty {
+                notifier.withdraw(.lowCredit)
+            } else {
+                _ = await notifier.notify(.lowCredit) { lowCreditNotice() }
+            }
+        }
+        if changed.problems {
+            if problems.isEmpty {
+                notifier.withdraw(.providerProblem)
+            } else {
+                _ = await notifier.notify(.providerProblem) { problemNotice() }
+            }
         }
     }
 

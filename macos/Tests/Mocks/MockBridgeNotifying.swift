@@ -13,6 +13,9 @@ final class MockBridgeNotifying: BridgeNotifying {
     /// Runs while a notification is being delivered.
     var duringDelivery: () -> Void = {}
 
+    /// Awaited while a notification is being delivered, so that a test can hold the delivery.
+    var whileDelivering: () async -> Void = {}
+
     /// Outages announced.
     var outages: Int { notices.filter { $0 == .unresponsive || $0 == .stopped }.count }
 
@@ -31,6 +34,7 @@ final class MockBridgeNotifying: BridgeNotifying {
         guard let notice = notice() else { return false }
         notices.append(notice)
         duringDelivery()
+        await whileDelivering()
         return stubbedDelivery
     }
 
