@@ -41,8 +41,13 @@ final class ProviderAlerts: ObservableObject {
     /// Reads balances again while the app runs.
     private var timer: Timer?
 
-    /// Counts the replaced keys and the removed accounts, so that a read that started before one is dropped.
-    private var creditGeneration = 0
+    /// Counts, by account, the replaced keys and the removals, so that a read that started before one drops that
+    /// account's result and keeps the others.
+    private var creditGenerations: [String: Int] = [:]
+
+    /// The accounts the last status that read the configuration listed, or nil before one. A balance of another
+    /// account is neither kept nor announced, even from a read that started earlier.
+    private var listedAccounts: Set<String>?
 
     /// Stores the threshold.
     private static let thresholdKey = "lowCreditThreshold"
@@ -112,23 +117,31 @@ final class ProviderAlerts: ObservableObject {
     /// An OpenRouter key counts with what is left under its spending cap when that is lower. A balance that could
     /// not be read, or one in another currency, is shown as such and announced neither way. When nothing could be
     /// read, what was known stays, so a failed read never withdraws an alert, and a balance or a key cap that could
-    /// not be read keeps the last one known. A read that a key replacement overtook is dropped.
+    /// not be read keeps the last one known. A cap whose amount left could not be read can show a low balance but
+    /// never a recovery. An account's result that a key replacement or a removal overtook is dropped, and so is one
+    /// of an account the latest status does not list.
     func refreshCredits() async {
-        let started = creditGeneration
-        guard let fetched = await readCredits(), started == creditGeneration else { return }
-        let read = fetched.map { $0.keepingLastKnown(of: credits[$0.account]) }
-        credits = Dictionary(read.map { ($0.account, $0) }) { first, _ in first }
+        let started = creditGenerations
+        guard let fetched = await readCredits() else { return }
+        let isCurrent = { (account: String) in self.creditGenerations[account] == started[account] }
+        let isListed = { (account: String) in self.listedAccounts?.contains(account) ?? true }
+        let read = fetched
+            .filter { isCurrent($0.account) && isListed($0.account) }
+            .map { $0.keepingLastKnown(of: credits[$0.account]) }
+        // An account a newer change overtook keeps what that change found.
+        let overtaken = credits.filter { !isCurrent($0.key) && isListed($0.key) }
+        credits = overtaken.merging(read.map { ($0.account, $0) }) { _, new in new }
         let previous = lowAccounts
         for credit in read {
             // Only dollars are compared with the threshold, which is set in dollars.
             guard let left = credit.dollarsLeft else { continue }
-            if left.amount >= lowCreditThreshold {
-                lowAccounts.remove(credit.account)
-            } else {
+            if left.amount < lowCreditThreshold {
                 lowAccounts.insert(credit.account)
+            } else if !left.isUpperBound {
+                lowAccounts.remove(credit.account)
             }
         }
-        lowAccounts.formIntersection(read.map(\.account))
+        lowAccounts.formIntersection(credits.keys)
         if lowAccounts == previous { return }
         if lowAccounts.isEmpty {
             notifier.withdraw(.lowCredit)
@@ -160,9 +173,19 @@ final class ProviderAlerts: ObservableObject {
         }
     }
 
-    /// Forgets an account's balance and its low-credit alert, and drops any read still running.
+    /// Keeps balances and alerts only for the accounts a status lists, including ones from reads still running, so
+    /// that an account removed before the app read any status is never shown or announced.
+    /// - Parameter accounts: The accounts the latest status that read the configuration lists.
+    func keepAccounts(_ accounts: Set<String>) async {
+        listedAccounts = accounts
+        for account in Set(credits.keys).union(lowAccounts).subtracting(accounts).sorted() {
+            await dropCredit(of: account)
+        }
+    }
+
+    /// Forgets an account's balance and its low-credit alert, and drops its result from any read still running.
     private func dropCredit(of account: String) async {
-        creditGeneration += 1
+        creditGenerations[account, default: 0] += 1
         credits[account] = nil
         if lowAccounts.remove(account) == nil { return }
         if lowAccounts.isEmpty {
@@ -176,6 +199,12 @@ final class ProviderAlerts: ObservableObject {
     private func lowCreditNotice() -> BridgeNotice? {
         let low = lowAccounts.sorted { accountName($0) < accountName($1) }
         if low.count == 1, let account = low.first, let left = credits[account]?.dollarsLeft {
+            if left.isUpperBound, let cap = left.cap {
+                return .lowCreditCap(
+                    account: accountName(account),
+                    cap: cap
+                )
+            }
             return .lowCredit(
                 account: accountName(account),
                 remaining: left.amount,

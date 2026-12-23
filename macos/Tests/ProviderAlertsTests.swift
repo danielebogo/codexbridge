@@ -16,6 +16,8 @@ import Testing
 // - A balance that could not be read, taken for a recovery because the key's cap is high
 // - The balance of a replaced key, still shown or announced
 // - The balance or the problem of a removed account, still shown or announced
+// - A cap whose amount left is unknown, announced as all left, or taken for a recovery
+// - A balance read before the first status, for an account removed meanwhile
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -320,5 +322,47 @@ struct ProviderAlertsTests {
 
         #expect(notifier.withdrawn.isEmpty)
         #expect(alerts.credits["openrouter-work"]?.dollarsLeft?.amount == 3)
+    }
+
+    @Test func test_refreshCredits_lowCapWithoutWhatIsLeft_announcesItAsAnUpperBound() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 3, keyProblem: "failed")]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == [.lowCreditCap(account: "OpenRouter", cap: 3)])
+    }
+
+    @Test func test_refreshCredits_highCapWithoutWhatIsLeft_isNoRecovery() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1)]
+        await alerts.refreshCredits()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 20, keyProblem: "failed")]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.withdrawn.isEmpty)
+    }
+
+    @Test func test_keepAccounts_firstStatusDuringARead_keepsOnlyTheListedAccounts() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 2),
+        ]
+        source.duringRead = { await alerts.keepAccounts(["custom-lab"]) }
+
+        await alerts.refreshCredits()
+
+        #expect(Array(alerts.credits.keys) == ["custom-lab"])
+        #expect(notifier.notices == [.lowCredit(account: "Lab", remaining: 2, cap: nil)])
+    }
+
+    @Test func test_lowCreditCap_body_saysItIsAnUpperBound() {
+        let notice = BridgeNotice.lowCreditCap(account: "OpenRouter", cap: 3)
+
+        #expect(notice.title == "OpenRouter’s API key is near its spending cap")
+        #expect(notice.body.hasPrefix("At most $3.00 is available on this key"))
+        #expect(notice.destination == .providers)
     }
 }

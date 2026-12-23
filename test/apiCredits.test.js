@@ -4,6 +4,7 @@
 // - An OpenRouter key's spending cap mistaken for the account balance, or lost when the balance cannot be read
 // - An OpenRouter key whose cap could not be read reported as a key without a cap
 // - An OpenRouter cap that says neither what is left nor what was used reported as untouched
+// - An OpenRouter key answer without its limit taken for a key without a cap
 // - A balance read from a host whose API is not the one CodexBar documents for it
 // - A balance in yuan compared with a threshold in dollars
 // - A down or slow endpoint that blocks the app
@@ -57,6 +58,19 @@ test('test_readCredits_openRouterKeyWithoutCap_givesOnlyTheBalance', async (t) =
   });
 
   assert.deepEqual(await readCredits({ connection, apiKey }), { account: 'openrouter-work', currency: 'USD', remaining: 12.4 });
+});
+
+test('test_readCredits_openRouterKeyAnswerWithoutItsLimit_givesTheBalanceAndTheKeyProblem', async (t) => {
+  for (const answer of [{}, { data: {} }, { data: null }]) {
+    const { connection } = await provider(t, {
+      '/api/v1/credits': json(200, { data: { total_credits: 20, total_usage: 7.6 } }),
+      '/api/v1/key': json(200, answer),
+    });
+
+    const result = await readCredits({ connection, apiKey });
+
+    assert.deepEqual(result, { account: 'openrouter-work', currency: 'USD', remaining: 12.4, keyProblem: 'failed' }, JSON.stringify(answer));
+  }
 });
 
 test('test_readCredits_openRouterKeyUnreadable_givesTheBalanceAndTheKeyProblem', async (t) => {
@@ -115,7 +129,8 @@ test('test_readCredits_refusedKey_isSignedOut', async (t) => {
 test('test_readCredits_notABalance_failsInsteadOfZero', async (t) => {
   const { connection } = await provider(t, json(200, { data: { total_credits: 'lots' } }));
 
-  assert.deepEqual(await readCredits({ connection, apiKey }), { account: 'openrouter-work', currency: 'USD', problem: 'failed' });
+  // The same answer reaches /key, where it has no limit either.
+  assert.deepEqual(await readCredits({ connection, apiKey }), { account: 'openrouter-work', currency: 'USD', problem: 'failed', keyProblem: 'failed' });
 });
 
 test('test_readCredits_silentEndpoint_givesUp', async (t) => {

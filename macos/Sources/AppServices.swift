@@ -120,6 +120,8 @@ final class AppServices {
     /// - Parameter snapshot: The latest status. One that could not read the configuration changes nothing.
     func forgetAccounts(missingFrom snapshot: BridgeSnapshot) async {
         for account in monitor.forgetAccounts(missingFrom: snapshot).sorted() { await alerts.forget(account) }
+        guard snapshot.modelsError == nil, let connections = snapshot.connections else { return }
+        await alerts.keepAccounts(Set(connections.map(\.id)))
     }
 
     /// Removes an account with everything the app remembers about it.

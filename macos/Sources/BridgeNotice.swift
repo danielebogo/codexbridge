@@ -29,6 +29,10 @@ enum BridgeNotice: Equatable {
     /// The name of a prepaid account and the dollars left on it, or under its key’s spending cap when `cap` is set.
     case lowCredit(account: String, remaining: Double, cap: Double?)
 
+    /// An OpenRouter key whose spending cap is below the threshold, while what is left of it could not be read: the
+    /// cap is the most the key can still spend.
+    case lowCreditCap(account: String, cap: Double)
+
     /// The names of several API accounts with a problem, announced together so that none replaces another.
     case providerProblems(accounts: [String])
 
@@ -54,6 +58,7 @@ enum BridgeNotice: Equatable {
             }
         case .lowCredit(let account, _, let cap):
             return cap == nil ? "\(account) is low on credit" : "\(account)’s API key is near its spending cap"
+        case .lowCreditCap(let account, _): return "\(account)’s API key is near its spending cap"
         case .providerProblems(let accounts): return "\(Self.list(accounts)) need attention"
         case .lowCredits(let accounts): return "\(Self.list(accounts)) are low on credit"
         }
@@ -85,6 +90,8 @@ enum BridgeNotice: Equatable {
                 return "\(Self.dollars(remaining)) left. Add credit with the provider so its models keep answering."
             }
             return "\(Self.dollars(remaining)) of \(Self.dollars(cap)) left on this key. Raise its limit with the provider so its models keep answering."
+        case .lowCreditCap(_, let cap):
+            return "At most \(Self.dollars(cap)) is available on this key, because what is left of its cap could not be read. Raise its limit with the provider so its models keep answering."
         case .providerProblems: return "Their models don’t answer normally in Codex. Open Providers to see what each account needs."
         case .lowCredits: return "Add credit, or raise a key’s limit, with each provider so their models keep answering."
         }
@@ -96,7 +103,7 @@ enum BridgeNotice: Equatable {
         case .newModels: return .newModels
         case .update: return .updates
         case .stopped, .unresponsive, .disconnected: return .panel
-        case .signIn, .providerProblem, .lowCredit, .providerProblems, .lowCredits: return .providers
+        case .signIn, .providerProblem, .lowCredit, .lowCreditCap, .providerProblems, .lowCredits: return .providers
         case .budget: return .usage
         }
     }
