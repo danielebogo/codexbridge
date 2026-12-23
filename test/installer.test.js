@@ -264,6 +264,36 @@ for (const providers of [[], ['grok']]) test(`test_installer_${providers.length 
   assert.equal(servicePath.split(':').includes(''), false, 'An empty PATH entry would search the working directory.');
 });
 
+/** Writes the configuration, private URL and Codex route a 0.2.2 installation left, with one model hidden and Gemini removed. */
+function install022(installer) {
+  const bridgeHome = path.join(installer.home, '.codex-claude-bridge');
+  const token = 'a'.repeat(64);
+  const config = fs.readFileSync(new URL('./fixtures/config-0.2.2.json', import.meta.url), 'utf8').replaceAll('BIN', installer.bin);
+  fs.mkdirSync(bridgeHome, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(bridgeHome, 'config.json'), config, { mode: 0o600 });
+  fs.writeFileSync(path.join(bridgeHome, 'local-auth.json'), JSON.stringify({ token, installationId: 'b'.repeat(32) }), { mode: 0o600 });
+  fs.writeFileSync(installer.config, `openai_base_url = "http://127.0.0.1:18787/${token}/backend-api/codex" # codex-claude-bridge\nmodel = "gpt-test"\n`);
+  return { bridgeHome, token };
+}
+
+test('test_installer_over022Installation_keepsTheRouteAndModelChoices', async (t) => {
+  const installer = await isolatedInstaller(t, 'valid', ['claude', 'grok', 'agy']);
+  const { bridgeHome, token } = install022(installer);
+
+  const result = await installer.run('install.sh');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(installer.config, 'utf8'), `openai_base_url = "http://127.0.0.1:${installer.port}/${token}/backend-api/codex" # codex-claude-bridge\nmodel = "gpt-test"\n`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bridgeHome, 'local-auth.json'))).token, token);
+  const models = JSON.parse(fs.readFileSync(path.join(bridgeHome, 'config.json'))).models;
+  // 0.2.2 restored the models remove and hide had hidden when discovery ran again; an explicit hidden flag stays.
+  assert.deepEqual(models.map(({ slug, hidden, discoveryHidden }) => [slug, Boolean(hidden || discoveryHidden)]), [
+    ['claude-opus-5-5', false], ['claude-fable-5-2', true], ['claude-fable-5-1', true], ['grok-4.7', false], ['gemini-4-hydrogen', false],
+  ]);
+  assert.equal(models.find(({ slug }) => slug === 'claude-fable-5-1').hidden, true);
+  assert.doesNotMatch(result.stderr + result.stdout, new RegExp(token));
+});
+
 async function isolatedAppMigration(t, { failBootstrap = false } = {}) {
   const installer = await isolatedInstaller(t, 'valid', ['grok']);
   const previous = fs.realpathSync(path.dirname(installer.bin));

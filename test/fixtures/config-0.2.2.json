@@ -1,0 +1,62 @@
+{
+  "claudePath": "BIN/claude",
+  "grokPath": "BIN/grok",
+  "agyPath": "BIN/agy",
+  "port": 18787,
+  "models": [
+    {
+      "slug": "claude-opus-5-5",
+      "displayName": "Opus 5.5",
+      "claudeModel": "claude-opus-5-5",
+      "description": "Claude Opus 5.5, running through your Claude Code CLI.",
+      "discovered": true,
+      "reasoningEfforts": [
+        "high",
+        "max"
+      ],
+      "model": "claude-opus-5-5",
+      "discoveryHidden": true
+    },
+    {
+      "slug": "claude-fable-5-2",
+      "displayName": "Fable 5.2",
+      "claudeModel": "claude-fable-5-2",
+      "description": "Claude Fable 5.2, running through your Claude Code CLI.",
+      "discovered": true,
+      "discoveryHidden": true
+    },
+    {
+      "slug": "claude-fable-5-1",
+      "displayName": "Fable 5.1",
+      "claudeModel": "claude-fable-5-1",
+      "description": "Claude Fable 5.1, running through your Claude Code CLI.",
+      "hidden": true,
+      "discovered": true,
+      "discoveryHidden": true
+    },
+    {
+      "slug": "grok-4.7",
+      "displayName": "Grok 4.7",
+      "provider": "grok",
+      "model": "grok-4.7",
+      "discovered": true,
+      "reasoningEfforts": [
+        "low",
+        "high"
+      ],
+      "contextWindow": 256000
+    },
+    {
+      "slug": "gemini-4-hydrogen",
+      "model": "gemini-4-hydrogen",
+      "displayName": "Gemini 4 Hydrogen",
+      "provider": "antigravity",
+      "discovered": true,
+      "reasoningEfforts": [
+        "high"
+      ],
+      "discoveryHidden": true
+    }
+  ],
+  "catalogRevision": "00000000-0000-4000-8000-000000000022"
+}
