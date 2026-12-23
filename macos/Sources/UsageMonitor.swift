@@ -44,8 +44,9 @@ final class UsageMonitor: ObservableObject {
     /// The current moment.
     private let now: () -> Date
 
-    /// Decides where days and months start.
-    private let calendar: Calendar
+    /// Decides where days and months start: the Gregorian calendar in the local time zone, as the bridge writes
+    /// its days, whatever calendar the system shows.
+    let calendar: Calendar
 
     /// Reads again while the app runs.
     private var timer: Timer?
@@ -55,6 +56,15 @@ final class UsageMonitor: ObservableObject {
 
     /// Counts the changes of the limit, so that a pause that outlived its limit is not recorded for the new one.
     private var budgetRevision = 0
+
+    /// Numbers the reads in the order they start.
+    private var readCount = 0
+
+    /// Only a successful read supersedes an earlier record that might require a budget pause.
+    private var appliedRead = 0
+
+    /// Keeps a newer failure visible when an earlier successful read supplies the last known spending.
+    private var failedRead = 0
 
     /// Stores the monthly limit.
     private static let limitKey = "usageMonthlyLimit"
@@ -75,7 +85,7 @@ final class UsageMonitor: ObservableObject {
         defaults: UserDefaults = .standard,
         pausePaidAccounts: @escaping (() -> Bool) async -> Bool,
         now: @escaping () -> Date = Date.init,
-        calendar: Calendar = .current
+        calendar: Calendar = .bridgeDays
     ) {
         self.read = read
         self.notifier = notifier
@@ -84,7 +94,7 @@ final class UsageMonitor: ObservableObject {
         self.now = now
         self.calendar = calendar
         budget = UsageBudget(
-            monthlyLimit: (defaults.object(forKey: Self.limitKey) as? NSNumber)?.doubleValue,
+            monthlyLimit: UsageBudget.limit(from: (defaults.object(forKey: Self.limitKey) as? NSNumber)?.doubleValue),
             pausesPaidAccounts: defaults.object(forKey: Self.pauseKey) as? Bool ?? false
         )
     }
@@ -138,13 +148,23 @@ final class UsageMonitor: ObservableObject {
     }
 
     /// Reads the record, keeping the last one when it cannot be read, then checks the budget.
+    ///
+    /// The budget is checked in a task of the monitor's own, so a caller that is cancelled meanwhile, such as the
+    /// Usage page closing, cannot stop a pause halfway.
     func refresh() async {
-        switch await read() {
+        readCount += 1
+        let number = readCount
+        let result = await read()
+        guard number > appliedRead else { return }
+        switch result {
         case .success(let record):
+            appliedRead = number
             self.record = record
-            issue = nil
-            await checkBudget()
+            if number > failedRead { issue = nil }
+            await Task { await checkBudget() }.value
         case .failure(let error):
+            guard !Task.isCancelled, number > failedRead else { return }
+            failedRead = number
             issue = error.message
         }
     }

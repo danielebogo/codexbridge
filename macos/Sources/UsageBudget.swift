@@ -15,11 +15,22 @@ struct UsageBudget: Equatable {
     /// price, so costs below a cent still count, and coarser than the rounding errors of adding many costs up.
     static let comparisonPrecision = 1e-9
 
+    /// The smallest limit: one cent, the smallest amount the Usage page shows.
+    static let minimumLimit = 0.01
+
+    /// A limit entered or restored, or nil for no budget when it is missing, not finite or below `minimumLimit`.
+    ///
+    /// A smaller limit would round to zero at `comparisonPrecision` and count as reached with nothing spent.
+    static func limit(from value: Double?) -> Double? {
+        guard let value, value.isFinite, value >= minimumLimit else { return nil }
+        return value
+    }
+
     /// The highest threshold that a month's spending reached, or nil below the first one or without a budget.
     ///
     /// Both amounts are rounded to `comparisonPrecision` first, so ten costs of $0.10 reach a $1 limit.
     func reachedPercent(spent: Double) -> Int? {
-        guard let monthlyLimit, monthlyLimit > 0 else { return nil }
+        guard let monthlyLimit = Self.limit(from: monthlyLimit) else { return nil }
         let units = { (dollars: Double) in (dollars / Self.comparisonPrecision).rounded() }
         return Self.thresholds.last { units(spent) >= units(monthlyLimit * Double($0) / 100) }
     }

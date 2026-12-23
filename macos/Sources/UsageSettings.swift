@@ -221,7 +221,7 @@ struct UsageSettings: View {
 
     /// The providers, accounts and routes in the whole record, for the filter.
     private var filterOptions: (providers: [String], accounts: [String], models: [(slug: String, name: String)]) {
-        let entries = usage.record?.entries(calendar: .current) ?? []
+        let entries = usage.record?.entries(calendar: usage.calendar) ?? []
         let providers = Set(entries.map(\.route.provider)).sorted()
         let accounts = Set(entries.map(\.route.connection)).sorted()
         var names: [String: String] = [:]

@@ -13,6 +13,11 @@ import Testing
 // - A pause that starts after the user raised the limit or chose to be notified only
 // - A pause queued at the end of a month that runs in the next one
 // - Spending that adds up to the limit in floating point, short of it by a rounding error
+// - An older read that finishes last and puts back spending a newer one replaced
+// - A failed or cancelled view read superseding a valid scheduled read and skipping a pause
+// - A pause cancelled halfway because the Usage page that read the record closed
+// - Days read in the system's calendar when it is not Gregorian, as the bridge writes them
+// - A limit too small to show that pauses at zero spending, or a share too large to describe
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -27,17 +32,34 @@ struct UsageMonitorTests {
         var pauseSucceeds = true
         var duringPause: () -> Void = {}
         var beforePause: () -> Void = {}
+        /// Holds the next read after it took its result, until the test releases it.
+        var readSuspension: MockSuspension?
+        /// Holds the next pause before it checks it is still due, as the bridge waits for other commands.
+        var pauseSuspension: MockSuspension?
     }
 
     private let source = Source()
 
     private func makeMonitor() -> UsageMonitor {
         UsageMonitor(
-            read: { [source] in source.result },
+            read: { [source] in
+                let result = source.result
+                if let suspension = source.readSuspension {
+                    source.readSuspension = nil
+                    await suspension.hold()
+                }
+                return result
+            },
             notifier: notifier,
             defaults: defaults,
             pausePaidAccounts: { [source] isStillDue in
                 source.beforePause()
+                if let suspension = source.pauseSuspension {
+                    source.pauseSuspension = nil
+                    await suspension.hold()
+                }
+                // A cancelled pause ends its command before it changes anything.
+                if Task.isCancelled { return false }
                 guard isStillDue() else { return false }
                 source.pauses += 1
                 source.duringPause()
@@ -221,6 +243,134 @@ struct UsageMonitorTests {
 
         #expect(source.pauses == 0)
         #expect(notifier.notices.isEmpty)
+    }
+
+    @Test func test_refresh_olderReadFinishingLast_keepsTheNewerSpending() async {
+        let monitor = makeMonitor()
+        spend(99)
+        let read = MockSuspension()
+        source.readSuspension = read
+        let older = Task { await monitor.refresh() }
+        await read.reached()
+        spend(101)
+
+        await monitor.refresh()
+        read.release()
+        await older.value
+
+        #expect(monitor.monthSpent == 101)
+    }
+
+    @Test func test_refresh_olderReadFinishingDuringThePause_stillPauses() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 100, pausesPaidAccounts: true)
+        spend(99)
+        let read = MockSuspension()
+        source.readSuspension = read
+        let older = Task { await monitor.refresh() }
+        await read.reached()
+        spend(101)
+        let pause = MockSuspension()
+        source.pauseSuspension = pause
+
+        let newer = Task { await monitor.refresh() }
+        await pause.reached()
+        read.release()
+        await older.value
+        pause.release()
+        await newer.value
+
+        #expect(source.pauses == 1)
+        #expect(notifier.notices == [.budget(percent: 100, spent: 101, limit: 100, paused: true)])
+    }
+
+    @Test func test_refresh_newerReadFails_stillEnforcesTheSuccessfulRead() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 100, pausesPaidAccounts: true)
+        spend(101)
+        let read = MockSuspension()
+        source.readSuspension = read
+        let scheduled = Task { await monitor.refresh() }
+        await read.reached()
+        source.result = .failure(UsageReadError(message: "Read failed"))
+
+        await monitor.refresh()
+        read.release()
+        await scheduled.value
+
+        #expect(monitor.monthSpent == 101)
+        #expect(source.pauses == 1)
+        #expect(monitor.issue == "Read failed")
+    }
+
+    @Test func test_refresh_pageReadCancelled_doesNotPublishAnError() async {
+        let monitor = makeMonitor()
+        let read = MockSuspension()
+        source.readSuspension = read
+        source.result = .failure(UsageReadError(message: "Command terminated"))
+        let page = Task { await monitor.refresh() }
+        await read.reached()
+
+        page.cancel()
+        read.release()
+        await page.value
+
+        #expect(monitor.issue == nil)
+    }
+
+    @Test func test_refresh_cancelledDuringThePause_finishesThePause() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60, pausesPaidAccounts: true)
+        spend(60)
+        let pause = MockSuspension()
+        source.pauseSuspension = pause
+        let page = Task { await monitor.refresh() }
+        await pause.reached()
+
+        page.cancel()
+        pause.release()
+        await page.value
+
+        #expect(source.pauses == 1)
+        #expect(notifier.notices == [.budget(percent: 100, spent: 60, limit: 60, paused: true)])
+    }
+
+    @Test func test_init_withoutACalendar_readsDaysAsTheBridgeWritesThem() {
+        let monitor = UsageMonitor(
+            read: { .success(UsageRecord(days: [:])) },
+            notifier: notifier,
+            defaults: defaults,
+            pausePaidAccounts: { _ in true }
+        )
+
+        #expect(monitor.calendar.identifier == .gregorian)
+        #expect(monitor.calendar.timeZone == .current)
+    }
+
+    @Test func test_budget_limitBelowACent_isNoBudget() {
+        let budget = UsageBudget(monthlyLimit: 1e-18)
+
+        #expect(budget.reachedPercent(spent: 0) == nil)
+        #expect(UsageBudget.limit(from: 1e-18) == nil)
+        #expect(UsageBudget.limit(from: .infinity) == nil)
+        #expect(UsageBudget.limit(from: 0.01) == 0.01)
+    }
+
+    @Test func test_budget_savedLimitBelowACent_isRestoredAsNoLimit() {
+        defaults.set(NSNumber(value: 1e-18), forKey: "usageMonthlyLimit")
+
+        let monitor = makeMonitor()
+
+        #expect(monitor.budget.monthlyLimit == nil)
+    }
+
+    @Test func test_budgetCard_shareTooLargeForAnInteger_isDescribed() {
+        let description = UsageBudgetCard.shareDescription(
+            spent: 1e300,
+            limit: 0.01
+        )
+
+        #expect(description.hasSuffix(" of the monthly limit"))
     }
 
     @Test func test_budget_reachedPercent_tenDimesOnADollar_reachTheLimit() {

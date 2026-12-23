@@ -19,10 +19,10 @@ struct UsageBudgetCard: View {
                 Spacer()
                 Text("resets \(resetDate)").font(.callout).foregroundStyle(.secondary)
             }
-            if let limit, limit > 0 {
+            if let limit = UsageBudget.limit(from: limit) {
                 ProgressView(value: min(spent / limit, 1))
                     .tint(spent >= limit ? .red : spent >= limit * 0.8 ? .orange : .accentColor)
-                    .accessibilityValue("\(Int((spent / limit * 100).rounded())) percent of the monthly limit")
+                    .accessibilityValue(Self.shareDescription(spent: spent, limit: limit))
                 Text("You are notified at \(UsageBudget.thresholds.map { "\($0)%" }.formatted(.list(type: .and))).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -42,19 +42,27 @@ struct UsageBudgetCard: View {
         .modifier(CardBackground())
     }
 
-    /// The limit, where an empty field or zero means no budget.
+    /// The limit, where an empty field or less than a cent means no budget.
     private var monthlyLimit: Binding<Double?> {
         Binding(
             get: { usage.budget.monthlyLimit },
-            set: { usage.budget.monthlyLimit = ($0 ?? 0) > 0 ? $0 : nil }
+            set: { usage.budget.monthlyLimit = UsageBudget.limit(from: $0) }
         )
     }
 
     /// The first day of next month, when spending starts again from zero.
     private var resetDate: String {
-        let calendar = Calendar.current
-        let start = calendar.dateInterval(of: .month, for: Date())?.end ?? Date()
+        let start = usage.calendar.dateInterval(of: .month, for: Date())?.end ?? Date()
         return start.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    /// What VoiceOver says about the share of the limit spent. Formatted rather than converted to an integer, which
+    /// would stop the app for a share too large to hold.
+    static func shareDescription(
+        spent: Double,
+        limit: Double
+    ) -> String {
+        "\((spent / limit).formatted(.percent.precision(.fractionLength(0)))) of the monthly limit"
     }
 
     /// An amount in US dollars, as the providers bill it.
