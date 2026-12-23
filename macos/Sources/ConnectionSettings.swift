@@ -103,7 +103,7 @@ struct ConnectionSettings: View {
         }
         .alert("Remove \(connection.name)?", isPresented: $isConfirmingRemoval) {
             Button("Remove Provider", role: .destructive) {
-                Task { if await services.remove(connection) { services.navigation.connection = nil } }
+                Task { _ = await services.remove(connection) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {

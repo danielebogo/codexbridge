@@ -41,6 +41,9 @@ final class BridgeMonitor: ObservableObject {
     /// The named accounts the last status that read the configuration listed.
     private var listedAccounts: Set<String> = []
 
+    /// Removals already handled. A later explicit sign-in can reuse a default login before adding its first model.
+    private var handledRemovals: Set<String> = []
+
     /// Whether the bridge failed two checks in a row and has not been seen to recover.
     @Published private(set) var isUnresponsive = false
 
@@ -204,9 +207,11 @@ final class BridgeMonitor: ObservableObject {
         let unlisted = listedAccounts.subtracting(listed).filter { BridgeProvider.names[$0] == nil }
         listedAccounts = listed
         for account in unlisted { forget(account) }
-        let removedLogins = Set(snapshot.removedLogins ?? [])
-        for login in removedLogins { forget(login) }
-        return unlisted.union(forgetAccounts(notIn: listed)).union(removedLogins)
+        let removedLogins = snapshot.removedLogins.map { Set($0) } ?? handledRemovals.subtracting(listed)
+        let newlyRemoved = removedLogins.subtracting(handledRemovals)
+        handledRemovals = removedLogins
+        for login in newlyRemoved { forget(login) }
+        return unlisted.union(forgetAccounts(notIn: listed)).union(newlyRemoved)
     }
 
     /// Forgets the named accounts the bridge no longer lists.

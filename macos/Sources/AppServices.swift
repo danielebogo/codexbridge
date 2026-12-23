@@ -115,16 +115,27 @@ final class AppServices {
     }
 
     /// Forgets the accounts a status no longer lists, such as ones removed in Terminal, with their models, balances,
-    /// problems and notifications.
+    /// problems, notifications and the sign-ins the app is waiting for.
     ///
+    /// The waits stop before anything suspends, so a sign-in started for the account afterwards keeps its own.
     /// - Parameter snapshot: The latest status. One that could not read the configuration changes nothing.
     func forgetAccounts(missingFrom snapshot: BridgeSnapshot) async {
         let forgotten = monitor.forgetAccounts(missingFrom: snapshot)
+        for account in forgotten {
+            signIn.stop(account)
+            deselect(account)
+        }
         let listed = snapshot.modelsError == nil ? snapshot.connections.map { Set($0.map(\.id)) } : nil
         await alerts.reconcile(
             listed: listed,
             forgetting: forgotten
         )
+    }
+
+    /// Clears only selections that still refer to the removed account after the command completes.
+    private func deselect(_ account: String) {
+        if navigation.connection == account { navigation.connection = nil }
+        if navigation.modelFilter.account == account { navigation.modelFilter.account = nil }
     }
 
     /// Removes an account with everything the app remembers about it.
@@ -134,6 +145,7 @@ final class AppServices {
         signIn.stop(connection.id)
         guard await bridge.removeAccount(connection.id) else { return false }
         monitor.forget(connection.id)
+        deselect(connection.id)
         await alerts.forget(connection.id)
         return true
     }

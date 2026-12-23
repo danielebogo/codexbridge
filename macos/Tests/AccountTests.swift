@@ -10,6 +10,8 @@ import Testing
 // - A failed check, or one that does not mention the account, that leaves it shown as connected
 // - An API account sent to a Terminal sign-in
 // - A balance read that ends after its account was removed, in Terminal or by a cancelled Add Provider
+// - A removal that closes another account the user opened meanwhile
+// - A removed account left selected in the Models filter
 @MainActor
 struct AccountTests {
     /// Isolates the controller from the real home and service.
@@ -97,6 +99,45 @@ struct AccountTests {
         #expect(services.bridge.connections.map(\.id) == ["claude"])
         #expect(services.offeredModels.isEmpty)
         #expect(services.monitor.accountStates.isEmpty)
+    }
+
+    @Test func test_remove_anotherAccountOpenedMeanwhile_staysOpen() async throws {
+        fixture.connections = ["claude", "claude-work", "openrouter-work"]
+        await services.bridge.refresh()
+        services.navigation.connection = "openrouter-work"
+
+        #expect(await services.remove(try account("claude-work")))
+
+        #expect(services.navigation.connection == "openrouter-work")
+    }
+
+    @Test func test_remove_openedAccount_closesIt() async throws {
+        services.navigation.connection = "claude-work"
+
+        #expect(await services.remove(try account("claude-work")))
+
+        #expect(services.navigation.connection == nil)
+    }
+
+    @Test func test_remove_accountChosenInTheModelsFilter_clearsTheFilter() async throws {
+        services.navigation.modelFilter.account = "claude-work"
+
+        #expect(await services.remove(try account("claude-work")))
+
+        #expect(services.navigation.modelFilter.account == nil)
+    }
+
+    @Test func test_forgetAccounts_removedInTerminal_clearsTheModelsFilter() async throws {
+        fixture.connections = ["claude", "claude-work"]
+        await services.bridge.refresh()
+        await services.forgetAccounts(missingFrom: try #require(services.bridge.snapshot))
+        services.navigation.modelFilter.account = "claude-work"
+        fixture.connections = ["claude"]
+        await services.bridge.refresh()
+
+        await services.forgetAccounts(missingFrom: try #require(services.bridge.snapshot))
+
+        #expect(services.navigation.modelFilter.account == nil)
     }
 
     @Test func test_checkAccount_beforeTheFirstDiscovery_doesNotPostponeIt() async {

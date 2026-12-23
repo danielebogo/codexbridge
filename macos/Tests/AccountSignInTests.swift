@@ -5,6 +5,8 @@ import Testing
 // - A path or an account that the shell would interpret
 // - A script left behind, or readable by other users
 // - Waiting that never ends, or continues after the user gives up
+// - Waiting that continues for an account removed in Terminal
+// - A past removal cancelling a new sign-in when another account changes
 @MainActor
 struct AccountSignInTests {
     /// Isolates the controller from the real home and service.
@@ -61,6 +63,57 @@ struct AccountSignInTests {
 
         #expect(services.signIn.waiting.isEmpty)
         #expect(services.monitor.accountStates["claude"] == .signedIn)
+    }
+
+    @Test func test_forgetAccounts_accountRemovedInTerminal_stopsWaitingForItsSignIn() async throws {
+        fixture.connections = ["claude", "claude-work"]
+        fixture.signedOutAccounts = ["claude-work"]
+        let services = AppServices.isolated(
+            bridge: fixture.makeController(),
+            openTerminal: {
+                try? FileManager.default.removeItem(at: $0)
+                return true
+            }
+        )
+        await services.bridge.refresh()
+        await services.forgetAccounts(missingFrom: try #require(services.bridge.snapshot))
+        services.signIn.start("claude-work")
+        fixture.connections = ["claude"]
+        await services.bridge.refresh()
+
+        await services.forgetAccounts(missingFrom: try #require(services.bridge.snapshot))
+
+        #expect(services.signIn.waiting.isEmpty)
+    }
+
+    @Test func test_forgetAccounts_sameRemovalAfterAnotherChange_keepsNewSignInUntilRemovedAgain() async throws {
+        fixture.signedOutAccounts = ["claude"]
+        let services = AppServices.isolated(
+            bridge: fixture.makeController(),
+            openTerminal: {
+                try? FileManager.default.removeItem(at: $0)
+                return true
+            }
+        )
+        defer { services.signIn.stop("claude") }
+        await services.bridge.refresh()
+        var removed = try #require(services.bridge.snapshot)
+        removed.removedLogins = ["claude"]
+        await services.forgetAccounts(missingFrom: removed)
+        fixture.connections = ["claude-work"]
+        await services.bridge.refresh()
+        var updated = try #require(services.bridge.snapshot)
+        updated.removedLogins = ["claude"]
+
+        services.signIn.start("claude")
+        await services.forgetAccounts(missingFrom: updated)
+
+        #expect(services.signIn.waiting.contains("claude"))
+        var restored = updated
+        restored.removedLogins = []
+        await services.forgetAccounts(missingFrom: restored)
+        await services.forgetAccounts(missingFrom: updated)
+        #expect(services.signIn.waiting.isEmpty)
     }
 
     @Test func test_start_terminalUnavailable_saysSoWithoutWaiting() throws {
