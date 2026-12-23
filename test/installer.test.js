@@ -247,17 +247,21 @@ for (const providers of [['grok'], ['claude', 'grok'], ['agy'], ['claude', 'grok
   for (const provider of providers) assert.ok(plist.includes(path.dirname(config[`${provider}Path`])));
 });
 
-for (const providers of [[], ['grok']]) test('installer rejects absent or logged-out providers before changing service or route', async (t) => {
+for (const providers of [[], ['grok']]) test(`test_installer_${providers.length ? 'loggedOutProvider' : 'noProvider'}_installsWithNoModelsAndAWarning`, async (t) => {
   const installer = await isolatedInstaller(t, 'valid', providers, { grok: { loggedIn: false } });
-  const original = 'model = "gpt-test"\n';
-  fs.writeFileSync(installer.config, original);
+  fs.writeFileSync(installer.config, 'model = "gpt-test"\n');
 
   const result = await installer.run('install.sh');
 
-  assert.notEqual(result.status, 0);
-  assert.equal(fs.readFileSync(installer.config, 'utf8'), original);
-  assert.equal(fs.existsSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist')), false);
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(fs.readFileSync(path.join(installer.home, '.codex-claude-bridge/config.json')));
+  assert.deepEqual(config.models, []);
+  assert.match(result.stderr, /No provider is ready\. Sign in to Claude Code, Grok or Google Antigravity and rerun the installer, or add an API account in Codex Bridge Settings → Providers\./);
   assert.doesNotMatch(result.stderr, /private-token-do-not-print/);
+  assert.match(fs.readFileSync(installer.config, 'utf8'), /^openai_base_url = "http:\/\/127\.0\.0\.1:\d+\/.+\/backend-api\/codex" # codex-claude-bridge$/m);
+  const plist = fs.readFileSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), 'utf8');
+  const servicePath = plist.match(/<key>PATH<\/key><string>([^<]*)<\/string>/)[1];
+  assert.equal(servicePath.split(':').includes(''), false, 'An empty PATH entry would search the working directory.');
 });
 
 async function isolatedAppMigration(t, { failBootstrap = false } = {}) {

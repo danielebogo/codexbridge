@@ -32,7 +32,7 @@ Claude Code does all the work: its own agent loop, tools, CLAUDE.md, skills and 
 
 - macOS (the installer uses a LaunchAgent; see [Other platforms](#other-platforms))
 - The **Codex** app (or Codex CLI), signed in with ChatGPT
-- At least one provider CLI installed and signed in: **Claude Code** (`claude auth login`), **Grok Build** (`grok`) or **Google Antigravity** (`agy login`).
+- A provider to answer: a signed-in CLI, **Claude Code** (`claude auth login`), **Grok Build** (`grok`) or **Google Antigravity** (`agy login`), or an API account you add afterwards in **Settings → Providers**.
 - For CLI setup, **Node.js 22.15+** (Node 20+ works too; the installer then turns off Codex's request compression, which older Node can't decode)
 
 ## macOS menu bar app (Apple Silicon)
@@ -106,7 +106,7 @@ git clone https://github.com/danielebogo/codexbridge.git && cd codexbridge && ba
 
 Already cloned? Run `bash ./scripts/install.sh` once from the checkout. Setup registers `codexbridge` in `~/.local/bin`, so subsequent commands work from any directory. The bridge discovers models automatically.
 
-Then **quit Codex completely (Cmd+Q) and reopen it**. Open the model picker: the detected Claude, Grok and Gemini models are listed after GPT. Pick one and send a message. Provider installation and login are prerequisites; setup reports a missing or logged-out CLI and can continue with another ready provider. If none is ready, it stops before changing the service or Codex route.
+Then **quit Codex completely (Cmd+Q) and reopen it**. Open the model picker: the detected Claude, Grok and Gemini models are listed after GPT. Pick one and send a message. Provider installation and login are prerequisites; setup reports a missing or logged-out CLI and can continue with another ready provider. If none is ready, setup still installs the bridge with no extra models and says so; sign in to a CLI and rerun it, or add an API account in **Settings → Providers**.
 
 The installer:
 

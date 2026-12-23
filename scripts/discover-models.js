@@ -323,9 +323,10 @@ async function discoverInstallation(configFile, port, options) {
   if (options.only) requireTurnedOn(installation.config, options.only.account);
   const results = await discoverProviders(installation.config, { credentialsDirectory: path.dirname(path.resolve(configFile)), ...options });
   if (options.only) return { installation, results: [wantedModels(options.only, results)] };
-  // Without any provider there is nothing to install, unless the user turned one off.
+  // Without any provider there is nothing to add, unless the user turned one off. Installing
+  // continues anyway, because the user can add an API account in the app afterwards.
   const isOff = connectionsFromConfig(installation.config).some(({ disabled, removed }) => disabled || removed);
-  if (!isOff && !results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok or Google Antigravity, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
+  if (!options.installing && !isOff && !results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok or Google Antigravity, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   return { installation, results };
 }
 
@@ -435,8 +436,9 @@ export function writeModelConfig(configFile, config) {
 
 async function main() {
   const [configFile, port, home] = process.argv.slice(2);
-  const result = await publishInstallation(configFile, Number(port), { home });
+  const result = await publishInstallation(configFile, Number(port), { home, installing: true });
   for (const warning of result.warnings) console.error(warning);
+  if (!result.providers.length) console.error('No provider is ready. Sign in to Claude Code, Grok or Google Antigravity and rerun the installer, or add an API account in Codex Bridge Settings → Providers.');
   for (const { provider, count } of result.providers) console.error(`${LABELS[provider]}: discovered ${count} models.`);
   process.stdout.write([...new Set(result.providers.map(({ executable }) => path.dirname(executable)))].join(path.delimiter));
 }

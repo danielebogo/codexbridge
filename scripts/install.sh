@@ -71,7 +71,8 @@ mkdir -p "$BRIDGE_HOME" "$(dirname "$PLIST")" "$(dirname "$LOG")"
 # --- LaunchAgent -------------------------------------------------------------
 KEEP_RUNNING=on
 if [ -f "$PLIST" ] && ! keeps_running "$PLIST"; then KEEP_RUNNING=off; fi
-SERVICE_PATH="$(dirname "$NODE"):$PROVIDER_PATHS:$HOME/.grok/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Without a ready provider PROVIDER_PATHS is empty, and an empty PATH entry would search the working directory.
+SERVICE_PATH="$(dirname "$NODE")${PROVIDER_PATHS:+:$PROVIDER_PATHS}:$HOME/.grok/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 "$NODE" --input-type=module - "$PLIST" "$LABEL" "$NODE" "$DIR/src/server.js" "$SERVICE_PATH" "$HOME" "$LOG" <<'JS'
 import fs from 'node:fs';
 const [file, label, node, server, servicePath, home, log] = process.argv.slice(2);

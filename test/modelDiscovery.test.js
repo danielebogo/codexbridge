@@ -182,6 +182,16 @@ test('test_discovery_noProviders_failsBeforeChangingConfiguration', async (t) =>
   assert.equal(fs.existsSync(f.configFile), false);
 });
 
+test('test_discovery_noProvidersWhileInstalling_preparesNoModels', async (t) => {
+  const f = fixture(t, []);
+
+  const result = await prepareInstallation(f.configFile, 18787, { ...f.options, installing: true });
+
+  assert.deepEqual(result.config.models, []);
+  assert.deepEqual(result.providers, []);
+  assert.match(result.warnings.join(' '), /Claude Code CLI not found/);
+});
+
 for (const data of [{ loggedIn: false }, { fail: true }, { malformed: true }, { models: [] }, { models: 'invalid' }, { models: [{}] }, { flood: true }, { hang: true }]) {
   test(`test_discovery_grokFailure_${Object.keys(data)[0]}_isBoundedAndPrivate`, async (t) => {
     const f = fixture(t, ['grok'], { grok: data });
