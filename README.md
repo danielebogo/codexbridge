@@ -1,20 +1,21 @@
 # Codex Bridge
 
-**Use Claude, Grok and Gemini models inside the OpenAI Codex app.** The installer detects your signed-in **Claude Code**, **Grok** and **Google Antigravity** CLIs and adds their model catalogs next to GPT. Pick a model and that chat runs through its local CLI using your existing login. GPT requests still use your ChatGPT login, through the local bridge.
+**Use Claude, Grok and Gemini models inside the OpenAI Codex app.** The installer detects your signed-in **Claude Code**, **Grok** and **Google Antigravity** CLIs and adds their model catalogs next to GPT. Pick a model and that chat runs through its local CLI using your existing login. You can also connect **NVIDIA NIM**, **OpenRouter** or another OpenAI-compatible API with your own key. GPT requests still use your ChatGPT login, through the local bridge.
 
 ```
 Codex app ──► 127.0.0.1:18787 ──┬─ GPT model    → chatgpt.com over WebSocket or HTTP (your ChatGPT login)
                                 ├─ Claude model → `claude -p` (your Claude login)
                                 ├─ Grok model   → `grok agent stdio` (your Grok login)
-                                └─ Gemini model → `agy acp` (your Google Antigravity login)
-                                                   └─ Codex's own tools, run by Codex (see below)
+                                ├─ Gemini model → `agy acp` (your Google Antigravity login)
+                                │                  └─ Codex's own tools, run by Codex (see below)
+                                └─ API model    → the account's endpoint (your API key)
 ```
 
 **How it works, in short:**
 
 1. The installer adds one line to `~/.codex/config.toml`, so Codex sends its model requests to a small local service instead of straight to OpenAI.
-2. The service adds the models available through your signed-in CLIs to the Codex model list.
-3. When you send a message, the service checks its model, including on an already-open WebSocket. GPT requests go on to OpenAI. Other model requests start the corresponding provider CLI.
+2. The service adds the models available through your signed-in CLIs, and the API models you choose, to the Codex model list.
+3. When you send a message, the service checks its model, including on an already-open WebSocket. GPT requests go on to OpenAI. CLI model requests start the corresponding provider CLI, and API model requests go to that account's endpoint with its key.
 4. The bridge translates provider output into Codex replies, reasoning and tool activity.
 5. Each Codex chat keeps its own provider session, so the next message carries on where the last one stopped.
 
@@ -41,16 +42,40 @@ Download the Apple Silicon DMG from [GitHub Releases](https://github.com/daniele
 
 Choose **Settings…** in the menu bar panel, or press ⌘, while the app is active, then open **Models**. **All** lists the models of every supported CLI you have installed and signed into; the refresh button reads them again. Use each switch to add, show or hide one model, and **Name in Codex** to change its name in the picker. Existing chats can keep using a hidden model's route. The bridge runs at login independently of the menu bar app, unless **Keep the bridge running** is off in **General**.
 
+### Providers
+
+**Settings → Providers** lists your accounts, grouped by how they are billed. Each one has a switch, its number of models in Codex, and its state: signed out, a refused key, no credit left, or its balance. Choose **Add Provider** (the **+** button) and pick how Codex Bridge reaches the models:
+
+- **Command-line tool** uses a CLI you're already signed in to, on your subscription and without an API key. You can add a separate Claude Code or Grok account; Codex Bridge opens its sign-in in Terminal and notices when it succeeds.
+- **Direct API** connects NVIDIA NIM or another OpenAI-compatible API with a key. NVIDIA's trial API may record prompts and responses, so avoid sending confidential code through it.
+- **OpenRouter** uses one key for models from many providers, billed from your OpenRouter credit.
+
+The last step tests the account and lists its models, and you choose the ones to add to Codex. An API key never appears in an argument, the log or `config.json`: the app passes it on standard input to the bridge, which keeps it in `~/.codex-claude-bridge/credentials.json`, readable only by you and excluded from Time Machine. Each key is bound to the address it was saved for. Open an account to see its models, turn it off, replace its API key or remove it. Removing an account deletes its key; its older chats get a clear message instead of reaching another account.
+
+Without any provider, installation still completes with no bridge models, and the panel offers **Add Provider**.
+
+### Usage and budget
+
+**Settings → Usage** shows tokens, cache reads and writes, and the estimated API cost for today, the last 7 or 30 days or this month, by account and by model. It reads counts the bridge records per day and route, never prompts, replies or keys. Subscription and free routes are included in the tokens but add no cost.
+
+Set a **monthly budget** for metered and credit routes. Codex Bridge notifies you at 50%, 80% and 100% of it and, if you choose **Turn off paid accounts**, pauses those accounts at 100% until you turn them on again in Providers. Spending starts again from zero on the first of each month.
+
 **Stop** asks for confirmation, stops the service and switches the managed Codex route back to ChatGPT's direct endpoint. Quit and reopen Codex to remove bridge models from its picker and use OpenAI directly. The bridge stays stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Start verifies the service, then restores the bridge route; quit and reopen Codex to load its models again. Stopping or restarting can interrupt active turns.
 
 ### Notifications
 
 Choose **Turn On** in **Settings → Notifications** to let Codex Bridge notify you while the menu bar app is open:
 
-- **New models.** The app reads the catalogs of installed providers a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
-- **Bridge not responding.** The app checks the bridge every minute and notifies you once after two failed checks in a row. A bridge you stopped yourself is not reported.
+- **New models discovered.** The app reads the catalogs of installed providers a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
+- **Update available**, once per version.
+- **Bridge stopped unexpectedly**, when it hasn't restarted on its own within about two minutes, and **Bridge not responding**, when it runs but fails two checks in a row. A bridge you stopped yourself is not reported.
+- **Disconnected from Codex**, when Codex's configuration no longer points to the bridge.
+- **Sign-in needed**, when an account with models in Codex is signed out. Checked every six hours.
+- **API account problems**, when a provider refuses the API key, runs out of credit or stops answering a request.
+- **Low credit**, when a dollar balance or an OpenRouter key's spending cap falls below the amount you set. Checked every ten minutes.
+- **Budget thresholds**, at 50%, 80% and 100% of the monthly budget set in Usage.
 
-You can turn off either notification in **Settings → Notifications**. The panel and the dot on the menu bar icon show the same information. Quitting the menu bar app ends these checks and leaves the bridge running.
+You can turn off each notification in **Settings → Notifications**. The panel and the dot on the menu bar icon show the same information. Quitting the menu bar app ends these checks and leaves the bridge running.
 
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
 
@@ -453,6 +478,11 @@ The bridge passes `--dangerously-skip-permissions` on both new and resumed turns
 - **Claude misses a message relayed from another desktop chat.** Earlier versions recognized collaboration mailbox items but ignored the desktop app's tool-output-shaped delivery during continuations, or cut it to a historical tool-output limit. Update/reload the bridge and verify the installed process changed. A real isolated Fable 5.1 test received the full synthetic delivery before a later marker, recalled its word on the next turn, and received it only once. Compare the actual Codex delivery with the native Claude transcript; a message recorded in Codex is not proof that it reached Claude, and successful delivery is not proof that the model obeyed it.
 - **Sending from a side chat fails with `sendRequest.bind is not a function`.** This is a separate Codex desktop bug, also observed with GPT: [openai/codex #51790](https://github.com/openai/codex/issues/51790). In desktop build 26.1002.52244, the parent-chat lookup binds a remote RPC method as though it were a local JavaScript function. The exact installed lookup reproduces the error with Cap'n Web 0.11.1; forwarding its arguments through a local callback fixes the isolated lookup. Already-loaded opening history bypasses that callback, so the same desktop build can work in one chat and fail in another; the introducing update has not been established. This does not establish an installed app repair or successful message delivery. Updating/restarting this Claude bridge cannot change that desktop callback. A native app repair must keep the archive manifest, enabled framework integrity seal and code signatures consistent; copying only a changed archive and plist is insufficient. Re-signing under another team can affect login, Computer Use and privacy grants, so qualify those separately before replacing the working app. Preserve the failed message and verify a delivery receipt after a repaired desktop build; repeated sends are not evidence of delivery, and a manually pasted request may already have reached the main chat.
 - **Uninstall leaves Codex pointing at the stopped bridge.** An older uninstaller failed to replace the config when removing its only line produced an empty file. Current versions remove that route even from a one-line config; other settings are preserved.
+- **"<account> has no API key."** The account's key is missing, or it was saved for another address than the one in `config.json`. Replace it in **Settings → Providers**, or with `pbpaste | codexbridge account key <id>`.
+- **"<account> refused its API key."** The provider returned 401 or 403. Replace the key in **Settings → Providers**; the account's models answer again at the next request.
+- **"<account> has run out of credit."** The provider returned 402. Add credit with the provider, then try again. Providers shows the balance where the provider reports one.
+- **"credentials.json can be read by other users."** The bridge refuses a key file that other users could read. Run `chmod 600 ~/.codex-claude-bridge/credentials.json`, then replace the keys it holds, since someone else may have read them.
+- **No bridge models after installing.** No CLI was signed in and no API account exists yet. Sign in to Claude Code, Grok or Google Antigravity and run the installer again, or choose **Add Provider** in the panel.
 - **Memory or process spikes.** The authenticated `/<private-token>/health` URL includes a `diagnostics` object; public `/health` reports liveness only. It reports Node RSS and heap, running, waiting and stopping Claude processes, and each process's thread, PID, state and ages. It also covers open WebSockets and their unsent bytes, clients still awaiting their first message (`unusedClients`), the serialized size of retained replay items, and state-file sizes and write counts. The log has one `lifecycle` line per process event: `spawn`, `handoff`, `resume`, `stop`, `signal`, `exit` with its reason and duration, `model-switch`, and `model-switch-kept-waiting`. Lines carry `turn=`, `thread=` and `pid=` for correlation, so `grep 'lifecycle' ~/Library/Logs/codex-claude-bridge.log` reconstructs who was alive when. A `resources` line appears at start and at most every 15 minutes while active. It also appears on a new RSS high (128 MiB steps), when a tool has waited 30 minutes, 2, 6 or 12 hours, and when a WebSocket send buffer exceeds 8 MiB. None of this records prompts, tool input or output, credentials, image data or file paths. A long `waiting` entry means Codex never returned that tool's result. Check the chat before stopping anything: a question or a long command can legitimately wait.
 - **Bridge resources in the app.** Settings › Advanced shows the bridge's CPU and memory, WebSocket queues, the running and waiting CLI processes, and the limits in force. The snapshot also carries `cpu.percent` (the bridge's share of one core since the previous read), `limits` and `providers`. That last field lists API accounts whose latest turn failed: `auth` for a refused key, `credits` for HTTP `402`, `unavailable` for no answer or a `5xx`. An account leaves the list at its next answered turn. **Export…** saves a report for bug reports with identifiers, counts and the last 500 log lines. Keys, the access token, account addresses and your home path are removed. Providers shows the balance left on OpenRouter and on custom endpoints at `api.deepseek.com`, `api.moonshot.ai`/`.cn`, `api.siliconflow.com`/`.cn`, `api.abliteration.ai`, `api.atlascloud.ai` and `ai-gateway.vercel.sh`, read with the account's own key the way [CodexBar](https://github.com/steipete/CodexBar) reads it. An OpenRouter key's spending cap is shown apart from the account balance. Low credit compares dollar balances and key caps with the amount set in Notifications. NVIDIA NIM has no credit to read, only rate limits.
 - **WebSocket send delays.** Check `diagnostics.websockets.toClient` for writes to local Codex and `toUpstream` for writes to the remote provider. Each direction reports the transport backlog (`bufferedBytes`), unsent frames from connection setup (`pendingBytes`), and the largest combined queue on any one socket (`maxQueuedBytes`). The original aggregate `websockets.bufferedBytes` still covers transport buffers only.
