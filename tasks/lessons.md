@@ -58,3 +58,6 @@
 - Attribute waiting CLI processes to specific terminal turn events before calling them abandoned. Measure socket traffic independently of open client counts and retain reconnection coverage when changing cancellation behavior.
 - Tie each tool wait to the current Codex turn ID. Revoke its watcher on resume and never inherit an old ID when a continuation omits it. Test capacity across transports while a tool is pending.
 - When draining a WebSocket handshake queue, enforce one byte cap across pending and in-flight data. Test already-decoded frames after pause and write failures that do not emit a close event.
+- Keep budget enforcement alive when a Settings view closes. Test overlapping reads with reversed completions, including a failed or cancelled newer read, and use the same local Gregorian days as the bridge.
+- Apply each account removal once. Replay a status with the same removal after a new sign-in starts, and verify that unrelated changes leave the new sign-in and current selection intact.
+- Track the submitted name separately from the live draft. Test external renames during focus and a user reverting the text while the previous save is in flight.
