@@ -16,10 +16,10 @@ function pricePerMillion(pricing) {
 }
 
 /**
- * Lists the models an API connection offers, from its OpenAI-compatible `/models`. Reading the
- * list costs nothing. A refused key is marked `signedOut`, so the app can ask for another one.
+ * Reads every entry of an API connection's OpenAI-compatible `/models`, before any filter. Reading
+ * the list costs nothing. A refused key is marked `signedOut`, so the app can ask for another one.
  */
-export async function listApiModels({ connection, apiKey, timeoutMs = 15_000 }) {
+export async function readApiCatalog({ connection, apiKey, timeoutMs = 15_000 }) {
   const { name } = connection;
   let response;
   try {
@@ -32,6 +32,12 @@ export async function listApiModels({ connection, apiKey, timeoutMs = 15_000 }) 
   let entries;
   try { entries = (await response.json())?.data; } catch { entries = null; }
   if (!Array.isArray(entries)) throw new Error(`${name} sent a model list the bridge could not read.`);
+  return entries;
+}
+
+/** The catalog entries that can work in Codex, as bridge models. */
+export function apiModelsFromCatalog(connection, entries) {
+  const { name } = connection;
   const models = new Map();
   for (const entry of entries) {
     if (typeof entry?.id !== 'string' || !entry.id.trim() || models.has(entry.id)) continue;
@@ -53,21 +59,25 @@ export async function listApiModels({ connection, apiKey, timeoutMs = 15_000 }) 
 /**
  * Proves an API key works where the model list answers anyone, as NVIDIA NIM's and OpenRouter's do.
  * OpenRouter reads its free key endpoint. NIM has none, so a one-token chat goes to a model the
- * account lists: the trial bills nothing but counts the request. Other endpoints already refused a
- * wrong key while listing, so they are not asked again. A refused key is marked `signedOut`.
+ * account lists in `listed`, its catalog's IDs before any filter: the trial bills nothing but counts
+ * the request. Other endpoints already refused a wrong key while listing, so they are not asked
+ * again. A refused key is marked `signedOut`; a reply without the provider's own shape fails.
  */
-export async function verifyApiKey({ connection, apiKey, models, timeoutMs = 15_000 }) {
+export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_000 }) {
   const { name } = connection;
   const { keyCheckPath, keyCheckModels } = providerRegistry[connection.provider] ?? {};
   let request;
   if (keyCheckPath) {
-    request = { method: 'GET', path: keyCheckPath };
+    request = { method: 'GET', path: keyCheckPath, accepts: (reply) => Boolean(reply?.data) && typeof reply.data === 'object' && !Array.isArray(reply.data) };
   } else if (keyCheckModels) {
-    const listed = new Set(models.map(({ model }) => model));
     // An unknown model is refused before the key is, so only a listed one can prove it.
-    const model = keyCheckModels.find((candidate) => listed.has(candidate));
+    const model = keyCheckModels.find((candidate) => listed.includes(candidate));
     if (!model) throw new Error(`Could not check ${name}'s API key: it lists none of the models used for the check. Update Codex Bridge.`);
-    request = { method: 'POST', path: '/chat/completions', body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 1, stream: false }) };
+    request = {
+      method: 'POST', path: '/chat/completions',
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 1, stream: false }),
+      accepts: (reply) => Array.isArray(reply?.choices),
+    };
   } else {
     return;
   }
@@ -78,11 +88,19 @@ export async function verifyApiKey({ connection, apiKey, models, timeoutMs = 15_
       headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json', ...(request.body ? { 'content-type': 'application/json' } : {}) },
       body: request.body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
     });
-    // Only the status matters; reading the reply frees the connection.
-    await response.arrayBuffer();
   } catch {
     throw new Error(`Could not reach ${name}. Check the connection and the address saved for it.`);
   }
-  if (response.status === 401 || response.status === 403) throw Object.assign(new Error(`${name} refused its API key. Replace the key in Codex Bridge.`), { signedOut: true });
-  if (!response.ok) throw new Error(`${name} could not check its API key (HTTP ${response.status}). Try again later.`);
+  // The status alone answers a refusal, so its body is neither awaited nor kept.
+  if (response.status === 401 || response.status === 403) {
+    response.body?.cancel().catch(() => {});
+    throw Object.assign(new Error(`${name} refused its API key. Replace the key in Codex Bridge.`), { signedOut: true });
+  }
+  if (!response.ok) {
+    response.body?.cancel().catch(() => {});
+    throw new Error(`${name} could not check its API key (HTTP ${response.status}). Try again later.`);
+  }
+  let reply;
+  try { reply = await response.json(); } catch { reply = null; }
+  if (!request.accepts(reply)) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
 }

@@ -120,9 +120,10 @@ try {
     }
     if (port !== Number(process.argv[3])) throw new Error('Codex points to a different bridge port. Run codexbridge doctor before migrating.');
   } else if (process.argv[2] === 'catalogs') {
-    // Metadata only, and never written back: new models stay out of the picker until the user adds them.
+    // Never written back: new models stay out of the picker until the user adds them. A named API
+    // account is the app's explicit check, so its key is proved too, for NVIDIA with a one-token chat.
     const account = process.argv[3];
-    const results = await discoverProviders(readConfig() ?? {}, { home, credentialsDirectory: directory, ...(account ? { only: { account } } : {}) });
+    const results = await discoverProviders(readConfig() ?? {}, { home, credentialsDirectory: directory, ...(account ? { only: { account }, verifyKey: true } : {}) });
     console.log(JSON.stringify({
       catalogs: results.filter((result) => result.models).map(({ provider, connection, models }) => ({
         provider,

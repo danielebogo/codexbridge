@@ -13,7 +13,7 @@ import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, 
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
-import { listApiModels, verifyApiKey } from '../src/apiModels.js';
+import { apiModelsFromCatalog, readApiCatalog, verifyApiKey } from '../src/apiModels.js';
 import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
@@ -263,7 +263,11 @@ function modelsForConnection({ id, name }, models) {
   return models.map((model) => ({ ...model, slug: routeSlug(id, model.model), displayName: `${model.displayName} (${name})`, connection: id }));
 }
 
-/** Reads an API account's catalog with the key saved in `options.credentialsDirectory`. */
+/**
+ * Reads an API account's catalog with the key saved in `options.credentialsDirectory`. With
+ * `options.verifyKey`, an explicit check from the app, it also proves the key where the catalog
+ * answers anyone; adding a model only reads the catalog.
+ */
 async function discoverApiAccount(connection, options) {
   const source = { provider: connection.provider, connection };
   let apiKey;
@@ -272,9 +276,9 @@ async function discoverApiAccount(connection, options) {
   if (!apiKey) return { ...source, warning: `${connection.name} has no API key. Add it with codexbridge account key ${connection.id}.`, reason: 'signedOut' };
   const timeout = options.timeoutMs ? { timeoutMs: options.timeoutMs } : {};
   try {
-    const models = await listApiModels({ connection, apiKey, ...timeout });
-    await verifyApiKey({ connection, apiKey, models, ...timeout });
-    return { ...source, models };
+    const entries = await readApiCatalog({ connection, apiKey, ...timeout });
+    if (options.verifyKey) await verifyApiKey({ connection, apiKey, listed: entries.map((entry) => entry?.id), ...timeout });
+    return { ...source, models: apiModelsFromCatalog(connection, entries) };
   } catch (error) { return { ...source, warning: error.message, reason: error.signedOut ? 'signedOut' : 'failed' }; }
 }
 
