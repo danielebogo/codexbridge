@@ -23,7 +23,7 @@ struct UsageBudgetCard: View {
                 ProgressView(value: min(spent / limit, 1))
                     .tint(spent >= limit ? .red : spent >= limit * 0.8 ? .orange : .accentColor)
                     .accessibilityValue(Self.shareDescription(spent: spent, limit: limit))
-                Text("You are notified at \(UsageBudget.thresholds.map { "\($0)%" }.formatted(.list(type: .and))).")
+                Text("You are notified at \(UsageBudget.thresholds.map { "\($0)%" }.formatted(.list(type: .and))). Estimated costs are checked every ten minutes while Codex Bridge is open.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Picker("At 100%", selection: $usage.budget.pausesPaidAccounts) {

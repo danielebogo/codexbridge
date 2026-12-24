@@ -18,6 +18,12 @@ if (ignoreStop) {
   process.on('SIGINT', () => {});
   process.on('SIGTERM', () => {});
 }
+/** Whether a value the test forbids, such as another route's API key, reached this process under any other name. */
+function hasForbiddenValue() {
+  const forbidden = process.env.FAKE_CLAUDE_FORBIDDEN;
+  if (!forbidden) return null;
+  return Object.entries(process.env).some(([name, value]) => name !== 'FAKE_CLAUDE_FORBIDDEN' && value?.includes(forbidden));
+}
 let stdin = '';
 process.stdin.on('data', (d) => (stdin += d));
 process.stdin.on('end', () => {
@@ -29,7 +35,7 @@ process.stdin.on('end', () => {
     const grandchild = spawn(process.execPath, ['-e', "process.on('SIGINT',()=>{});process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' });
     grandchildPid = grandchild.pid;
   }
-  if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, sid, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, hasApiKey: 'ANTHROPIC_API_KEY' in process.env, pid: process.pid, grandchildPid }) + '\n');
+  if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, sid, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasForbiddenValue: hasForbiddenValue(), pid: process.pid, grandchildPid }) + '\n');
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 
   if (args.includes('/compact') || stdin.startsWith('/compact ')) {

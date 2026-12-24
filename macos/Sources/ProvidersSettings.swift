@@ -69,7 +69,7 @@ struct ProvidersSettings: View {
                 }
             }
             group(.cli, title: "Command-line tools", detail: "Uses your existing subscriptions")
-            group(.api, title: "Direct API", detail: "Billed per token")
+            group(.api, title: "Direct API", detail: "Uses an API key")
             group(.openRouter, title: "OpenRouter", detail: "Billed from OpenRouter credit")
         }
         .formStyle(.grouped)

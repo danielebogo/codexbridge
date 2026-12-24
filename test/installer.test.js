@@ -297,7 +297,7 @@ function install022(installer) {
   return { bridgeHome, token };
 }
 
-test('test_installer_over022Installation_keepsTheRouteAndModelChoices', async (t) => {
+test('test_installer_over022Installation_keepsTheRouteAndRestoresDiscoveredModels', async (t) => {
   const installer = await isolatedInstaller(t, 'valid', ['claude', 'grok', 'agy']);
   const { bridgeHome, token } = install022(installer);
 

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-api-routes-'));
@@ -27,7 +28,7 @@ const { saveCredential } = await import('../src/credentials.js');
 const { localDay, readUsage } = await import('../src/usageStore.js');
 
 const apiKey = 'sk-test-0123456789abcdef';
-const fakeClaude = new URL('./fixtures/fake-claude.js', import.meta.url).pathname;
+const fakeClaude = fileURLToPath(new URL('./fixtures/fake-claude.js', import.meta.url));
 const claudeLog = path.join(tmp, 'claude.log');
 const shellTool = { type: 'function', name: 'exec_command', description: 'Run a command.', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } };
 const userTurn = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
@@ -87,9 +88,9 @@ after(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function postTurn(body) {
+function postTurn(body, signal) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: securePath('/backend-api/codex/responses'), method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path: securePath('/backend-api/codex/responses'), method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, signal }, (res) => {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => resolve(data.split('\n\n').filter((block) => block.includes('data: ')).map((block) => JSON.parse(block.slice(block.indexOf('data: ') + 6)))));
@@ -239,27 +240,33 @@ test('test_cliAndApiTurns_atTheSameTime_eachUsesOnlyItsOwnRoute', async (t) => {
   providerRequests = [];
   providerReplies = [[{ choices: [{ index: 0, delta: { content: 'Hello from Lab' } }] }]];
   const release = path.join(tmp, 'release-cli-turn');
-  Object.assign(process.env, { FAKE_CLAUDE_SCENARIO: 'hold-native', FAKE_CLAUDE_HOLD_FILE: release, FAKE_CLAUDE_LOG: claudeLog });
-  t.after(() => {
+  const names = ['FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_HOLD_FILE', 'FAKE_CLAUDE_LOG', 'FAKE_CLAUDE_FORBIDDEN'];
+  Object.assign(process.env, { FAKE_CLAUDE_SCENARIO: 'hold-native', FAKE_CLAUDE_HOLD_FILE: release, FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_FORBIDDEN: apiKey });
+  t.after(() => { for (const name of names) delete process.env[name]; });
+  // Turns that wait for each other fail here instead of holding the suite.
+  const deadline = AbortSignal.timeout(10_000);
+  const cliTurn = postTurn({ model: 'claude-test', instructions: 'Be brief.', input: [userTurn('Hi Claude')], tools: [shellTool], stream: true }, deadline);
+  let apiEvents;
+  try {
+    for (let waited = 0; !fs.existsSync(claudeLog) && waited < 5000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(fs.existsSync(claudeLog), 'The CLI turn never started.');
+    apiEvents = await postTurn({ model: 'lab--model', instructions: 'Be brief.', input: [userTurn('Hi Lab')], tools: [shellTool], stream: true }, deadline);
+  } finally {
     fs.writeFileSync(release, '');
-    for (const name of ['FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_HOLD_FILE', 'FAKE_CLAUDE_LOG']) delete process.env[name];
-  });
-  const cliTurn = postTurn({ model: 'claude-test', instructions: 'Be brief.', input: [userTurn('Hi Claude')], tools: [shellTool], stream: true });
-  for (let waited = 0; !fs.existsSync(claudeLog) && waited < 5000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.ok(fs.existsSync(claudeLog), 'The CLI turn never started.');
-
-  const apiEvents = await postTurn({ model: 'lab--model', instructions: 'Be brief.', input: [userTurn('Hi Lab')], tools: [shellTool], stream: true });
-  fs.writeFileSync(release, '');
+  }
   const cliEvents = await cliTurn;
 
   assert.equal(apiEvents.find((event) => event.type === 'response.completed').response.output.at(-1).content[0].text, 'Hello from Lab');
   assert.equal(providerRequests.length, 1);
   assert.equal(providerRequests[0].headers.authorization, `Bearer ${apiKey}`);
+  assert.equal(providerRequests[0].body.model, 'vendor/model');
+  assert.match(JSON.stringify(providerRequests[0].body), /Hi Lab/);
   assert.doesNotMatch(JSON.stringify(providerRequests[0].body), /Hi Claude/);
   assert.ok(cliEvents.some((event) => event.type === 'response.completed'));
   const [spawned, ...others] = fs.readFileSync(claudeLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(others.length, 0);
   assert.equal(spawned.hasApiKey, false);
+  assert.equal(spawned.hasForbiddenValue, false);
   assert.match(spawned.stdin, /Hi Claude/);
   assert.doesNotMatch(spawned.stdin + spawned.args.join(' '), new RegExp(`Hi Lab|${apiKey}`));
 });

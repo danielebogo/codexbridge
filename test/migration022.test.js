@@ -13,12 +13,16 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
+// The app's service check probes the configured port: a listener the test owns keeps it off the installed bridge.
+const serviceListener = http.createServer((req, res) => { res.statusCode = 404; res.end(); });
+await new Promise((resolve) => serviceListener.listen(0, '127.0.0.1', resolve));
 const userHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-migration-022-'));
 const directory = path.join(userHome, '.codex-claude-bridge');
 fs.mkdirSync(directory, { mode: 0o700 });
 fs.writeFileSync(
   path.join(directory, 'config.json'),
-  fs.readFileSync(new URL('./fixtures/config-0.2.2.json', import.meta.url), 'utf8').replaceAll('BIN', path.join(userHome, 'bin')),
+  fs.readFileSync(new URL('./fixtures/config-0.2.2.json', import.meta.url), 'utf8').replaceAll('BIN', path.join(userHome, 'bin'))
+    .replace('"port": 18787', `"port": ${serviceListener.address().port}`),
   { mode: 0o600 },
 );
 const token = 'c'.repeat(64);
@@ -33,7 +37,10 @@ const pickerOf022 = [
   ['claude-opus-5-5', false], ['claude-fable-5-2', false], ['claude-fable-5-1', false], ['grok-4.7', true], ['gemini-4-hydrogen', false],
 ];
 
-test.after(() => fs.rmSync(userHome, { recursive: true, force: true }));
+test.after(async () => {
+  await new Promise((resolve) => serviceListener.close(resolve));
+  fs.rmSync(userHome, { recursive: true, force: true });
+});
 
 test('test_appState_022Installation_describesTheSamePickerAndProviderLogins', async () => {
   const { stdout } = await run(process.execPath, [appState], { env: { HOME: userHome, PATH: process.env.PATH } });

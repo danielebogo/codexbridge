@@ -44,7 +44,7 @@ Choose **Settings…** in the menu bar panel, or press ⌘, while the app is act
 
 ### Providers
 
-**Settings → Providers** lists your accounts, grouped by how they are billed. Each one has a switch, its number of models in Codex, and its state: signed out, a refused key, no credit left, or its balance. Choose **Add Provider** (the **+** button) and pick how Codex Bridge reaches the models:
+**Settings → Providers** lists your accounts, grouped by how Codex Bridge reaches them. Each one has a switch, its number of models in Codex, and its state: signed out, a refused key, no credit left, or its balance. Choose **Add Provider** (the **+** button) and pick how Codex Bridge reaches the models:
 
 - **Command-line tool** uses a CLI you're already signed in to, on your subscription and without an API key. You can add a separate Claude Code or Grok account; Codex Bridge opens its sign-in in Terminal and notices when it succeeds.
 - **Direct API** connects NVIDIA NIM or another OpenAI-compatible API with a key. NVIDIA's trial API may record prompts and responses, so avoid sending confidential code through it.
@@ -58,7 +58,7 @@ Without any provider, installation still completes with no bridge models, and th
 
 **Settings → Usage** shows tokens, cache reads and writes, and the estimated API cost for today, the last 7 or 30 days or this month, by account and by model. It reads counts the bridge records per day and route, never prompts, replies or keys. Subscription and free routes are included in the tokens but add no cost.
 
-Set a **monthly budget** for metered and credit routes. Codex Bridge notifies you at 50%, 80% and 100% of it and, if you choose **Turn off paid accounts**, pauses those accounts at 100% until you turn them on again in Providers. Spending starts again from zero on the first of each month.
+Set a **monthly budget** for metered and credit routes. Codex Bridge notifies you at 50%, 80% and 100% of it and, if you choose **Turn off paid accounts**, pauses those accounts at 100% until you turn them on again in Providers. Spending starts again from zero on the first of each month. The budget uses estimated costs and is checked every ten minutes while the menu bar app is open, so spending can pass it between two checks or while the app is closed. When one check passes several thresholds, you get only the highest.
 
 **Stop** asks for confirmation, stops the service and switches the managed Codex route back to ChatGPT's direct endpoint. Quit and reopen Codex to remove bridge models from its picker and use OpenAI directly. The bridge stays stopped through app relaunches, logins and app updates until you choose **Start Bridge**. Start verifies the service, then restores the bridge route; quit and reopen Codex to load its models again. Stopping or restarting can interrupt active turns.
 
@@ -66,7 +66,7 @@ Set a **monthly budget** for metered and credit routes. Codex Bridge notifies yo
 
 Choose **Turn On** in **Settings → Notifications** to let Codex Bridge notify you while the menu bar app is open:
 
-- **New models discovered.** The app reads the catalogs of installed providers a minute after it opens and then every six hours. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
+- **New models discovered.** The app reads the catalogs of installed CLIs a minute after it opens and then every six hours. An API account lists its models only when you refresh it in **Settings → Models**. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
 - **Update available**, once per version.
 - **Bridge stopped unexpectedly**, when it hasn't restarted on its own within about two minutes, and **Bridge not responding**, when it runs but fails two checks in a row. A bridge you stopped yourself is not reported.
 - **Disconnected from Codex**, when Codex's configuration no longer points to the bridge.
@@ -75,7 +75,7 @@ Choose **Turn On** in **Settings → Notifications** to let Codex Bridge notify 
 - **Low credit**, when a dollar balance or an OpenRouter key's spending cap falls below the amount you set. Checked every ten minutes.
 - **Budget thresholds**, at 50%, 80% and 100% of the monthly budget set in Usage.
 
-You can turn off each notification in **Settings → Notifications**. The panel and the dot on the menu bar icon show the same information. Quitting the menu bar app ends these checks and leaves the bridge running.
+You can turn off each notification in **Settings → Notifications**. The panel shows the same information. The dot on the menu bar icon marks a bridge that stopped or is not responding, an update and new models. Quitting the menu bar app ends these checks and leaves the bridge running.
 
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
 
