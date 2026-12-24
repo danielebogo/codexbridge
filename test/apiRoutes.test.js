@@ -82,9 +82,11 @@ before(async () => {
   port = bridge.server.address().port;
 });
 
-after(() => {
-  bridge.server.close();
-  provider.close();
+after(async () => {
+  for (const server of [bridge.server, provider]) server.closeAllConnections();
+  await Promise.all([bridge.server, provider].map((server) => new Promise((resolve) => server.close(resolve))));
+  // A usage write still in flight would otherwise rename into a deleted folder.
+  await bridge.usage.flush();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -246,15 +248,16 @@ test('test_cliAndApiTurns_atTheSameTime_eachUsesOnlyItsOwnRoute', async (t) => {
   // Turns that wait for each other fail here instead of holding the suite.
   const deadline = AbortSignal.timeout(10_000);
   const cliTurn = postTurn({ model: 'claude-test', instructions: 'Be brief.', input: [userTurn('Hi Claude')], tools: [shellTool], stream: true }, deadline);
-  let apiEvents;
-  try {
+  const apiTurn = (async () => {
     for (let waited = 0; !fs.existsSync(claudeLog) && waited < 5000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(fs.existsSync(claudeLog), 'The CLI turn never started.');
-    apiEvents = await postTurn({ model: 'lab--model', instructions: 'Be brief.', input: [userTurn('Hi Lab')], tools: [shellTool], stream: true }, deadline);
-  } finally {
-    fs.writeFileSync(release, '');
-  }
-  const cliEvents = await cliTurn;
+    return postTurn({ model: 'lab--model', instructions: 'Be brief.', input: [userTurn('Hi Lab')], tools: [shellTool], stream: true }, deadline);
+  })().finally(() => fs.writeFileSync(release, ''));
+  // Both turns end before the test does, so a failure leaves no request behind.
+  const [api, cli] = await Promise.allSettled([apiTurn, cliTurn]);
+  if (api.status === 'rejected') throw api.reason;
+  if (cli.status === 'rejected') throw cli.reason;
+  const [apiEvents, cliEvents] = [api.value, cli.value];
 
   assert.equal(apiEvents.find((event) => event.type === 'response.completed').response.output.at(-1).content[0].text, 'Hello from Lab');
   assert.equal(providerRequests.length, 1);

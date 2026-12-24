@@ -66,7 +66,7 @@ Set a **monthly budget** for metered and credit routes. Codex Bridge notifies yo
 
 Choose **Turn On** in **Settings → Notifications** to let Codex Bridge notify you while the menu bar app is open:
 
-- **New models discovered.** The app reads the catalogs of installed CLIs a minute after it opens and then every six hours. An API account lists its models only when you refresh it in **Settings → Models**. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
+- **New models discovered.** The app reads the catalogs of installed CLIs a minute after it opens and then every six hours. API accounts are not checked on this schedule. Their catalog is read when you test or check the connection, or when you choose the account in **Settings → Models** and refresh. A provider's first catalog sets the baseline. Later additions arrive in one notification that opens them in **Settings → Models**, where you turn on the ones you want. These checks read metadata only and change no settings.
 - **Update available**, once per version.
 - **Bridge stopped unexpectedly**, when it hasn't restarted on its own within about two minutes, and **Bridge not responding**, when it runs but fails two checks in a row. A bridge you stopped yourself is not reported.
 - **Disconnected from Codex**, when Codex's configuration no longer points to the bridge.
@@ -75,7 +75,7 @@ Choose **Turn On** in **Settings → Notifications** to let Codex Bridge notify 
 - **Low credit**, when a dollar balance or an OpenRouter key's spending cap falls below the amount you set. Checked every ten minutes.
 - **Budget thresholds**, at 50%, 80% and 100% of the monthly budget set in Usage.
 
-You can turn off each notification in **Settings → Notifications**. The panel shows the same information. The dot on the menu bar icon marks a bridge that stopped or is not responding, an update and new models. Quitting the menu bar app ends these checks and leaves the bridge running.
+You can turn off each notification in **Settings → Notifications**. The panel and the dot on the menu bar icon mark a bridge that stopped or is not responding, an update and new models. Quitting the menu bar app ends these checks and leaves the bridge running.
 
 The Apple Silicon build bundles Node and the bridge dependencies. To build a locally signed DMG from source, run `bash macos/package.sh` with Xcode, FlowDeck and npm installed. The script writes the image to `macos/dist/`.
 
