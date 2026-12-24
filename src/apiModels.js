@@ -56,6 +56,11 @@ export function apiModelsFromCatalog(connection, entries) {
   return [...models.values()];
 }
 
+/** Whether `value` is a plain JSON object. */
+function isObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
  * Proves an API key works where the model list answers anyone, as NVIDIA NIM's and OpenRouter's do.
  * OpenRouter reads its free key endpoint. NIM has none, so a one-token chat goes to a model the
@@ -68,7 +73,8 @@ export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_
   const { keyCheckPath, keyCheckModels } = providerRegistry[connection.provider] ?? {};
   let request;
   if (keyCheckPath) {
-    request = { method: 'GET', path: keyCheckPath, accepts: (reply) => Boolean(reply?.data) && typeof reply.data === 'object' && !Array.isArray(reply.data) };
+    // OpenRouter describes the key it was given; anything else did not come from that endpoint.
+    request = { method: 'GET', path: keyCheckPath, accepts: (reply) => isObject(reply?.data) && typeof reply.data.label === 'string' && typeof reply.data.usage === 'number' };
   } else if (keyCheckModels) {
     // An unknown model is refused before the key is, so only a listed one can prove it.
     const model = keyCheckModels.find((candidate) => listed.includes(candidate));
@@ -76,7 +82,8 @@ export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_
     request = {
       method: 'POST', path: '/chat/completions',
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 1, stream: false }),
-      accepts: (reply) => Array.isArray(reply?.choices),
+      // One token can end the reply before any text, so the message may be empty.
+      accepts: (reply) => Array.isArray(reply?.choices) && isObject(reply.choices[0]) && isObject(reply.choices[0].message),
     };
   } else {
     return;
@@ -102,5 +109,5 @@ export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_
   }
   let reply;
   try { reply = await response.json(); } catch { reply = null; }
-  if (!request.accepts(reply)) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
+  if (!isObject(reply) || reply.error !== undefined || !request.accepts(reply)) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
 }

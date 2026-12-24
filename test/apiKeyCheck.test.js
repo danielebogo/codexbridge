@@ -110,13 +110,17 @@ test('test_verifyApiKey_openRouterRefusedKey_isMarkedSignedOut', async (t) => {
 });
 
 test('test_verifyApiKey_successStatusWithoutTheExpectedReply_fails', async (t) => {
-  const replies = [
+  const shared = [
     json(200, { error: { message: 'Request failed' } }),
     (res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html>Sign in</html>'); },
     (res) => { res.writeHead(204); res.end(); },
   ];
-  for (const [connection, name] of [[nim, 'NVIDIA Live'], [openRouter, 'OpenRouter Live']]) {
-    for (const reply of replies) {
+  const own = {
+    nim: [json(200, { ...chatReply, error: { message: 'Invalid key' } }), json(200, { choices: [] }), json(200, { choices: [null] })],
+    openRouter: [json(200, { ...keyReply, error: { message: 'Invalid key' } }), json(200, { data: {} }), json(200, { data: { error: 'refused' } })],
+  };
+  for (const [connection, name, replies] of [[nim, 'NVIDIA Live', own.nim], [openRouter, 'OpenRouter Live', own.openRouter]]) {
+    for (const reply of [...shared, ...replies]) {
       const server = await endpoint(t, reply);
 
       const error = await failure(verifyApiKey({ connection: connection(server.baseUrl), apiKey, listed }));
@@ -125,6 +129,14 @@ test('test_verifyApiKey_successStatusWithoutTheExpectedReply_fails', async (t) =
       assert.equal(error.message, `${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
     }
   }
+});
+
+test('test_verifyApiKey_nimChoiceCutAtOneToken_acceptsAnEmptyMessage', async (t) => {
+  const server = await endpoint(t, json(200, { choices: [{ index: 0, message: { role: 'assistant', content: null }, finish_reason: 'length' }] }));
+
+  await verifyApiKey({ connection: nim(server.baseUrl), apiKey, listed });
+
+  assert.equal(server.requests.length, 1);
 });
 
 test('test_verifyApiKey_customEndpoint_asksNothing', async (t) => {
