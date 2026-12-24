@@ -193,6 +193,8 @@ test('a GPT agent turn in the same chat stops the Claude process still waiting f
   assert.equal(switched.status, 200);
   assert.equal(upstreamRequests.length, 1, 'the GPT turn still reaches OpenAI');
   await waitFor(() => !alive(handoff.pid), 4000, 'the abandoned Claude process to exit');
+  // The exit is logged after the counters change, once the bridge sees the process close, which can follow the PID's end.
+  await waitFor(() => logLines.some((line) => line.includes('lifecycle exit') && line.includes(`pid=${handoff.pid}`) && line.includes('reason=gpt-switch')), 2000, 'the exit to be logged');
   await waitFor(async () => (await health()).claude.waiting === before.claude.waiting, 2000, 'the waiting count to drop');
   const after = await health();
   assert.equal(after.claude.running, before.claude.running);
@@ -200,8 +202,6 @@ test('a GPT agent turn in the same chat stops the Claude process still waiting f
   assert.equal(after.claude.totals.cancelled, before.claude.totals.cancelled + 1);
   assert.equal(after.claude.totals.exited, after.claude.totals.spawned, 'every spawned process was counted out exactly once');
   assert.ok(logLines.some((line) => line.includes('lifecycle model-switch') && line.includes(`thread=${thread}`) && line.includes('route=http')));
-  // The exit is logged once the bridge sees the process close, which can follow the PID's end.
-  await waitFor(() => logLines.some((line) => line.includes('lifecycle exit') && line.includes(`pid=${handoff.pid}`) && line.includes('reason=gpt-switch')), 2000, 'the exit to be logged');
 });
 
 test('an API model turn in the same chat stops the Claude process still waiting for its Codex tool result', async () => {
@@ -216,10 +216,10 @@ test('an API model turn in the same chat stops the Claude process still waiting 
   assert.equal(switched.status, 200);
   assert.deepEqual(upstreamRequests.map(({ url }) => url), ['/v1/chat/completions'], 'the API turn still reaches its provider');
   await waitFor(() => !alive(handoff.pid), 4000, 'the abandoned Claude process to exit');
+  // The exit is logged after the counters change, once the bridge sees the process close, which can follow the PID's end.
+  await waitFor(() => logLines.some((line) => line.includes('lifecycle exit') && line.includes(`pid=${handoff.pid}`) && line.includes('reason=model-switch')), 2000, 'the exit to be logged');
   await waitFor(async () => (await health()).claude.waiting === before.claude.waiting, 2000, 'the waiting count to drop');
   assert.ok(logLines.some((line) => line.includes('lifecycle model-switch') && line.includes(`thread=${thread}`) && line.includes('route=api')));
-  // The exit is logged once the bridge sees the process close, which can follow the PID's end.
-  await waitFor(() => logLines.some((line) => line.includes('lifecycle exit') && line.includes(`pid=${handoff.pid}`) && line.includes('reason=model-switch')), 2000, 'the exit to be logged');
 });
 
 test('GPT traffic in other chats, housekeeping, prewarms, auxiliary calls and unidentified requests leave a waiting tool alone', async () => {
