@@ -1,7 +1,8 @@
 // Lists the models of an OpenAI-compatible API, for discovery. Kept apart from the turn adapter,
 // so that reading a catalog loads nothing that runs turns.
-// Failure modes: an endpoint that is down, a refused key, a redirect, and a list that is not
-// a catalog. Errors never quote the key.
+// Failure modes: an endpoint that is down, a refused key, a redirect, a list that is not
+// a catalog, and a list that answers anyone, so it cannot prove the key. Errors never quote the key.
+import { providerRegistry } from './providerRegistry.js';
 
 /** Dollars per million input and output tokens, from OpenRouter's dollars per token, or null when unknown. */
 function pricePerMillion(pricing) {
@@ -47,4 +48,41 @@ export async function listApiModels({ connection, apiKey, timeoutMs = 15_000 }) 
   }
   if (!models.size) throw new Error(`${name} lists no models.`);
   return [...models.values()];
+}
+
+/**
+ * Proves an API key works where the model list answers anyone, as NVIDIA NIM's and OpenRouter's do.
+ * OpenRouter reads its free key endpoint. NIM has none, so a one-token chat goes to a model the
+ * account lists: the trial bills nothing but counts the request. Other endpoints already refused a
+ * wrong key while listing, so they are not asked again. A refused key is marked `signedOut`.
+ */
+export async function verifyApiKey({ connection, apiKey, models, timeoutMs = 15_000 }) {
+  const { name } = connection;
+  const { keyCheckPath, keyCheckModels } = providerRegistry[connection.provider] ?? {};
+  let request;
+  if (keyCheckPath) {
+    request = { method: 'GET', path: keyCheckPath };
+  } else if (keyCheckModels) {
+    const listed = new Set(models.map(({ model }) => model));
+    // An unknown model is refused before the key is, so only a listed one can prove it.
+    const model = keyCheckModels.find((candidate) => listed.has(candidate));
+    if (!model) throw new Error(`Could not check ${name}'s API key: it lists none of the models used for the check. Update Codex Bridge.`);
+    request = { method: 'POST', path: '/chat/completions', body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hi' }], max_tokens: 1, stream: false }) };
+  } else {
+    return;
+  }
+  let response;
+  try {
+    response = await fetch(`${connection.baseUrl}${request.path}`, {
+      method: request.method,
+      headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json', ...(request.body ? { 'content-type': 'application/json' } : {}) },
+      body: request.body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+    });
+    // Only the status matters; reading the reply frees the connection.
+    await response.arrayBuffer();
+  } catch {
+    throw new Error(`Could not reach ${name}. Check the connection and the address saved for it.`);
+  }
+  if (response.status === 401 || response.status === 403) throw Object.assign(new Error(`${name} refused its API key. Replace the key in Codex Bridge.`), { signedOut: true });
+  if (!response.ok) throw new Error(`${name} could not check its API key (HTTP ${response.status}). Try again later.`);
 }

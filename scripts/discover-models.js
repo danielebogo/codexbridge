@@ -13,7 +13,7 @@ import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, 
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
-import { listApiModels } from '../src/apiModels.js';
+import { listApiModels, verifyApiKey } from '../src/apiModels.js';
 import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
@@ -270,8 +270,12 @@ async function discoverApiAccount(connection, options) {
   try { apiKey = readCredential(options.credentialsDirectory, connection); }
   catch (error) { return { ...source, warning: error.message, reason: 'failed' }; }
   if (!apiKey) return { ...source, warning: `${connection.name} has no API key. Add it with codexbridge account key ${connection.id}.`, reason: 'signedOut' };
-  try { return { ...source, models: await listApiModels({ connection, apiKey, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) }) }; }
-  catch (error) { return { ...source, warning: error.message, reason: error.signedOut ? 'signedOut' : 'failed' }; }
+  const timeout = options.timeoutMs ? { timeoutMs: options.timeoutMs } : {};
+  try {
+    const models = await listApiModels({ connection, apiKey, ...timeout });
+    await verifyApiKey({ connection, apiKey, models, ...timeout });
+    return { ...source, models };
+  } catch (error) { return { ...source, warning: error.message, reason: error.signedOut ? 'signedOut' : 'failed' }; }
 }
 
 /**

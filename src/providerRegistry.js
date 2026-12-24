@@ -11,6 +11,9 @@ export const BILLING_TYPES = Object.freeze(['subscription', 'metered', 'credits'
  * - accountVariable: environment variable that points the CLI at a separate login directory.
  * - defaultEfforts: levels offered when the model's own list is unknown.
  * - nativeFork: whether the CLI can branch a session without changing its parent.
+ * - keyCheckPath: a free endpoint that refuses a wrong key, where the model list answers anyone.
+ * - keyCheckModels: chat models, in order of preference, that prove a key with a one-token chat when
+ *   the provider has no such endpoint.
  */
 export const providerRegistry = Object.freeze({
   claude: Object.freeze({
@@ -37,10 +40,13 @@ export const providerRegistry = Object.freeze({
   nim: Object.freeze({
     label: 'NVIDIA NIM', method: 'api', billing: 'free', baseUrl: 'https://integrate.api.nvidia.com/v1',
     defaultEfforts: Object.freeze([]), nativeFork: false, inputModalities: Object.freeze(['text']),
+    // NIM lists models it does not serve, so only one seen answering a chat belongs here.
+    keyCheckModels: Object.freeze(['nvidia/nemotron-3.5-lightning-30b-a3b']),
   }),
   openrouter: Object.freeze({
     label: 'OpenRouter', method: 'openrouter', billing: 'credits', baseUrl: 'https://openrouter.ai/api/v1',
     defaultEfforts: Object.freeze([]), nativeFork: false, inputModalities: Object.freeze(['text']),
+    keyCheckPath: '/key',
   }),
   custom: Object.freeze({
     label: 'Custom endpoint', method: 'api', billing: 'metered',
