@@ -41,7 +41,8 @@ async function fixture(t, overrides = {}, { delayUpgrade = false } = {}) {
   });
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const state = new State(path.join(home, `${Math.random()}.json`));
-  const { server } = createBridge({ ...DEFAULTS, localAuth: auth, logLevel: 'error', claudePath: '/no-claude-must-be-started', upstream: `http://127.0.0.1:${upstream.address().port}/backend-api/codex`, ...overrides }, state);
+  const bridge = createBridge({ ...DEFAULTS, localAuth: auth, logLevel: 'error', claudePath: '/no-claude-must-be-started', upstream: `http://127.0.0.1:${upstream.address().port}/backend-api/codex`, ...overrides }, state);
+  const { server } = bridge;
   const bridgeSockets = new Set();
   server.on('connection', (socket) => { bridgeSockets.add(socket); socket.once('close', () => bridgeSockets.delete(socket)); });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -55,6 +56,8 @@ async function fixture(t, overrides = {}, { delayUpgrade = false } = {}) {
     await Promise.all([new Promise((r) => server.close(r)), new Promise((r) => upstream.close(r))]);
     clearTimeout(state.timer);
     clearTimeout(state.catalogTimer);
+    // A usage write still in flight would otherwise rename into the folder the suite deletes.
+    await bridge.usage.flush();
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
   return { server, requests, origin, url: `${origin}/${auth.token}/backend-api/codex`, ws: (suffix = '') => new WebSocket(`${origin.replace('http:', 'ws:')}/${auth.token}/backend-api/codex/responses${suffix}`) };

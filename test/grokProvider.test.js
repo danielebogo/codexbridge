@@ -61,6 +61,8 @@ async function setup(t, additionalModels = []) {
     bridge.server.closeAllConnections(); upstream.closeAllConnections();
     await Promise.all([new Promise((r) => bridge.server.close(r)), new Promise((r) => upstream.close(r))]);
     clearTimeout(state.timer); clearTimeout(state.catalogTimer);
+    // A usage write still in flight would otherwise rename into a deleted folder.
+    await bridge.usage.flush();
     fs.rmSync(directory, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${bridge.server.address().port}/${localAuth.token}/backend-api/codex`;
