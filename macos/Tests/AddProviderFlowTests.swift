@@ -51,8 +51,8 @@ struct AddProviderFlowTests {
     @Test func test_load_nothingChosenYet_onlyListsProvidersAndTools() async {
         await flow.load()
 
-        #expect(flow.providers?.count == 9)
-        #expect(flow.tools?.count == 3)
+        #expect(flow.providers?.count == 10)
+        #expect(flow.tools?.count == 4)
         #expect(flow.choice == nil)
         #expect(flow.account == nil)
         #expect(fixture.commands.isEmpty)
@@ -320,6 +320,38 @@ struct AddProviderFlowTests {
         #expect(fixture.accountCommands == [["add", "claude", "Claude API", "--api-key"]])
         #expect(fixture.inputs == ["sk-ant-test-key"])
         #expect(flow.isConnected)
+    }
+
+    @Test func test_connect_copilotWithAToken_passesItsHost() async {
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        await flow.connect(withKey: true)
+        #expect(flow.missingDetail == "Enter the token first.")
+        flow.apiBaseUrl = " acme.ghe.com "
+        flow.apiKey = "ghp_classic"
+        #expect(flow.keyRefusal != nil)
+        #expect(!flow.canConnectApi)
+        flow.apiKey = "github_pat_test"
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "copilot", "Copilot token", "acme.ghe.com", "--api-key"]])
+        #expect(fixture.inputs == ["github_pat_test"])
+        #expect(flow.isConnected)
+    }
+
+    @Test func test_apiBaseUrl_changedAfterATestOnTheUsualHost_asksForTheTokenAgain() async {
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        await flow.connect(withKey: true)
+        flow.apiKey = "github_pat_test"
+        await flow.connectApi()
+        #expect(fixture.accountCommands == [["add", "copilot", "Copilot token", "--api-key"]])
+
+        flow.apiBaseUrl = "acme.ghe.com"
+
+        #expect(flow.apiKey.isEmpty)
+        #expect(!flow.isConnected)
     }
 
     @Test func test_connect_backToTheSubscription_removesTheKeyedAccount() async {

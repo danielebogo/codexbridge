@@ -12,6 +12,7 @@ struct ProviderListingTests {
         ("custom", "API key and address"),
         ("grok", "Subscription, through its command-line tool"),
         ("claude", "Subscription or API key, through its command-line tool"),
+        ("copilot", "Subscription or access token, through its command-line tool"),
     ])
     func test_requirement_eachKind_namesWhatTheFormAsks(id: String, expected: String) {
         #expect(ProviderListing.fixture(id).requirement == expected)
@@ -35,6 +36,16 @@ struct ProviderListingTests {
         #expect(claude.keyBillingSummary == "Per token, to your Anthropic API account. Your plan is not used.")
         #expect(claude.billingSummary(at: "") == "Included in your Claude Code plan, within its limits")
         #expect(claude.keyPage?.host == "platform.claude.com")
+    }
+
+    @Test func test_keyBillingSummary_copilot_staysWithinThePlan() {
+        #expect(ProviderListing.fixture("copilot").keyBillingSummary == "Included in your GitHub Copilot plan, within its limits")
+    }
+
+    @Test(arguments: [("ghp_classic", true), (" ghp_classic ", true), ("github_pat_fine", false), ("", false)])
+    func test_keyRefusal_copilotToken_isOnlyForAClassicOne(token: String, isRefused: Bool) {
+        #expect((ProviderListing.fixture("copilot").apiKey?.refusal(of: token) != nil) == isRefused)
+        #expect(ProviderListing.fixture("claude").apiKey?.refusal(of: token) == nil)
     }
 
     @Test(arguments: [("", true), (" azure ", true), ("microsoft", true), ("groq", false)])

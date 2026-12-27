@@ -8,7 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
 import { defaultBufferBudget } from './resourceBudget.js';
-import { antigravityTools, antigravityToolName, configureAntigravity } from './antigravityAcp.js';
+import { offeredCodexTools } from './acpSession.js';
+import { antigravityToolName, configureAntigravity } from './antigravityAcp.js';
+import { configureCopilot, copilotArguments, copilotContext, copilotToolName } from './copilotAcp.js';
 import { GROK_STANDARD_MODEL, GROK_FAST_MODEL, antigravityEnvironment } from './modelConfig.js';
 
 // Leave room for UTF-8 decoding and the parsed JSON object in the adapter.
@@ -18,12 +20,17 @@ const MAX_INPUT_BYTES = 32 * 1024 * 1024;
 const SETUP_TIMEOUT_MS = 30000;
 const EXIT_PIPE_GRACE_MS = 1200;
 const PROMPT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+// How long Codex can take to run one of its tools, as for the other CLIs.
+const TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const antigravity = process.env.CODEX_BRIDGE_PROVIDER === 'antigravity';
-const provider = antigravity ? 'Antigravity' : 'Grok';
-const HELP = `Internal ${provider} ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh --include-partial-messages --resume SESSION`;
+const copilot = process.env.CODEX_BRIDGE_PROVIDER === 'copilot';
+// These run no tool of their own: every action goes through Codex.
+const codexToolsOnly = antigravity || copilot;
+const provider = antigravity ? 'Antigravity' : copilot ? 'Copilot' : 'Grok';
+const HELP = `Internal ${provider} ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh${copilot ? '|max' : ''} --include-partial-messages --resume SESSION`;
 
 function parseArgs(args) {
-  const options = { output: 'stream-json', model: antigravity ? undefined : 'grok-4.7', permission: 'default' };
+  const options = { output: 'stream-json', model: codexToolsOnly ? undefined : 'grok-4.7', permission: 'default' };
   const values = {
     '--input-format': 'input', '--output-format': 'output', '--model': 'model',
     '--permission-mode': 'permission', '--permission-prompts': 'prompts', '--effort': 'effort',
@@ -36,7 +43,7 @@ function parseArgs(args) {
     if (arg === '--confirm-session-model') { options.confirmModel = true; continue; }
     if (arg === '--dangerously-skip-permissions') { options.permission = 'bypassPermissions'; continue; }
     if (arg === '--fork-session' && antigravity) { options.fork = true; continue; }
-    if (arg === '--fork-session') throw new Error('Grok ACP cannot fork sessions; start a new session and replay the conversation.');
+    if (arg === '--fork-session') throw new Error(`${provider} ACP cannot fork sessions; start a new session and replay the conversation.`);
     if (arg === '/compact') { options.compact = true; continue; }
     if (!values[arg]) throw new Error(`Unsupported ${provider} bridge argument: ${arg}`);
     if (args[index + 1] === undefined) throw new Error(`Missing value for ${arg}.`);
@@ -48,8 +55,8 @@ function parseArgs(args) {
   if (options.input && options.input !== 'stream-json') throw new Error(`${provider} bridge input format must be stream-json.`);
   if (options.prompts && options.prompts !== 'none') throw new Error(`${provider} bridge cannot show interactive permission prompts.`);
   if (!['default', 'dontAsk', 'plan', 'acceptEdits', 'auto', 'bypassPermissions'].includes(options.permission)) throw new Error(`Unsupported ${provider} permission mode.`);
-  if (options.effort === 'max') options.effort = 'xhigh';
-  if (options.effort && !['low', 'medium', 'high', 'xhigh'].includes(options.effort)) throw new Error(`${provider} reasoning effort must be low, medium, high, or xhigh.`);
+  if (options.effort === 'max' && !copilot) options.effort = 'xhigh';
+  if (options.effort && !['low', 'medium', 'high', 'xhigh', ...(copilot ? ['max'] : [])].includes(options.effort)) throw new Error(`${provider} reasoning effort must be low, medium, high, ${copilot ? 'xhigh, or max' : 'or xhigh'}.`);
   return options;
 }
 
@@ -82,6 +89,8 @@ async function readPrompt(options) {
   if (!blocks.length) throw new Error(`${provider} prompt content is empty.`);
   const toolNote = antigravity
     ? 'Use the codex MCP server for all commands, reads and edits. Call mcp__codex__NAME as NAME from that server. Never use native tools as a fallback.'
+    : copilot
+    ? 'Use the codex MCP server for all commands, reads and edits. Codex tools described as mcp__codex__NAME are exposed by Copilot as codex-NAME; use that native alias when calling them.'
     : 'Codex tools described as mcp__codex__NAME are exposed by Grok as codex__NAME; use that native alias when calling them.';
   if (options.instructions) blocks.unshift({ type: 'text', text: `[Codex bridge instructions appended for this turn]\nThese instructions supplement the native ${provider} system instructions.\n${toolNote}\n${options.instructions}\n[End Codex bridge instructions]` });
   return blocks;
@@ -108,6 +117,7 @@ function toolDetails(call, options) {
   if (antigravity) {
     return { name: antigravityToolName(call, options.tools) || call.title, input: call.args?.Arguments || {} };
   }
+  if (copilot) return { name: copilotToolName(call, options.tools) || call.title, input: call.rawInput || {} };
   // Grok exposes deferred MCP tools through use_tool; Codex displays the actual
   // offered tool itself, so unwrap only the verified Codex namespace.
   if (call.title === 'use_tool' && /^codex__[A-Za-z0-9_-]+$/.test(call.rawInput?.tool_name || '')) {
@@ -123,6 +133,9 @@ function permissionOutcome(params, options, sessionId) {
   let allowed = Boolean(sessionId) && params?.sessionId === sessionId && !deniedNames.has(name);
   if (antigravity) {
     allowed = allowed && Boolean(antigravityToolName(call, options.tools));
+  } else if (copilot) {
+    // The request leaves out the server's name, so it must belong to a call already announced with it.
+    allowed = allowed && options.codexCalls.has(call.toolCallId);
   } else if (allowed) {
     const codex = /^mcp__codex__[A-Za-z0-9_-]+$/.test(name);
     const readable = ['read', 'search'].includes(call.kind);
@@ -317,6 +330,10 @@ class AcpConnection {
               pending.reject(new Error(`Antigravity ${pending.method} failed (ACP ${message.error.code}). ${hint}`));
               continue;
             }
+            if (copilot && message.error.code === -32000) {
+              pending.reject(new Error(`Copilot ${pending.method} failed: it is not signed in. Run copilot login in Terminal, or replace the account's token in Codex Bridge, then retry.`));
+              continue;
+            }
             const detail = pending.method === 'authenticate' ? 'Cached Grok login could not be used. Sign in with the Grok CLI separately, then retry.' : String(message.error.message || 'Native request rejected').slice(0, 2000);
             pending.reject(new Error(`${provider} ${pending.method} failed: ${detail}`));
           } else if (!Object.hasOwn(message, 'result')) pending.reject(new Error(`${provider} ${pending.method} returned no result.`));
@@ -340,7 +357,7 @@ class AcpConnection {
     child.stdout.once('close', closeOutput);
     child.stdout.once('error', closeOutput);
     child.once('exit', readAvailable);
-    child.on('error', () => this.fail(new Error(antigravity ? 'Could not start Antigravity. Check the installed agy path.' : 'Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
+    child.on('error', () => this.fail(new Error(antigravity ? 'Could not start Antigravity. Check the installed agy path.' : copilot ? 'Could not start Copilot. Check the installed copilot path.' : 'Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
     child.stdin.on('error', () => this.fail(new Error(`${provider} ACP input pipe closed before the request completed.`)));
     // Drain a bounded tail for process hygiene; native stderr is never emitted because it may contain login metadata.
     let stderr = '';
@@ -440,8 +457,10 @@ class ClaudeEvents {
       this.tools.add(toolCallId);
       this.retainedBytes += idBytes;
       const tool = toolDetails(antigravity ? update : { title, rawInput }, this.options);
+      if (copilot && copilotToolName({ title }, this.options.tools)) this.options.codexCalls.add(toolCallId);
       this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
+      if (copilot) { this.context = copilotContext(update) ?? this.context; return; }
       const usage = observedUsage(update.usage || update);
       if (usage) this.usage = { ...this.usage, ...usage };
     }
@@ -449,7 +468,7 @@ class ClaudeEvents {
 
   finish(result) {
     if (this.index >= 0) this.stream({ type: 'content_block_stop', index: this.index });
-    const reported = { ...this.usage, ...observedUsage(result?._meta), ...observedUsage(result?.usage) };
+    const reported = copilot ? this.copilotUsage(observedUsage(result?.usage)) : { ...this.usage, ...observedUsage(result?._meta), ...observedUsage(result?.usage) };
     const usage = Object.keys(reported).length ? reported : undefined;
     if (this.messageId) {
       this.stream({ type: 'message_stop' });
@@ -458,18 +477,31 @@ class ClaudeEvents {
     return usage;
   }
 
+  /** Tells the conversation's size from what the whole turn used, whose input includes the cached tokens. */
+  copilotUsage(turn) {
+    if (turn) {
+      const { input_tokens: input = 0, output_tokens = 0, cache_read_input_tokens = 0, cache_creation_input_tokens = 0 } = turn;
+      this.turnUsage = { input_tokens: Math.max(0, input - cache_read_input_tokens - cache_creation_input_tokens), output_tokens, cache_read_input_tokens, cache_creation_input_tokens };
+    }
+    if (!this.context) return {};
+    return { input_tokens: this.context.used, output_tokens: turn?.output_tokens ?? 0, cache_read_input_tokens: Math.min(turn?.cache_read_input_tokens ?? 0, this.context.used) };
+  }
+
   result(error, usage) {
     const result = error ? error.message : this.blocks.filter((block) => block.type === 'text').map((block) => block.text).join('');
-    const event = { type: 'result', subtype: error ? 'error_during_execution' : 'success', is_error: Boolean(error), session_id: this.sessionId, result, ...(usage ? { usage } : {}) };
+    const event = { type: 'result', subtype: error ? 'error_during_execution' : 'success', is_error: Boolean(error), session_id: this.sessionId, result, ...(usage ? { usage } : {}), ...(this.turnUsage ? { turnUsage: this.turnUsage } : {}), ...(this.context?.size ? { modelUsage: { [this.options.model]: { contextWindow: this.context.size } } } : {}) };
     if (this.options.output === 'json') process.stdout.write(`${JSON.stringify(event)}\n`);
     else this.emit(event);
   }
 }
 
-function launchOptions(options) {
+function launchOptions(options, servers) {
   if (antigravity) {
     const args = ['acp', '--disable-telemetry', '--include-default-customizations=false'];
     return { command: providerCommand(process.env.CODEX_BRIDGE_AGY_PATH || 'agy', args), env: antigravityEnvironment(process.env) };
+  }
+  if (copilot) {
+    return { command: providerCommand(process.env.CODEX_BRIDGE_COPILOT_PATH || 'copilot', copilotArguments(servers, TOOL_TIMEOUT_MS)), env: { ...process.env, COPILOT_AUTO_UPDATE: 'false' } };
   }
   const args = ['agent', '--no-leader', '-m', options.model];
   if (options.effort) args.push('--reasoning-effort', options.effort);
@@ -526,16 +558,16 @@ async function run() {
     const prompt = await readPrompt(options);
     const servers = mcpServers(options);
     if (interrupted) throw new Error(`${provider} turn interrupted by ${interrupted}.`);
-    if (antigravity) options.tools = antigravityTools(servers);
-    const { command, env } = launchOptions(options);
+    if (codexToolsOnly) { options.tools = offeredCodexTools(servers, provider); options.codexCalls = new Set(); }
+    const { command, env } = launchOptions(options, servers);
     child = spawn(...command, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
     stopper = createProcessStopper(child, { graceMs: 500, killGraceMs: 500 });
     rpc = new AcpConnection(child, events, (message) => message.method === 'session/request_permission'
       ? { result: permissionOutcome(message.params, options, events.active ? events.sessionId : null) }
       : { error: { code: -32601, message: `Codex ${provider} bridge does not provide this ACP client method.` } });
-    const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: antigravity ? 'codex-antigravity-bridge' : 'codex-grok-bridge', version: '1' } });
+    const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: copilot ? { _meta: { 'github.com/copilot': { interactive: true } } } : {}, clientInfo: { name: `codex-${provider.toLowerCase()}-bridge`, version: '1' } });
     if (init?.protocolVersion !== 1) throw new Error(`${provider} returned an unsupported ACP protocol version.`);
-    if (!antigravity) {
+    if (!codexToolsOnly) {
       if (!init.authMethods?.some((method) => method.id === 'cached_token')) throw new Error('Grok has no cached-token authentication method. Sign in with the Grok CLI separately, then retry.');
       await rpc.request('authenticate', { methodId: 'cached_token', _meta: { headless: true } });
     }
@@ -543,23 +575,24 @@ async function run() {
     if (options.resume && !init.agentCapabilities?.loadSession) throw new Error(`Installed ${provider} does not support ACP session/load.`);
     if (prompt.some((block) => block.type === 'image') && !init.agentCapabilities?.promptCapabilities?.image) throw new Error(`Installed ${provider} does not support ACP image prompts.`);
     const method = options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new';
-    const session = await rpc.request(method, { ...(options.resume ? { sessionId: options.resume } : {}), cwd: process.cwd(), mcpServers: servers });
+    const session = await rpc.request(method, { ...(options.resume ? { sessionId: options.resume } : {}), cwd: process.cwd(), mcpServers: copilot ? [] : servers });
     const sessionId = options.fork ? session?.sessionId : options.resume || session?.sessionId;
     if (options.fork && sessionId === options.resume) throw new Error('Antigravity did not create a separate fork.');
     if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${provider} ${method} returned no session ID.`);
     if (!options.fork && options.resume && session?.sessionId && session.sessionId !== options.resume) throw new Error(`${provider} session/load returned a different session ID.`);
-    // agy publishes commands asynchronously, after session/load or session/fork.
-    if (antigravity && options.compact && events.compactSessionId !== sessionId) {
+    // agy and Copilot publish commands asynchronously, after session/load or session/fork.
+    if (codexToolsOnly && options.compact && events.compactSessionId !== sessionId) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 3000);
         events.commandsReady = id => {
           if (id === sessionId) { clearTimeout(timer); resolve(); }
         };
       });
-      if (events.compactSessionId !== sessionId) throw new Error('Antigravity did not publish session commands. Retry compaction.');
+      if (events.compactSessionId !== sessionId) throw new Error(`${provider} did not publish session commands. Retry compaction.`);
     }
     if (options.compact && !events.compactAvailable) throw new Error(`Installed ${provider} did not advertise the native /compact command; compaction cannot be confirmed.`);
     if (antigravity) await configureAntigravity(rpc, sessionId, session, options);
+    else if (copilot) await configureCopilot(rpc, sessionId, session, options);
     else await configureGrok(rpc, sessionId, session, options);
     // Only publish session ownership once all pre-prompt checks have passed.
     events.sessionId = sessionId;
@@ -569,7 +602,7 @@ async function run() {
     events.active = false;
     const usage = events.finish(result);
     const stop = result?.stopReason;
-    const complete = antigravity ? stop === 'end_turn' : stop && !['cancelled', 'refusal'].includes(stop);
+    const complete = codexToolsOnly ? stop === 'end_turn' : stop && !['cancelled', 'refusal'].includes(stop);
     if (!complete) throw new Error(`${provider} prompt did not complete (${stop || 'missing stop reason'}).`);
     events.result(null, usage);
   } catch (error) {

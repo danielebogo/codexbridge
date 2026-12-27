@@ -339,7 +339,7 @@ function launchAgy(t, { args = [], input, tools = ['read_probe'], servers = { co
   return launch(t, {
     args: ['--model', agyModel, '--mcp-config', JSON.stringify({ mcpServers: servers }), ...args], input,
     environment: {
-      CODEX_BRIDGE_PROVIDER: 'antigravity', CODEX_BRIDGE_AGY_PATH: fakeAgy, CODEX_BRIDGE_AGY_TOOLS: JSON.stringify(tools),
+      CODEX_BRIDGE_PROVIDER: 'antigravity', CODEX_BRIDGE_AGY_PATH: fakeAgy, CODEX_BRIDGE_TOOL_NAMES: JSON.stringify(tools),
       GOOGLE_API_KEY: 'must-not-be-used', GEMINI_API_KEY: 'must-not-be-used', GOOGLE_APPLICATION_CREDENTIALS: '/private/credentials',
       ANTIGRAVITY_API_KEY: 'must-not-be-used', GOOGLE_GEMINI_BASE_URL: 'https://invalid.example',
     },

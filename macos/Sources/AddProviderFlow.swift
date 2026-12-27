@@ -48,6 +48,9 @@ final class AddProviderFlow: ObservableObject {
         }
     }
 
+    /// Why the chosen provider never accepts the key on screen, or nil when it may.
+    var keyRefusal: String? { isUsingKey ? choice?.apiKey?.refusal(of: apiKey) : nil }
+
     /// The API key the user typed. It is kept only until the flow ends, and reaches the bridge on standard input.
     ///
     /// A change needs another test of the connection.
@@ -155,7 +158,8 @@ final class AddProviderFlow: ObservableObject {
         if isUsingKey, tool?.path == nil { return tools == nil ? "Looking for \(choice.name)…" : "Install \(choice.name) first." }
         if isBlank(accountName) { return "Enter a name first." }
         if let address = choice.address, isBlank(apiBaseUrl) { return "Enter the \(address.label == "Base URL" ? address.label : address.label.lowercased()) first." }
-        if apiKey.isEmpty { return "Enter the API key first." }
+        if apiKey.isEmpty { return "Enter the \((isUsingKey ? choice.apiKey?.label?.lowercased() : nil) ?? "API key") first." }
+        if keyRefusal != nil { return "Enter another \(choice.apiKey?.label?.lowercased() ?? "API key") first." }
         if let names = choice.modelNames, isBlank(modelNames) { return "Enter the \(names.label.lowercased()) first." }
         return nil
     }
@@ -242,8 +246,9 @@ final class AddProviderFlow: ObservableObject {
         issue = nil
         guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
-        keyOrigin = Self.origin(of: apiBaseUrl)
         let address = apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty host stands for the provider's own, which the key is now sent to.
+        keyOrigin = Self.origin(of: address.isEmpty ? choice.host?.example ?? "" : address)
         guard
             let created = await bridge.addApiAccount(
                 provider: choice.id,
@@ -306,12 +311,25 @@ final class AddProviderFlow: ObservableObject {
         }
         createdAccount = created
         account = created
-        signIn.start(created)
+        signIn.start(
+            created,
+            host: signInHost
+        )
     }
 
     /// Opens the sign-in of the account being connected.
     func openSignIn() {
-        if let account { signIn.start(account) }
+        guard let account else { return }
+        signIn.start(
+            account,
+            host: signInHost
+        )
+    }
+
+    /// The server to sign in to, or nil for the provider's own.
+    private var signInHost: String? {
+        guard choice?.host != nil, !isBlank(apiBaseUrl) else { return nil }
+        return apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Uses a tool installed in an unusual place.

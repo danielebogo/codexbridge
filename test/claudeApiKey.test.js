@@ -189,7 +189,7 @@ test('test_providers_claude_offersAnApiKeyBesideItsSubscription', async (t) => {
   const { method, billing, apiKey: offer } = providers.find(({ id }) => id === 'claude');
   assert.deepEqual([method, billing, offer.accountName, offer.billing], ['cli', 'subscription', 'Claude API', 'metered']);
   assert.equal(new URL(offer.keyUrl).hostname, 'platform.claude.com');
-  assert.deepEqual(providers.filter((provider) => provider.apiKey).map(({ id }) => id), ['claude']);
+  assert.deepEqual(providers.filter((provider) => provider.apiKey).map(({ id }) => id), ['claude', 'copilot']);
 });
 
 test('test_sessionSpend_recordedTotals_areKeptApartAndSurviveANewTurn', (t) => {

@@ -19,14 +19,15 @@ const MARKER = '# Managed by codexbridge.';
 const HELP = `Usage:
   codexbridge install     Install or reinstall the bridge service
   codexbridge add         Discover newly installed providers and refresh models
-  codexbridge add <account> <model>...  Add only these models of a provider (claude, grok, antigravity) or named account
+  codexbridge add <account> <model>...  Add only these models of a provider (claude, grok, antigravity, copilot) or named account
   codexbridge list        List bridge model IDs and picker visibility
-  codexbridge remove <name>  Hide a model ID or provider (claude, grok or antigravity) from the picker
+  codexbridge remove <name>  Hide a model ID or provider (claude, grok, antigravity or copilot) from the picker
   codexbridge hide <id>   Hide one model ID from the picker
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
-  codexbridge account add <claude|grok> <name>  Add a separate account with its own login
+  codexbridge account add <claude|grok|copilot> <name>  Add a separate account with its own login
   codexbridge account add claude <name> --api-key  Add a Claude account that pays per token, with its key on standard input
+  codexbridge account add copilot <name> [host] --api-key  Add a Copilot account with a GitHub token on standard input
   codexbridge providers   List the providers an account can use, with what each one needs
   codexbridge account add <provider> <name> [address] [--models <id,id>]  Add an API account, with its key on standard input
   codexbridge account add custom <name> <url>  Add any OpenAI-compatible API, with its key on standard input
@@ -35,7 +36,7 @@ const HELP = `Usage:
   codexbridge account <enable|disable|remove> <account>  Turn an account on or off, or remove it
   codexbridge account pause <account>  Turn an account off and stop its chats too, until account enable
   codexbridge account pause-paid  Pause every metered and credit account, as the monthly budget does
-  codexbridge sign-in <account>  Open the CLI's own sign-in for a provider or named account
+  codexbridge sign-in <account> [host]  Open the CLI's own sign-in for a provider or named account
   codexbridge locate <path>  Use a CLI installed in an unusual place
   codexbridge start       Start the bridge and restore its Codex route
   codexbridge stop        Stop the bridge and restore Codex's direct ChatGPT route
@@ -48,7 +49,7 @@ const HELP = `Usage:
   codexbridge uninstall   Remove the bridge service and restore the Codex route
   codexbridge --help      Show this help
 
-Run add after installing and signing in to a supported CLI (Claude Code, Grok or Google Antigravity).
+Run add after installing and signing in to a supported CLI (Claude Code, Grok, Google Antigravity or GitHub Copilot).
 It restores hidden models it rediscovers without restarting the service.
 `;
 
@@ -104,7 +105,8 @@ const MODEL_COMMANDS = { remove: 1, hide: 1, show: 1, rename: 2 };
 function hasValidArguments(command, args) {
   if (command === 'add') return args.length !== 1 && args.every((arg) => arg.trim());
   if (command === 'account') return Object.hasOwn(ACCOUNT_ACTIONS, args[0] ?? '') && ACCOUNT_ACTIONS[args[0]].includes(args.length - 1);
-  const expected = ['sign-in', 'locate', 'port', 'keep-running'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
+  if (command === 'sign-in') return [1, 2].includes(args.length) && args.every((arg) => arg.trim());
+  const expected = ['locate', 'port', 'keep-running'].includes(command) ? 1 : MODEL_COMMANDS[command] ?? 0;
   return args.length === expected && (!expected || Boolean(args[0].trim()));
 }
 
@@ -189,7 +191,7 @@ async function main() {
   const configFile = path.join(home, 'config.json');
   if (!fs.existsSync(configFile)) throw new Error('Bridge configuration not found. Run codexbridge install first.');
   if (command === 'list') { manageCatalog(command, configFile); return; }
-  if (command === 'sign-in') { process.exitCode = await signIn(configFile, args[0]); return; }
+  if (command === 'sign-in') { process.exitCode = await signIn(configFile, args[0], args[1]); return; }
   if (command === 'locate') { await withConfigLock(configFile, () => locateTool(configFile, args[0])); return; }
   if (command === 'account') {
     const apiKey = takesApiKey(args) ? readApiKey() : undefined;

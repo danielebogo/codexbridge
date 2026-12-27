@@ -65,6 +65,28 @@ struct AccountSignInTests {
         #expect(services.monitor.accountStates["claude"] == .signedIn)
     }
 
+    @Test(arguments: [("acme.ghe.com", "'sign-in' 'copilot' 'acme.ghe.com'"), (nil, "'sign-in' 'copilot'")])
+    func test_start_host_opensThatServer(host: String?, expected: String) {
+        var script = ""
+        let services = AppServices.isolated(
+            bridge: fixture.makeController(),
+            openTerminal: {
+                script = (try? String(contentsOf: $0, encoding: .utf8)) ?? ""
+                try? FileManager.default.removeItem(at: $0)
+                return true
+            }
+        )
+
+        services.signIn.start(
+            "copilot",
+            host: host
+        )
+
+        #expect(script.contains(expected))
+        #expect(script.contains("acme.ghe.com") == (host != nil))
+        services.signIn.stop("copilot")
+    }
+
     @Test func test_forgetAccounts_accountRemovedInTerminal_stopsWaitingForItsSignIn() async throws {
         fixture.connections = ["claude", "claude-work"]
         fixture.signedOutAccounts = ["claude-work"]

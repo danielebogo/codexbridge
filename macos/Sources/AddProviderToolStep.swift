@@ -26,6 +26,12 @@ struct AddProviderToolStep: View {
                     monitor: monitor
                 )
             }
+            if let host = listing.host {
+                AddProviderHostRow(
+                    host: host,
+                    flow: flow
+                )
+            }
             if let tool = flow.tool, tool.path != nil {
                 GridRow {
                     Color.clear.frame(width: 0, height: 0)

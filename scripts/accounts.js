@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { connectionForModel, connectionsFromConfig, isProviderLogin, usesApiKey, withConnectionState } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig, isProviderLogin, loginEnvironment, usesApiKey, withConnectionState } from '../src/connections.js';
 import { removeCredential, saveCredential } from '../src/credentials.js';
 import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { providerRegistry } from '../src/providerRegistry.js';
@@ -78,11 +78,11 @@ function addAccount(configFile, provider, givenName, options, apiKey) {
   const { baseUrl, modelNames } = addOptions(options.filter((option) => option !== API_KEY_FLAG));
   const { config, connections, models } = readConfig(configFile);
   if (!Object.hasOwn(providerRegistry, provider)) throw new Error(`Codex Bridge does not know the provider ${JSON.stringify(provider)}. Run codexbridge providers for the list, or add it as custom with its address.`);
-  const { label, method, accountVariable, address, endpoints, modelNames: modelField, apiKey: keyOffer } = providerRegistry[provider];
+  const { label, method, accountVariable, address, endpoints, modelNames: modelField, apiKey: keyOffer, host } = providerRegistry[provider];
   if (isKeyed && method !== 'cli') throw new Error(`${label} always uses an API key. Leave out ${API_KEY_FLAG}.`);
   if (isKeyed && !keyOffer) throw new Error(`${label} does not take an API key. It signs in with its CLI.`);
   if (method === 'cli' && !accountVariable) throw new Error(`${label} does not support more than one account.`);
-  if (method === 'cli' && baseUrl !== undefined) throw new Error(`${label} signs in with its CLI and does not take an address.`);
+  if (method === 'cli' && baseUrl !== undefined && !(isKeyed && host)) throw new Error(`${label} signs in with its CLI and does not take an address.`);
   if (method !== 'cli' && !address && !endpoints && baseUrl !== undefined) throw new Error(`${label} uses its own address. Leave it out.`);
   if (address && baseUrl === undefined) throw new Error(`Give the ${address.label} after the name, such as ${address.example}.`);
   if (modelField && !modelNames?.length) throw new Error(`Name the ${modelField.label} to use, such as --models ${modelField.example.replaceAll(' ', '')}.`);
@@ -109,8 +109,9 @@ function addAccount(configFile, provider, givenName, options, apiKey) {
     console.log(`Account ID: ${id}`); // The app reads the new account from this line.
     return;
   }
-  const updated = { ...config, models, connections: [...config.connections ?? [], { id, provider, name, configDir, ...(isKeyed ? { auth: 'apiKey' } : {}) }] };
+  const updated = { ...config, models, connections: [...config.connections ?? [], { id, provider, name, configDir, ...(isKeyed ? { auth: 'apiKey' } : {}), ...(baseUrl === undefined ? {} : { baseUrl: host.resolve(baseUrl) }) }] };
   const connection = connectionsFromConfig(updated).at(-1);
+  if (isKeyed) refuseUnusableKey(connection, apiKey);
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   if (isKeyed) saveCredential(directory, connection, apiKey);
   try { writeModelConfig(configFile, updated); } catch (error) { if (isKeyed) removeCredential(directory, id); throw error; }
@@ -130,9 +131,16 @@ function replaceModelNames(configFile, id, list) {
   console.log(`${account.name} now offers ${names.join(', ')}. Run codexbridge add ${id} <model> to use one in Codex.`);
 }
 
+/** Refuses a kind of key the provider's CLI never accepts, before it is saved. */
+function refuseUnusableKey({ provider }, key) {
+  const { refusedPrefix, refusal, hint } = providerRegistry[provider].apiKey ?? {};
+  if (refusedPrefix && String(key).trim().startsWith(refusedPrefix)) throw new Error(`${refusal} Use ${hint[0].toLowerCase()}${hint.slice(1)}`);
+}
+
 function replaceKey(configFile, id, apiKey) {
   const { connections } = readConfig(configFile);
   const account = findAccount(connections, id);
+  refuseUnusableKey(account, apiKey);
   saveCredential(path.dirname(path.resolve(configFile)), account, apiKey);
   console.log(`Saved a new API key for ${account.name}.`);
 }
@@ -218,7 +226,7 @@ export function locateTool(configFile, file) {
   const command = path.basename(file);
   if (!path.isAbsolute(file)) throw new Error('Give the complete path of the CLI.');
   const provider = Object.keys(providerCommands).find((id) => providerCommands[id] === command);
-  if (!provider) throw new Error('Choose a command named claude, grok or agy.');
+  if (!provider) throw new Error(`Choose a command named ${new Intl.ListFormat('en', { type: 'disjunction' }).format(Object.values(providerCommands))}.`);
   if (!findOnPath(file)) throw new Error(`${file} cannot be run by Codex Bridge. Choose another copy.`);
   writeModelConfig(configFile, { ...config, [`${command}Path`]: path.resolve(file) });
   console.log(`${providerRegistry[provider].label} will use ${path.resolve(file)}.`);
@@ -226,22 +234,25 @@ export function locateTool(configFile, file) {
 
 /**
  * Runs the CLI's own sign-in in this terminal, for the login the bridge service will use. A removed
- * provider login can sign in again; it stays removed until `codexbridge add` adds one of its models.
+ * provider login can sign in again; it stays removed until `codexbridge add` adds one of its models. `host` is
+ * another server of the same provider, for a CLI that can sign in to one.
  */
-export function signIn(configFile, id) {
+export function signIn(configFile, id, host) {
   const { config, connections } = readConfig(configFile);
   const account = findAccount(connections, id, { removedLogin: true });
   const { provider, configDir, name } = account;
   if (usesApiKey(account)) throw new Error(`${name} uses an API key, not a sign-in. Replace its key in Codex Bridge, or with codexbridge account key ${id}.`);
-  const { label, signIn: args, accountVariable, accountOverrides = [] } = providerRegistry[provider];
+  const { label, signIn: args, accountVariable, host: hostField } = providerRegistry[provider];
+  if (host !== undefined && !hostField) throw new Error(`${label} does not take a host.`);
+  const hostArgs = host === undefined ? [] : [hostField.option, hostField.resolve(host)];
   const executable = findExecutable(provider, config);
   if (!executable) throw new Error(`${label} CLI not found. Install it, then sign in again.`);
   const env = { ...process.env };
   // The service does not inherit these from a shell, so a login made with them would not be found.
-  for (const key of ['XAI_API_KEY', accountVariable, ...(configDir ? accountOverrides : [])]) if (key) delete env[key];
-  if (configDir) env[accountVariable] = configDir;
+  for (const key of ['XAI_API_KEY', accountVariable]) if (key) delete env[key];
+  Object.assign(env, loginEnvironment({ provider, configDir }));
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { stdio: 'inherit', env });
+    const child = spawn(executable, [...args, ...hostArgs], { stdio: 'inherit', env });
     child.on('error', () => reject(new Error(`Could not start the ${label} sign-in.`)));
     child.on('close', (code) => resolve(code ?? 1));
   });

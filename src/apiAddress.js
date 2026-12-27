@@ -33,6 +33,13 @@ export function azureAddress(address) {
   return `https://${url.hostname}/openai/v1`;
 }
 
+/** GitHub.com or a company on GitHub Enterprise Cloud, given by its host or its address. */
+export function gitHubAddress(address) {
+  const host = /^(?:https:\/\/)?((?:[a-z0-9][a-z0-9-]*\.ghe|github)\.com)\/?$/i.exec(String(address).trim())?.[1];
+  if (!host) throw new Error('the GitHub host must be github.com or look like company.ghe.com');
+  return `https://${host.toLowerCase()}`;
+}
+
 /** An AWS region, given by its name or as the address made from it. */
 export function bedrockAddress(address) {
   const region = /^(?:https:\/\/bedrock-runtime\.)?([a-z]{2}(?:-[a-z]+)+-\d)(?:\.amazonaws\.com\/openai\/v1)?$/.exec(String(address).trim())?.[1];

@@ -1,6 +1,7 @@
 // Static facts about each provider: how it is reached, who bills for it and what it supports.
 // Accounts and endpoints belong to connections (connections.js), never to this list. The providers
 // reached with an API key are in apiProviders.js.
+import { gitHubAddress } from './apiAddress.js';
 import { apiProviders } from './apiProviders.js';
 
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -19,7 +20,14 @@ export const BILLING_TYPES = Object.freeze(['subscription', 'metered', 'credits'
  * - modelNames: the field for models each account names itself.
  * - listsModels: false when the API cannot list its models, so a chat proves the key.
  * - apiKey: how a CLI provider also takes a key instead of a sign-in: the `accountName` to suggest, the
- *   `variable` that passes the key, the `baseUrl` it is bound to, its `billing` and its `keyUrl`.
+ *   `variable` that passes the key, the `baseUrl` it is bound to, its `billing` and its `keyUrl`. Optional:
+ *   other `environment` it needs, what the form calls it (`label`, `choice` beside `signInChoice`, `hint`), and a `refusedPrefix`
+ *   with the `refusal` to show for a kind of key the CLI never accepts.
+ * - host: another server of the same provider that the CLI can use. `resolve` checks it, `variable` passes it
+ *   with a key and `option` with a sign-in.
+ * - codexToolsOnly: the CLI's own tools stay off, so it acts only through Codex and its approvals.
+ * - isolatesLogin: its own login also ignores `accountOverrides` found in the environment.
+ * - resellsModels: it offers other companies' models, so its routes and their names say whose they are.
  * - signIn: arguments that open the CLI's own interactive sign-in.
  * - accountVariable: environment variable that points the CLI at a separate login directory.
  * - defaultEfforts: levels offered when the model's own list is unknown.
@@ -40,6 +48,7 @@ export const providerRegistry = Object.freeze({
     apiKey: Object.freeze({
       accountName: 'Claude API', variable: 'ANTHROPIC_API_KEY', baseUrl: 'https://api.anthropic.com', billing: 'metered',
       keyUrl: 'https://platform.claude.com/docs/en/get-api-key',
+      environment: Object.freeze({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' }), // Keeps the key from the commands, hooks and MCP servers it starts.
     }),
     defaultEfforts: EFFORTS, nativeFork: true, inputModalities: Object.freeze(['text', 'image']),
   }),
@@ -52,7 +61,27 @@ export const providerRegistry = Object.freeze({
   }),
   antigravity: Object.freeze({
     label: 'Google Antigravity', company: 'Google', method: 'cli', billing: 'subscription', command: 'agy', signIn: Object.freeze(['login']),
-    defaultEfforts: Object.freeze([]), nativeFork: true, inputModalities: Object.freeze(['text', 'image']),
+    defaultEfforts: Object.freeze([]), nativeFork: true, codexToolsOnly: true, inputModalities: Object.freeze(['text', 'image']),
+  }),
+  copilot: Object.freeze({
+    label: 'GitHub Copilot', company: 'GitHub', method: 'cli', billing: 'subscription', command: 'copilot', signIn: Object.freeze(['login']),
+    accountVariable: 'COPILOT_HOME', accountDirectory: '.copilot', isolatesLogin: true,
+    // Ambient settings that would use another GitHub account or model provider, or skip approvals.
+    accountOverrides: Object.freeze([
+      'COPILOT_HOME', 'COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GH_HOST', 'GH_HOST', 'COPILOT_MODEL',
+      'COPILOT_ALLOW_ALL', 'COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDERS_CONFIG', 'COPILOT_OFFLINE',
+    ]),
+    apiKey: Object.freeze({
+      accountName: 'Copilot token', variable: 'COPILOT_GITHUB_TOKEN', baseUrl: 'https://github.com', billing: 'subscription',
+      keyUrl: 'https://github.com/settings/personal-access-tokens/new',
+      label: 'Token', choice: 'Access token', signInChoice: 'GitHub sign-in', hint: 'A fine-grained token with the “Copilot Requests” permission.',
+      refusedPrefix: 'ghp_', refusal: 'This is a classic token, which Copilot does not accept.',
+    }),
+    host: Object.freeze({
+      label: 'GitHub host', example: 'github.com', hint: 'Optional. Only for GitHub Enterprise Cloud on ghe.com.',
+      variable: 'COPILOT_GH_HOST', option: '--host', resolve: gitHubAddress,
+    }),
+    defaultEfforts: Object.freeze([]), nativeFork: false, codexToolsOnly: true, resellsModels: true, inputModalities: Object.freeze(['text', 'image']),
   }),
   ...apiProviders,
 });

@@ -42,7 +42,10 @@ function authentication(entry, provider, fail) {
   return entry.auth;
 }
 
-function endpoint(entry, provider, fail) {
+function endpoint(entry, provider, auth, fail) {
+  if (auth && provider.host && entry.baseUrl !== undefined) {
+    try { return provider.host.resolve(entry.baseUrl); } catch (error) { return fail(error.message); }
+  }
   if (provider.address) {
     try { return provider.address.resolve(entry.baseUrl); } catch (error) { return fail(error.message); }
   }
@@ -78,7 +81,7 @@ function parseConnection(entry) {
   for (const key of ['disabled', 'paused', 'removed']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') fail(`${key} must be a boolean`);
   const provider = providerRegistry[entry.provider];
   const auth = authentication(entry, provider, fail);
-  const baseUrl = endpoint(entry, provider, fail) ?? (auth && provider.apiKey.baseUrl);
+  const baseUrl = endpoint(entry, provider, auth, fail) ?? (auth && provider.apiKey.baseUrl);
   return Object.freeze({
     id: entry.id,
     provider: entry.provider,
@@ -156,6 +159,19 @@ export function connectionIdentity({ id, provider, configDir = null, baseUrl = n
 /** The identity of the connection behind a model. */
 export function routeIdentity(config, model) {
   return connectionIdentity(connectionForModel(config, model));
+}
+
+/** Variables that point a CLI at one login and remove what would use another. A login of its own keeps the defaults. */
+export function loginEnvironment({ provider, configDir }) {
+  const { accountVariable, accountOverrides = [], isolatesLogin } = providerRegistry[provider];
+  if (!configDir && !isolatesLogin) return {};
+  return { ...Object.fromEntries(accountOverrides.map((key) => [key, undefined])), ...(configDir ? { [accountVariable]: configDir } : {}) };
+}
+
+/** Variables that give a CLI an account's key, and the host it was saved for. */
+export function keyEnvironment({ provider, baseUrl }, key) {
+  const { apiKey, host } = providerRegistry[provider];
+  return { [apiKey.variable]: key, ...apiKey.environment, ...(host ? { [host.variable]: new URL(baseUrl).host } : {}) };
 }
 
 /** A stable model ID for a named connection. Provider IDs can contain characters Codex does not expect. */

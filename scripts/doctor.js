@@ -88,10 +88,10 @@ function checkProviders(add, statuses, loaded, configured = []) {
   let possible = 0;
   for (const [provider, label] of Object.entries(providerLabels)) {
     const status = statuses?.[provider];
-    // An older listener can still serve Claude and Grok during an app upgrade.
-    if (loaded && provider === 'antigravity' && status === undefined) {
+    // An older listener can still serve the providers it knows during an app upgrade.
+    if (loaded && ['antigravity', 'copilot'].includes(provider) && status === undefined) {
       const required = configured.some((model) => model.provider === provider);
-      add(required ? 'FAIL' : 'INFO', `${label}: the running service does not report this provider. Restart the bridge when chats are idle to load Google support.`);
+      add(required ? 'FAIL' : 'INFO', `${label}: the running service does not report this provider. Restart the bridge when chats are idle to load it.`);
       continue;
     }
     if (![true, false, null].includes(status?.executable) || !Number.isSafeInteger(status.models) || status.models < 0 ||
@@ -114,7 +114,7 @@ function checkProviders(add, statuses, loaded, configured = []) {
       add('OK', `${label}: CLI found, ${counts}.`);
     }
   }
-  if (!possible) add('FAIL', 'No usable native provider routes found. Install and sign in to Claude Code, Grok or Google Antigravity, then run codexbridge add.');
+  if (!possible) add('FAIL', 'No usable native provider routes found. Install and sign in to Claude Code, Grok, Google Antigravity or GitHub Copilot, then run codexbridge add.');
   add('INFO', 'Provider logins, quotas and responses were not tested.');
 }
 

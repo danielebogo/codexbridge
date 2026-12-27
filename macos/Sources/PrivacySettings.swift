@@ -129,6 +129,7 @@ struct PrivacySettings: View {
         case "claude": return "Anthropic · through your Claude account"
         case "grok": return "xAI · through your Grok account"
         case "antigravity": return "Google · through your Google account"
+        case "copilot": return "GitHub, then the model’s own provider"
         case "openrouter": return "OpenRouter, then the model’s own provider"
         case "nim": return "NVIDIA · its trial API may record prompts"
         default: return connection.company.map { "\($0) · through its API" } ?? "The endpoint you configured"

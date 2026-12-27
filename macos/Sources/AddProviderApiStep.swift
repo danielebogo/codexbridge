@@ -20,6 +20,13 @@ struct AddProviderApiStep: View {
                 listing: listing,
                 flow: flow
             )
+            if let host = listing.host, flow.isUsingKey {
+                toolCard
+                AddProviderHostRow(
+                    host: host,
+                    flow: flow
+                )
+            }
             AddProviderFormRow(label: "Name", hint: "Shown in Settings and after this provider’s model names in Codex.") {
                 TextField("Name", text: $flow.accountName, prompt: Text(flow.suggestedName ?? "Studio vLLM"))
             }
@@ -42,11 +49,12 @@ struct AddProviderApiStep: View {
                 }
             }
             AddProviderFormRow(
-                label: "API key",
-                hint: "Saved in a file only you can read, and kept out of Time Machine and logs.",
-                link: listing.keyPage.map { ("Get a key", $0) }
+                label: keyLabel,
+                hint: [keyOffer?.hint, "Saved in a file only you can read, and kept out of Time Machine and logs."].compactMap { $0 }.joined(separator: " "),
+                link: listing.keyPage.map { (keyOffer?.label == nil ? "Get a key" : "Create a \(keyLabel.lowercased())", $0) }
             ) {
-                SecureField("API key", text: $flow.apiKey, prompt: Text("Paste your key"))
+                SecureField(keyLabel, text: $flow.apiKey, prompt: Text("Paste your \(keyOffer?.label == nil ? "key" : keyLabel.lowercased())"))
+                if let refusal = flow.keyRefusal { Text(refusal).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             }
             if let names = listing.modelNames {
                 AddProviderFormRow(label: names.label, hint: names.hint) {
@@ -67,20 +75,29 @@ struct AddProviderApiStep: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if flow.isUsingKey {
-                AddProviderFormRow(label: "Runs through") {
-                    AddProviderToolCard(
-                        flow: flow,
-                        monitor: monitor
-                    )
-                }
-            }
+            if flow.isUsingKey, listing.host == nil { toolCard }
             AddProviderFormRow(label: "Billing", hint: listing.note) {
                 Text(flow.isUsingKey ? listing.keyBillingSummary : listing.billingSummary(at: flow.apiBaseUrl))
             }
         }
         .textFieldStyle(.roundedBorder)
         .disabled(flow.isBusy)
+    }
+
+    /// The key the provider's tool takes, or nil for an API.
+    private var keyOffer: ProviderListing.KeyOffer? { flow.isUsingKey ? listing.apiKey : nil }
+
+    /// What the key is called.
+    private var keyLabel: String { keyOffer?.label ?? "API key" }
+
+    /// The tool that uses the key.
+    private var toolCard: some View {
+        AddProviderFormRow(label: "Runs through") {
+            AddProviderToolCard(
+                flow: flow,
+                monitor: monitor
+            )
+        }
     }
 
     /// What the last test found.
@@ -93,7 +110,7 @@ struct AddProviderApiStep: View {
         case .signedIn:
             Label("Connected. \(modelCount) found.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         case .signedOut:
-            Label("The key was refused. Check it and test again.", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+            Label("The \(keyOffer?.label?.lowercased() ?? "key") was refused. Check it and test again.", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
         case .failed, .notInstalled:
             Label("Couldn’t connect. Check the details above and test again.", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
         case nil:

@@ -257,7 +257,7 @@ for (const providers of [[], ['grok']]) test(`test_installer_${providers.length 
   const config = JSON.parse(fs.readFileSync(path.join(installer.home, '.codex-claude-bridge/config.json')));
   assert.deepEqual(config.models, []);
   assert.doesNotMatch(result.stdout, /choose a detected/);
-  assert.match(result.stderr, /No provider is ready\. Sign in to Claude Code, Grok or Google Antigravity and rerun the installer, or add an API account in Codex Bridge Settings → Providers\./);
+  assert.match(result.stderr, /No provider is ready\. Sign in to Claude Code, Grok, Google Antigravity or GitHub Copilot and rerun the installer, or add an API account in Codex Bridge Settings → Providers\./);
   assert.doesNotMatch(result.stderr, /private-token-do-not-print/);
   assert.match(fs.readFileSync(installer.config, 'utf8'), /^openai_base_url = "http:\/\/127\.0\.0\.1:\d+\/.+\/backend-api\/codex" # codex-claude-bridge$/m);
   const plist = fs.readFileSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), 'utf8');

@@ -869,6 +869,7 @@ test('test_catalogs_accountsThatDoNotAnswer_sayWhetherSigningInHelps', async (t)
     { provider: 'claude', reason: 'signedOut' },
     { provider: 'grok', reason: 'signedOut' },
     { provider: 'antigravity', reason: 'notInstalled' },
+    { provider: 'copilot', reason: 'notInstalled' },
     { provider: 'claude', connection: 'claude-work', reason: 'failed' },
   ]);
   assert.deepEqual((await read('claude-work')).problems, [{ provider: 'claude', connection: 'claude-work', reason: 'failed' }]);
@@ -894,5 +895,6 @@ test('test_tools_installedCommands_haveTheirPathAndVersion', async (t) => {
     { provider: 'claude', path: path.join(f.bin, 'claude'), version: '2.1.348', multipleAccounts: true },
     { provider: 'grok', path: path.join(f.bin, 'grok'), multipleAccounts: true },
     { provider: 'antigravity', multipleAccounts: false },
+    { provider: 'copilot', multipleAccounts: true },
   ]);
 });

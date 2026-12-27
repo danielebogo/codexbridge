@@ -662,8 +662,11 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     }
 
     /// The command that opens the CLI's own sign-in for an account. It needs a terminal.
-    func signInCommand(for account: String) -> (executable: URL, arguments: [String]) {
-        (runtime, [script("codexbridge.js"), "sign-in", account])
+    func signInCommand(
+        for account: String,
+        host: String? = nil
+    ) -> (executable: URL, arguments: [String]) {
+        (runtime, [script("codexbridge.js"), "sign-in", account] + [host].compactMap { $0 })
     }
 
     /// Returns once no operation is running. Another one can still start before the caller acts.

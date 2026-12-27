@@ -76,6 +76,7 @@ export const DEFAULTS = {
   // Used only by explicitly configured Grok routes; the CLI retains its own existing OAuth login.
   grokPath: 'grok',
   agyPath: 'agy',
+  copilotPath: 'copilot',
   // Models added to Codex's picker. `claudeModel` is passed to `claude --model`.
   // Every displayName includes the model version (e.g. "Fable 5.2", not "Fable"), so
   // the picker always shows exactly which model a chat runs on.

@@ -73,7 +73,7 @@ struct AddProviderToolCard: View {
     /// Asks for a tool installed in an unusual place.
     private func chooseBinary() {
         let panel = NSOpenPanel()
-        panel.message = "Choose the claude, grok or agy command."
+        panel.message = "Choose the claude, grok, agy or copilot command."
         panel.prompt = "Choose"
         panel.showsHiddenFiles = true
         panel.canChooseDirectories = false

@@ -42,6 +42,30 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
 
         /// Where the user gets a key.
         let keyUrl: String
+
+        /// What the key is called, or nil for an API key.
+        var label: String?
+
+        /// The name of this way to connect, or nil for an API key.
+        var choice: String?
+
+        /// The name of the other way to connect, or nil for a subscription.
+        var signInChoice: String?
+
+        /// Which key to use, when not every one works.
+        var hint: String?
+
+        /// How a kind of key the tool never accepts begins.
+        var refusedPrefix: String?
+
+        /// Why the tool never accepts that kind of key.
+        var refusal: String?
+
+        /// Why the tool never accepts this key, or nil when it may.
+        func refusal(of key: String) -> String? {
+            guard let refusedPrefix, key.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(refusedPrefix) else { return nil }
+            return refusal
+        }
     }
 
     /// The identifier of the provider reached at an address the user gives.
@@ -80,6 +104,9 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
     /// The API key its tool also takes, or nil when it only signs in.
     var apiKey: KeyOffer?
 
+    /// The field for another server of the provider, or nil when there is only one.
+    var host: Field?
+
     /// Whether it runs through a signed-in command-line tool.
     var usesCommandLineTool: Bool { method == BridgeConnection.Method.cli.rawValue }
 
@@ -91,7 +118,7 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
 
     /// What an account needs, in one line.
     var requirement: String {
-        if usesCommandLineTool { return "\(apiKey == nil ? "Subscription" : "Subscription or API key"), through its command-line tool" }
+        if usesCommandLineTool { return "\(apiKey.map { "Subscription or \($0.choice?.lowercased() ?? "API key")" } ?? "Subscription"), through its command-line tool" }
         // "Base URL" reads better as the address it is.
         let extra = [address?.label, modelNames?.label].compactMap { $0 == "Base URL" ? "address" : $0?.lowercased() }
         return (["API key"] + extra).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
@@ -111,7 +138,9 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
     }
 
     /// Who pays for an account that uses an API key through the provider's tool, in words.
-    var keyBillingSummary: String { "Per token, to your \(company ?? name) API account. Your plan is not used." }
+    var keyBillingSummary: String {
+        apiKey?.billing == billing ? billingSummary(at: "") : "Per token, to your \(company ?? name) API account. Your plan is not used."
+    }
 
     /// Whether a search finds it, by name, company or identifier.
     func matches(_ search: String) -> Bool {

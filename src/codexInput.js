@@ -227,7 +227,7 @@ export function isPromptMessage(item) {
  * @param {object} body Responses API request body from Codex
  * @param {(sid: string, turnId: string) => boolean} isLatestTurn
  * @param {(sid: string) => string[]} agentMessageIdsForSession IDs already sent to this native session
- * @param {{provider?: 'claude' | 'grok' | 'antigravity', connection?: string, resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider, its connection when it is not the default one, and an optional verified steer checkpoint
+ * @param {{provider?: 'claude' | 'grok' | 'antigravity' | 'copilot', connection?: string, resumeAfter?: {sid: string, index: number, callIds?: Set<string>, agentMessageIds?: string[]}}} options Provider, its connection when it is not the default one, and an optional verified steer checkpoint
  */
 export function parseCodexRequest(body, isLatestTurn = () => false, agentMessageIdsForSession = () => [], { provider = 'claude', connection = provider, resumeAfter = null } = {}) {
   const rawInput = Array.isArray(body.input) ? body.input : [];

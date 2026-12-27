@@ -61,3 +61,5 @@
 - Keep budget enforcement alive when a Settings view closes. Test overlapping reads with reversed completions, including a failed or cancelled newer read, and use the same local Gregorian days as the bridge.
 - Apply each account removal once. Replay a status with the same removal after a new sign-in starts, and verify that unrelated changes leave the new sign-in and current selection intact.
 - Track the submitted name separately from the live draft. Test external renames during focus and a user reverting the text while the previous save is in flight.
+- Test a tool call longer than any plausible default timeout against the real CLI before trusting an ACP or MCP integration. Copilot drops an MCP call after about three minutes unless the server configuration sets its own timeout, and the ACP form has no field for it.
+- Usage reported for a turn can add up several requests. Use the reported conversation size for context limits, and the turn total only for consumption.

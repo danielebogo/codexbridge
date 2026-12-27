@@ -12,6 +12,7 @@ import { ResourceBudget } from './resourceBudget.js';
 import { nativeSearchDenials } from './searchScope.js';
 import { providerWorkspace, providerCommand } from './providerPrivacy.js';
 import { antigravityEnvironment, providerCommands, providerLabels } from './modelConfig.js';
+import { providerRegistry } from './providerRegistry.js';
 import { folderAccess } from './folderAccess.js';
 import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
 import {
@@ -166,9 +167,10 @@ export async function runClaudeTurn({
   const provider = config.nativeProvider ?? 'claude';
   const connection = config.nativeConnection ?? provider;
   const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
-  const google = provider === 'antigravity';
+  const { codexToolsOnly } = providerRegistry[provider];
+  const assistant = { grok: 'Grok', antigravity: 'Gemini', copilot: 'Copilot' }[provider];
   const providerNote = (text) => provider === 'claude' ? text
-    : text.replaceAll('Claude Code', label).replaceAll('Claude', google ? 'Gemini' : 'Grok');
+    : text.replaceAll('Claude Code', label).replaceAll('Claude', assistant);
   const workspace = providerWorkspace(parsed.cwd);
   if (workspace.error) {
     stream.fail(workspace.error);
@@ -177,7 +179,7 @@ export async function runClaudeTurn({
   const caps = await claudeCapabilities(config.claudePath);
   if (!caps.ok) {
     const key = `${providerCommands[provider]}Path`;
-    const login = { claude: 'claude auth login', grok: 'grok login', antigravity: 'agy login' }[provider];
+    const login = { claude: 'claude auth login', grok: 'grok login', antigravity: 'agy login', copilot: 'copilot login' }[provider];
     stream.textDelta(
       `Couldn't start ${label} (\`${config[key]}\`). Check it's installed and logged in (\`${login}\`), then set \`${key}\` in ~/.codex-claude-bridge/config.json if it isn't on PATH.`,
     );
@@ -230,7 +232,7 @@ export async function runClaudeTurn({
     const requestedEffort = EFFORT[String(effort || '').toLowerCase()];
     const nativeEffort = provider === 'grok' && requestedEffort === 'max' ? 'xhigh' : requestedEffort;
     // CLI-wide flag support does not mean every model accepts that effort.
-    const supported = modelCfg.reasoningEfforts ?? (google ? [] : undefined);
+    const supported = modelCfg.reasoningEfforts ?? (codexToolsOnly ? [] : undefined);
     const effortLevel = supported && !supported.includes(nativeEffort) ? undefined : nativeEffort;
     if (caps.effort && effortLevel) args.push('--effort', effortLevel);
     if (parsed.resume) args.push('--resume', parsed.resume.sid);
@@ -251,7 +253,7 @@ export async function runClaudeTurn({
       ? [
           `Use \`mcp__${CODEX_TOOLS_SERVER}__${workspaceTool}\` for ordinary file reads, workspace searches, and shell commands.`,
           'For example, use sed -n to read a line range, rg -n to search contents, and rg --files to find files. Use separate calls for independent operations so Codex can label them.',
-          macClaude || google
+          macClaude || codexToolsOnly
             ? 'Run all shell commands and recursive searches through Codex. Never retry a denied operation with a different tool.'
             : 'Use provider tools when needed for specialized reads or a provider-specific working directory, shell environment, or background job. Honor the active permissions on either path. Do not retry an operation with another tool to get around a denial.',
           'If a Codex shell command returns a session ID, use Codex write_stdin when offered, or the write_stdin tool inside Codex exec, to continue it.',
@@ -262,7 +264,7 @@ export async function runClaudeTurn({
             ? 'For executor options outside this tool’s schema, such as tty, max_output_tokens, or yield_time_ms, call mcp__codex__exec and use tools.exec_command with its offered schema.'
             : '',
         ].filter(Boolean).join('\n')
-      : google || workspace.isolated ? '' : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
+      : codexToolsOnly || workspace.isolated ? '' : 'Use your built-in tools for ordinary file reads, workspace searches, and shell work under the active permission mode.';
     const hasNativeClock = Array.isArray(codexTools) && codexTools.some((tool) =>
       tool?.type === 'namespace' && tool.name === 'clock' && Array.isArray(tool.tools) &&
       tool.tools.some((nested) => nested?.type === 'function' && nested.name === 'sleep'));
@@ -288,7 +290,7 @@ export async function runClaudeTurn({
           'Consent in chat does not change system permissions. Respect any refusal. Never seek broad access or retry a denied operation through another tool.',
         ].filter(Boolean).join(' ')
       : '';
-    const toolPolicy = google
+    const toolPolicy = codexToolsOnly
       ? 'Use only the tools supplied by the codex MCP server. Native shell, file, web and agent tools are unavailable. If a required tool is missing, explain the limitation.'
       : '';
     const system = [providerNote(BRIDGE_NOTE), toolPolicy, providerNote(questionsNote), catalog.size ? providerNote(CODEX_TOOLS_NOTE) : '', workspaceNote, searchNote, config.extraSystemPrompt, ...parsed.agentsMd, skills, parsed.codexMemory]
@@ -297,7 +299,7 @@ export async function runClaudeTurn({
     args.push('--append-system-prompt', system);
     const mcpConfig = { mcpServers: {} };
     const env = { ...claudeEnvironment(parsed.threadId), ...config.nativeEnvironment };
-    if (google) env.CODEX_BRIDGE_AGY_TOOLS = JSON.stringify([...catalog.keys()]);
+    if (codexToolsOnly) env.CODEX_BRIDGE_TOOL_NAMES = JSON.stringify([...catalog.keys()]);
     // Calls Claude makes to Codex's tools; each waits here until Codex returns its result.
     const queuedCodexCalls = [];
     const nextCalls = process.platform === 'darwin'
@@ -327,7 +329,7 @@ export async function runClaudeTurn({
     }
     // Codex's own executor already provides Computer Use with the right turn metadata, including the in-app browser; the direct proxy is the fallback.
     const codexRunsComputerUse = [...catalog.values()].some((entry) => entry.namespace === 'mcp__cua_repl');
-    if (!google && config.codexComputerUseMcpConfig && !codexRunsComputerUse) {
+    if (!codexToolsOnly && config.codexComputerUseMcpConfig && !codexRunsComputerUse) {
       mcpConfig.mcpServers.cua_repl = {
         command: process.execPath,
         args: [fileURLToPath(new URL('./cuaMcpProxy.js', import.meta.url))],
@@ -412,7 +414,7 @@ export async function runClaudeTurn({
       provider,
       // A failed Google load or fork must never advance the source session's marker.
       // The ACP adapter emits init only after verifying the session and selectors.
-      sid: google ? null : parsed.resume?.sid || null,
+      sid: codexToolsOnly ? null : parsed.resume?.sid || null,
       cwd,
       streamedMessageIds: new Set(),
       currentMessageId: null,
@@ -638,7 +640,7 @@ export async function runClaudeTurn({
       log.info(`handed ${calls.map((call) => call.entry.name).join(', ')} to codex`);
       logLifecycle(log, 'handoff', { turn: nativeTurnId, thread: parsed.threadId, tools: calls.map((call) => call.entry.name).join(','), calls: calls.length });
       // The CLI's final result adds up the whole turn, including the part before this handoff.
-      stream.complete(usageSoFar(ctx), { endTurn: false, consumed: ctx.provider === 'claude' ? null : undefined });
+      stream.complete(usageSoFar(ctx), { endTurn: false, consumed: reportsWholeTurn(ctx) ? null : undefined });
       stream = null;
       if (waiting.size) startWait(calls);
     }
@@ -698,7 +700,7 @@ const QUESTION_WAIT_MS = 2 * 60 * 1000;
 const QUESTION_WAIT_GRACE_MS = 15 * 1000;
 
 function usageSoFar(ctx, outputTokens) {
-  if (ctx.provider === 'grok' || ctx.provider === 'antigravity') {
+  if (ctx.provider !== 'claude') {
     // ACP can report only a total, or final usage without any assistant chunks.
     // Pass ACP-reported input through without adding Claude-specific cache counts.
     const usage = { ...ctx.lastUsage, ...ctx.result?.usage };
@@ -709,9 +711,13 @@ function usageSoFar(ctx, outputTokens) {
   return usageObject({ input: contextTokens, cached: u.cache_read_input_tokens || 0, output: outputTokens ?? u.output_tokens ?? 0 });
 }
 
-// Claude's result reports what the whole turn used, cache writes included; other CLIs only what they sent back.
+/** Whether the CLI's result says what the whole turn used, cache writes included. The others say only what they sent back. */
+function reportsWholeTurn(ctx) {
+  return ctx.provider === 'claude' || ctx.provider === 'copilot';
+}
+
 function turnConsumption(ctx) {
-  const u = ctx.provider === 'claude' ? ctx.result?.usage : null;
+  const u = ctx.provider === 'claude' ? ctx.result?.usage : ctx.result?.turnUsage;
   if (!u) return undefined;
   return { input: u.input_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 };
 }

@@ -38,7 +38,7 @@ export function modelsFromConfig(user) {
     const provider = model?.provider ?? 'claude';
     const nativeModel = model?.model ?? (provider === 'claude' ? model?.claudeModel : undefined);
     if (!model || typeof provider !== 'string' || !Object.hasOwn(providerRegistry, provider) || ['slug', 'displayName'].some((key) => typeof model[key] !== 'string' || !model[key].trim()) || typeof nativeModel !== 'string' || !nativeModel.trim() || slugs.has(model.slug)) {
-      throw new Error('Each model needs a unique slug, displayName, supported provider (claude, grok or antigravity), and native model (model, or legacy claudeModel).');
+      throw new Error('Each model needs a unique slug, displayName, supported provider (claude, grok, antigravity or copilot), and native model (model, or legacy claudeModel).');
     }
     connectionForModel({ connections }, model); // A route must never load without the exact connection it names.
     if (model.alias !== undefined && (typeof model.alias !== 'string' || !model.alias.trim())) throw new Error('Model alias must be a non-empty string');

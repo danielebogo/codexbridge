@@ -4,6 +4,7 @@ enum BridgeProvider {
     static let names = [
         "claude": "Claude Code",
         "grok": "Grok",
-        "antigravity": "Google Antigravity"
+        "antigravity": "Google Antigravity",
+        "copilot": "GitHub Copilot"
     ]
 }

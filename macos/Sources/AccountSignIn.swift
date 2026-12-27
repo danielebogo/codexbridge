@@ -47,7 +47,12 @@ final class AccountSignIn: ObservableObject {
     /// Opens the sign-in and checks the account until it succeeds. Opening it again restarts the wait.
     ///
     /// An API account has no sign-in: nothing opens, and `issue` points to its key instead.
-    func start(_ account: String) {
+    ///
+    /// - Parameter host: Another server of the provider, for a tool that can sign in to one.
+    func start(
+        _ account: String,
+        host: String? = nil
+    ) {
         stop(account)
         issue = nil
         if let connection = bridge.connections.first(where: { $0.id == account }), connection.usesApiKey {
@@ -55,7 +60,10 @@ final class AccountSignIn: ObservableObject {
             return
         }
         do {
-            let command = bridge.signInCommand(for: account)
+            let command = bridge.signInCommand(
+                for: account,
+                host: host
+            )
             let script = try TerminalCommand.write(
                 command.executable,
                 arguments: command.arguments

@@ -595,7 +595,7 @@ test('test_command_locate_savesOnlyASupportedExecutable', async (t) => {
   fs.writeFileSync(other, '', { mode: 0o755 });
   fs.writeFileSync(plain, '', { mode: 0o644 });
 
-  for (const [file, message] of [[other, /named claude, grok or agy/], [plain, /cannot be run/], ['grok', /complete path/]]) {
+  for (const [file, message] of [[other, /named claude, grok, agy, or copilot/], [plain, /cannot be run/], ['grok', /complete path/]]) {
     const refused = await f.run(['locate', file]);
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, message);

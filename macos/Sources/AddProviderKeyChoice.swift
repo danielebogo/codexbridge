@@ -9,11 +9,11 @@ struct AddProviderKeyChoice: View {
     @ObservedObject var flow: AddProviderFlow
 
     var body: some View {
-        if listing.apiKey != nil {
+        if let offer = listing.apiKey {
             AddProviderFormRow(label: "Connect with") {
                 Picker("Connect with", selection: isUsingKey) {
-                    Text("Subscription").tag(false)
-                    Text("API key").tag(true)
+                    Text(offer.signInChoice ?? "Subscription").tag(false)
+                    Text(offer.choice ?? "API key").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
