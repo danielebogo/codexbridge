@@ -47,3 +47,28 @@ export async function selectSessionOptions(rpc, sessionId, session, wanted, { la
   }
   return selectors;
 }
+
+/**
+ * Estimates the memory that parsed values keep after their message. The explicit worklist lets even deeply
+ * nested arguments need no recursive walk.
+ */
+export function retainedToolBytes(...values) {
+  const pending = values;
+  let bytes = 0;
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      bytes += 32 + value.length * 2;
+    } else if (Array.isArray(value)) {
+      bytes += 128 + value.length * 32;
+      for (const item of value) pending.push(item);
+    } else if (value && typeof value === 'object') {
+      bytes += 128;
+      for (const key of Object.keys(value)) {
+        bytes += 64 + key.length * 2;
+        pending.push(value[key]);
+      }
+    }
+  }
+  return bytes;
+}

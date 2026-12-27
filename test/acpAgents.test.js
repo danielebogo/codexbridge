@@ -10,6 +10,11 @@
 // - Codex told to compact a conversation that the agent has no way to compact
 // - A sign-in that the bridge then does not find, or settings written by the sign-in and lost at the next turn
 // - A gate that lets a tool through when it cannot read the request
+// - A permission taken from the title of a call, after that call ended, or after it was refused
+// - A mode change during the turn that gives the agent its own tools back
+// - A version or start-up check that reads the user's own settings of that CLI, or the project's
+// - A model listed and then refused, or settings of the CLI lost because the bridge wrote at the same time
+// - Large arguments of calls nobody needs any more, or a turn's folder left behind by an interrupted check
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +23,7 @@ import path from 'node:path';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { agentLaunch } from '../src/acpAgents.js';
+import { AgentToolCalls, agentLaunch } from '../src/acpAgents.js';
 import { DEFAULTS } from '../src/config.js';
 import { nativeRuntime } from '../src/providers.js';
 import { providerWorkspace } from '../src/providerPrivacy.js';
@@ -135,6 +140,47 @@ describe('agents', { concurrency: 8 }, () => {
       assert.deepEqual(answers(result), ['once', 'no', 'no', 'no', 'no', 'no', 'no'], result.result?.result);
     });
 
+    test(`test_turn_${provider}CallThatChangesTool_stopsTheTurn`, async (t) => {
+      const result = await turn(t, provider, { text: 'renamed' });
+
+      assert.equal(result.code, 1);
+      assert.match(result.result.result, /changed a call .*Execute.*stopped/);
+    });
+
+    test(`test_turn_${provider}PermissionWithoutAnOpenCall_isRefused`, async (t) => {
+      const result = await turn(t, provider, { text: 'lateRequests' });
+
+      assert.deepEqual(answers(result), provider === 'qoder' ? ['no', 'no', 'no'] : ['no', 'no', 'no', 'no'], result.result?.result);
+    });
+
+    test(`test_checks_${provider}_useItsOwnFolderAndNotTheProjects`, async (t) => {
+      const f = agentHome(t, provider);
+
+      const { tools } = await f.state('tools');
+      await capabilities(f, provider);
+
+      assert.equal(tools.find((tool) => tool.provider === provider).version, '1.2.3');
+      const checks = f.record().filter(({ argv }) => ['--version', '--help'].includes(argv?.[0]));
+      assert.deepEqual(checks.map(({ argv }) => argv[0]), ['--version', '--help']);
+      const own = path.join(f.bridge, 'agents', provider);
+      for (const { environment, cwd } of checks) {
+        const place = { qoder: 'QODER_CONFIG_DIR', augment: 'AUGMENT_CACHE_DIR', droid: 'FACTORY_HOME_OVERRIDE', devin: 'XDG_DATA_HOME', junie: 'JUNIE_HOME', bob: 'HOME' }[provider];
+        assert.ok(environment[place]?.startsWith(own), place);
+        assert.notEqual(cwd, f.home);
+      }
+    });
+
+    test(`test_catalogs_${provider}ModelItRefuses_isLeftOut`, async (t) => {
+      if (provider === 'bob') return; // It chooses the model by itself.
+      for (const setup of [{ stuck: 'model' }, { refused: 'vendor/model-b' }]) {
+        const f = agentHome(t, provider, setup);
+
+        await f.cli(['add']);
+
+        assert.deepEqual(f.config().models.map((entry) => entry.model), ['model-a'], JSON.stringify(setup));
+      }
+    });
+
     test(`test_turn_${provider}OwnTool_stopsTheTurn`, async (t) => {
       const result = await turn(t, provider, { text: 'native' });
 
@@ -223,6 +269,14 @@ describe('agents', { concurrency: 8 }, () => {
     });
   }
 
+  /** Runs the check the service makes when it starts, in a process whose environment is the test's. */
+  function capabilities({ start, bridge, bin }, provider) {
+    const script = `import { claudeCapabilities } from ${JSON.stringify(new URL('../src/claudeRunner.js', import.meta.url).href)};
+      const { ok } = await claudeCapabilities(${JSON.stringify(path.join(bin, providerRegistry[provider].command))}, ${JSON.stringify(provider)}, ${JSON.stringify(bridge)});
+      if (!ok) process.exitCode = 1;`;
+    return start(['--input-type=module', '-e', script]);
+  }
+
   /** A bridge home whose only CLI is the stand-in for one agent. */
   function agentHome(t, provider, setup = {}) {
     const home = temporary(t);
@@ -236,14 +290,15 @@ describe('agents', { concurrency: 8 }, () => {
     fs.writeFileSync(configFile, JSON.stringify({ port: 18787, models: [], connections: [] }));
     const record = path.join(home, 'record.jsonl');
     const env = { HOME: home, PATH: bin, CODEX_CLAUDE_BRIDGE_HOME: bridge, FAKE_AGENT: JSON.stringify({ ...setup, provider, record }) };
-    const start = (name, args) => {
-      const child = run(process.execPath, [fileURLToPath(new URL(`../scripts/${name}`, import.meta.url)), ...args], { env, cwd: home });
+    const start = (args, more = {}) => {
+      const child = run(process.execPath, args, { env: { ...env, ...more }, cwd: home });
       child.child.stdin.end();
       return child;
     };
+    const script = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
     return {
-      bridge, record: () => lines(record), config: () => JSON.parse(fs.readFileSync(configFile, 'utf8')),
-      cli: (args) => start('codexbridge.js', args), state: async (...args) => JSON.parse((await start('app-state.js', args)).stdout),
+      home, bridge, bin, start, record: () => lines(record), config: () => JSON.parse(fs.readFileSync(configFile, 'utf8')),
+      cli: (args) => start([script('codexbridge.js'), ...args]), state: async (...args) => JSON.parse((await start([script('app-state.js'), ...args])).stdout),
     };
   }
 
@@ -266,11 +321,107 @@ describe('agents', { concurrency: 8 }, () => {
       const result = await turn(t, 'bob', { setup: { mode: 'agent' }, args });
 
       assert.equal(result.code, 1);
-      assert.match(result.result.result, /did not start in its Codex-only mode/);
+      assert.match(result.result.result, /not in its Codex-only mode/);
       assert.deepEqual(requests(result, 'session/prompt'), []);
     }
     const { record } = await turn(t, 'bob');
     assert.deepEqual(requests({ record }, 'session/new')[0]._meta, { 'bob/mode': 'codex-bridge' });
+  });
+
+  test('test_turn_bobThatLeavesItsMode_stopsBeforeOrDuringThePrompt', async (t) => {
+    const during = await turn(t, 'bob', { text: 'leavesMode' });
+    const before = await turn(t, 'bob', { setup: { laterMode: 'agent' }, args: ['--resume', 'old-session', '/compact'], servers: {} });
+
+    for (const result of [during, before]) {
+      assert.equal(result.code, 1);
+      assert.match(result.result.result, /not in its Codex-only mode/);
+    }
+    assert.deepEqual(requests(before, 'session/prompt'), []);
+  });
+
+  test('test_catalogs_bobInAnotherMode_offersNoModel', async (t) => {
+    const f = agentHome(t, 'bob', { mode: 'agent' });
+
+    const { catalogs, problems } = await f.state('catalogs', 'bob');
+
+    assert.deepEqual([catalogs, problems], [[], [{ provider: 'bob', reason: 'failed' }]]);
+  });
+
+  test('test_turn_bobPermissionWithTheSameTitle_isRefusedForAnotherOrNoTool', async (t) => {
+    assert.deepEqual(answers(await turn(t, 'bob', { text: 'sameTitle' })), ['no', 'no']);
+  });
+
+  test('test_turn_agentWithoutItsCompactCommand_reportsNoSize', async (t) => {
+    const { result } = await turn(t, 'bob', { setup: { withoutCompact: true } });
+
+    assert.deepEqual([result.modelUsage, result.usage], [undefined, undefined]);
+  });
+
+  test('test_calls_argumentsNobodyNeeds_areNotKept', () => {
+    const large = { text: 'x'.repeat(1_000_000) };
+    const offered = new Set(['read_probe']);
+    const droid = new AgentToolCalls('droid', offered);
+    for (let index = 0; index < 5; index++) droid.update({ toolCallId: `n${index}`, name: 'Execute', title: 'Execute', rawInput: large });
+    droid.update({ toolCallId: 'c1', name: 'codex__read_probe', title: 'x', rawInput: large });
+    const qoder = new AgentToolCalls('qoder', offered);
+    const request = (toolCallId) => ({ toolCallId, title: 'x', rawInput: large, _meta: { qoder: { toolName: 'mcp__codex__read_probe' } } });
+
+    assert.ok(droid.retainedBytes > 0 && droid.retainedBytes < 10_000, String(droid.retainedBytes));
+    assert.equal(qoder.permit(request('q1')), true);
+    assert.ok(qoder.retainedBytes > 1_000_000, 'its arguments are still to be shown');
+    assert.deepEqual(qoder.update({ ...request('q1'), rawInput: undefined }).input, large);
+    assert.ok(qoder.retainedBytes < 10_000, String(qoder.retainedBytes));
+  });
+
+  test('test_discovery_junieInterrupted_removesItsTurnFolder', async (t) => {
+    const f = agentHome(t, 'junie', { stalled: true });
+    const scratch = temporary(t);
+    const discovery = f.start([fileURLToPath(new URL('../scripts/codexbridge.js', import.meta.url)), 'add'], { TMPDIR: scratch });
+    const ended = assert.rejects(discovery, { signal: 'SIGTERM' });
+    while (!f.record().some(({ method }) => method === 'session/new')) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.notDeepEqual(fs.readdirSync(scratch), []);
+
+    discovery.child.kill('SIGTERM');
+    await ended;
+
+    assert.deepEqual(fs.readdirSync(scratch).filter((name) => name.startsWith('ccb-')), []);
+  });
+
+  test('test_launch_bobSettingsBeingWritten_waitsAndKeepsThem', async (t) => {
+    const home = temporary(t);
+    const file = path.join(home, '.bob/settings/settings.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"licenseCon');
+    const writer = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(file)}, '{"licenseConsent":true}'), 150)`]);
+    const written = new Promise((resolve) => writer.on('close', resolve));
+
+    agentLaunch('bob', { home }).close();
+    await written;
+
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual([settings.licenseConsent, settings.session.defaultMode], [true, 'codex-bridge']);
+  });
+
+  test('test_launch_bobSettingsUnreadable_explainsAndKeepsThem', (t) => {
+    const home = temporary(t);
+    const file = path.join(home, '.bob/settings/settings.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{"licenseCon');
+
+    assert.throws(() => agentLaunch('bob', { home }), /settings\.json.*repair or delete/);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"licenseCon');
+  });
+
+  test('test_launch_bobSettingsAlreadyRight_areNotWrittenAgain', (t) => {
+    const home = temporary(t);
+    agentLaunch('bob', { home }).close();
+    const file = path.join(home, '.bob/settings/settings.json');
+    const asBobWrites = JSON.stringify({ licenseConsent: true, ...JSON.parse(fs.readFileSync(file, 'utf8')) });
+    fs.writeFileSync(file, asBobWrites);
+
+    agentLaunch('bob', { home }).close();
+
+    assert.equal(fs.readFileSync(file, 'utf8'), asBobWrites);
   });
 
   test('test_turn_bobSettings_keepWhatTheSignInWrote', async (t) => {
@@ -324,6 +475,7 @@ describe('agents', { concurrency: 8 }, () => {
   for (const [name, input, status] of [
     ['codexTool', { tool_name: 'codex__exec_command', tool_input: {} }, 0], ['codexToolLongName', { tool_name: 'mcp__codex__exec_command' }, 0], ['toolSearch', { tool_name: 'ToolSearch' }, 0],
     ['shell', { tool_name: 'Execute' }, 2], ['shellNamingACodexTool', { tool_name: 'Execute', tool_input: { command: '"tool_name":"codex__exec_command"' } }, 2],
+    ['listOfNames', { tool_name: ['codex__read_probe'] }, 2],
     ['otherServer', { tool_name: 'linear__create' }, 2], ['noName', {}, 2], ['notJson', undefined, 2],
   ]) test(`test_droidGate_${name}_exits${status}`, (t) => {
     assert.equal(gate(t, input === undefined ? '{"tool_name":"ToolSearch"' : JSON.stringify(input)), status);

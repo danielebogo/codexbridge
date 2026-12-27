@@ -8,8 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
 import { defaultBufferBudget } from './resourceBudget.js';
-import { AgentToolCalls, agentLaunch, agentSignIn, agentTraits, configureAgent, isAcpAgent } from './acpAgents.js';
-import { offeredCodexTools } from './acpSession.js';
+import { AgentToolCalls, agentLaunch, agentSignIn, agentTraits, changedMode, configureAgent, isAcpAgent, requireCodexMode } from './acpAgents.js';
+import { offeredCodexTools, retainedToolBytes } from './acpSession.js';
 import { antigravityToolName, configureAntigravity } from './antigravityAcp.js';
 import { configureCopilot, copilotArguments, copilotContext, copilotToolName, takeCopilotPermission } from './copilotAcp.js';
 import { GROK_STANDARD_MODEL, GROK_FAST_MODEL, antigravityEnvironment } from './modelConfig.js';
@@ -200,29 +200,6 @@ function estimateAcpMessageBytes(line, wireBytes, budget) {
   return estimated;
 }
 
-// Size only the parsed fields that outlive this frame. Use an explicit
-// worklist so even deeply nested pending arguments need no recursive walk.
-function estimatePendingToolBytes(title, rawInput) {
-  const pending = [title, rawInput];
-  let bytes = 0;
-  while (pending.length) {
-    const value = pending.pop();
-    if (typeof value === 'string') {
-      bytes += 32 + value.length * 2;
-    } else if (Array.isArray(value)) {
-      bytes += 128 + value.length * 32;
-      for (const item of value) pending.push(item);
-    } else if (value && typeof value === 'object') {
-      bytes += 128;
-      for (const key of Object.keys(value)) {
-        bytes += 64 + key.length * 2;
-        pending.push(value[key]);
-      }
-    }
-  }
-  return bytes;
-}
-
 /** Owns bounded JSON-RPC lines and deadlines; never forwards native auth metadata or stderr. */
 class AcpConnection {
   constructor(child, events, onRequest) {
@@ -283,7 +260,7 @@ class AcpConnection {
         const newline = chunk.indexOf(0x0a, offset);
         const end = newline < 0 ? chunk.length : newline;
         const wireBytes = bufferedBytes + end - offset;
-        const availableBytes = Math.max(0, ACP_BUFFER_BUDGET - events.retainedBytes);
+        const availableBytes = Math.max(0, ACP_BUFFER_BUDGET - events.retainedBytes - (events.options.agentCalls?.retainedBytes ?? 0));
         const frameCapacity = Math.min(MAX_ACP_MESSAGE_BYTES, availableBytes);
         if (wireBytes > frameCapacity) {
           frame = Buffer.alloc(0);
@@ -396,6 +373,7 @@ class AcpConnection {
     this.stopReading();
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
     this.pending.clear();
+    this.onFailure?.();
   }
 }
 
@@ -411,6 +389,7 @@ class ClaudeEvents {
     this.tools = new Set();
     this.toolCalls = new Map();
     this.retainedBytes = 0;
+    this.modes = new Map();
   }
 
   emit(event) {
@@ -443,6 +422,11 @@ class ClaudeEvents {
       this.commandsReady?.(params.sessionId);
       return;
     }
+    const mode = agent?.hasMode ? changedMode(params?.update ?? {}) : undefined;
+    if (mode !== undefined) {
+      this.modes.set(params.sessionId, mode);
+      if (params.sessionId === this.guardedSessionId) requireCodexMode(agentId, mode, 'Codex Bridge stopped this turn');
+    }
     if (!this.active || params?.sessionId !== this.sessionId) return;
     const update = params.update || {};
     if (['agent_message_chunk', 'agent_thought_chunk'].includes(update.sessionUpdate)) {
@@ -467,7 +451,7 @@ class ClaudeEvents {
       this.retainedBytes -= pending?.retainedBytes ?? 0;
       const idBytes = toolCallId.length * 2 + 64;
       if (!title || (title === 'use_tool' && !rawInput?.tool_name)) {
-        const retainedBytes = idBytes + estimatePendingToolBytes(title, rawInput);
+        const retainedBytes = idBytes + retainedToolBytes(title, rawInput);
         this.toolCalls.set(toolCallId, { title, rawInput, retainedBytes });
         this.retainedBytes += retainedBytes;
         return;
@@ -480,14 +464,21 @@ class ClaudeEvents {
       if (codexTool && !hasEnded) this.options.codexCalls.set(toolCallId, codexTool.slice('mcp__codex__'.length));
       this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
-      // Codex compacts by this size, so it learns it only from a CLI that has a command to compact.
-      if (reportsConversation) { if (copilot || agent.compact) this.context = copilotContext(update) ?? this.context; return; }
+      if (reportsConversation) { this.context = copilotContext(update) ?? this.context; return; }
       const usage = observedUsage(update.usage || update);
       if (usage) this.usage = { ...this.usage, ...usage };
     }
   }
 
+  /** Refuses a session in which the agent has its own tools, now or when an update says that its mode changed. */
+  guardMode(sessionId, session) {
+    this.guardedSessionId = sessionId;
+    requireCodexMode(agentId, this.modes.get(sessionId) ?? session?.modes?.currentModeId, 'the turn was not sent');
+  }
+
   finish(result) {
+    // Codex compacts by the conversation's size, so it learns it only when the session has a command for that.
+    if (agent && !agent.hidesCompact && !(this.compactAvailable && this.compactSessionId === this.sessionId)) this.context = undefined;
     if (this.index >= 0) this.stream({ type: 'content_block_stop', index: this.index });
     const reported = reportsConversation ? this.conversationUsage(observedUsage(result?.usage)) : { ...this.usage, ...observedUsage(result?._meta), ...observedUsage(result?.usage) };
     const usage = Object.keys(reported).length ? reported : undefined;
@@ -611,14 +602,16 @@ async function run() {
     if (options.fork && sessionId === options.resume) throw new Error('Antigravity did not create a separate fork.');
     if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${provider} ${method} returned no session ID.`);
     if (!options.fork && options.resume && session?.sessionId && session.sessionId !== options.resume) throw new Error(`${provider} session/load returned a different session ID.`);
+    if (agent) events.guardMode(sessionId, session);
     // agy and Copilot publish commands asynchronously, after session/load or session/fork.
     if (codexToolsOnly && options.compact && !agent?.hidesCompact && events.compactSessionId !== sessionId) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 3000);
-        events.commandsReady = id => {
-          if (id === sessionId) { clearTimeout(timer); resolve(); }
-        };
+        const finish = () => { clearTimeout(timer); resolve(); };
+        events.commandsReady = id => { if (id === sessionId) finish(); };
+        rpc.onFailure = finish;
       });
+      if (rpc.failure) throw rpc.failure;
       if (events.compactSessionId !== sessionId) throw new Error(`${provider} did not publish session commands. Retry compaction.`);
     }
     if (options.compact && !events.compactAvailable && !agent?.hidesCompact) throw new Error(`Installed ${provider} did not advertise the native /compact command; compaction cannot be confirmed.`);

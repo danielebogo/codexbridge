@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, loginEnvironment, usesApiKey, withConnectionState } from '../src/connections.js';
 import { removeCredential, saveCredential } from '../src/credentials.js';
 import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
-import { agentEnvironment, agentHome, agentLaunch, isAcpAgent } from '../src/acpAgents.js';
+import { agentHome, agentShell, isAcpAgent } from '../src/acpAgents.js';
 import { providerRegistry } from '../src/providerRegistry.js';
 import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
@@ -269,9 +269,7 @@ export function signIn(configFile, id, host) {
   let cwd;
   if (isAcpAgent(provider)) {
     // Its own folder, so that it neither loads the settings of the folder Terminal opened in nor asks to trust it.
-    cwd = agentHome(path.dirname(path.resolve(configFile)), provider);
-    agentLaunch(provider, { home: cwd }).close();
-    env = agentEnvironment(provider, cwd, env);
+    ({ cwd, env } = agentShell(provider, agentHome(path.dirname(path.resolve(configFile)), provider), env));
   }
   // The service does not inherit these from a shell, so a login made with them would not be found.
   for (const key of ['XAI_API_KEY', accountVariable]) if (key) delete env[key];

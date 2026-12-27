@@ -1125,10 +1125,10 @@ if (isMain) {
   const { server, log, config, state, usage } = createBridge(undefined, undefined, runtime);
   for (const provider of new Set(config.models.map(providerForModel).filter((id) => Object.hasOwn(providerCommands, id)))) {
     const key = `${providerCommands[provider]}Path`;
-    claudeCapabilities(config[key], provider).then((caps) => {
+    claudeCapabilities(config[key], provider, BRIDGE_HOME).then((caps) => {
       if (!caps.ok) log.error(`${provider} CLI not found at "${config[key]}" — set ${key} in ${BRIDGE_HOME}/config.json`);
       else log.info(`${provider} CLI ok (${config[key]})`);
-    });
+    }).catch((error) => log.error(error.message));
   }
   server.listen(config.port, config.host, () => {
     log.info(`listening on http://${config.host}:${config.port}${BASE_PATH} → ${config.upstream}`);

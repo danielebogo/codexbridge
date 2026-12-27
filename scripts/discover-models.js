@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, keyEnvironment, loginEnvironment, routeSlug, usesApiKey, withConnectionState } from '../src/connections.js';
-import { agentHome, agentLaunch, agentModels, agentTraits, effortOfChoice, isAcpAgent, sessionSelector } from '../src/acpAgents.js';
+import { agentHome, agentLaunch, agentModels, agentTraits, effortOfChoice, isAcpAgent, requireCodexMode, sessionSelector } from '../src/acpAgents.js';
 import { sessionChoices } from '../src/acpSession.js';
 import { providerRegistry, signInCommand } from '../src/providerRegistry.js';
 import { antigravityEnvironment, labelList, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
@@ -54,15 +54,18 @@ function reportsSignedOut(output, options) {
 
 // Each probe owns its process group, output budget, deadline and empty working
 // directory. Provider diagnostics may contain account details, so never relay them.
+// With `options.agentHome`, the CLI is an agent that finds only the settings in that
+// folder, and `args` can be left out for those of its ACP server.
 async function probe(executable, args, options, onMessage, initial) {
   const unavailable = 'CLI could not be started; check its executable path.';
-  let cwd, child;
+  let cwd, child, launch;
   const killGroup = () => {
     if (!child?.pid) return;
     try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
   };
   const end = () => {
     killGroup();
+    launch?.close();
     if (!cwd) return;
     try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* A dying process may still be writing here. */ }
   };
@@ -70,6 +73,7 @@ async function probe(executable, args, options, onMessage, initial) {
   trackProbe(end);
   try {
     cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-model-probe-'));
+    if (options.agentHome) launch = agentLaunch(options.provider, { home: options.agentHome });
     return await new Promise((resolve, reject) => {
       const env = { ...(options.env ?? process.env), GROK_DISABLE_AUTOUPDATER: '1', GROK_MEMORY: '0', DISABLE_AUTOUPDATER: '1', COPILOT_AUTO_UPDATE: 'false' };
       delete env.XAI_API_KEY;
@@ -80,7 +84,7 @@ async function probe(executable, args, options, onMessage, initial) {
       }
       Object.assign(env, loginEnvironment(options.connection ?? { provider: options.provider }));
       if (options.apiKey) Object.assign(env, keyEnvironment(options.connection, options.apiKey));
-      try { child = spawn(...providerCommand(executable, args), { cwd, env: options.agy ? antigravityEnvironment(env) : options.launch?.environment(env) ?? env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      try { child = spawn(...providerCommand(executable, args ?? launch.args), { cwd, env: options.agy ? antigravityEnvironment(env) : launch?.environment(env) ?? env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { return reject(new Error(unavailable)); }
       if (!child.pid) {
         // Nothing was launched, and Node may not have created its streams either.
@@ -138,6 +142,7 @@ async function probe(executable, args, options, onMessage, initial) {
     });
   } finally {
     activeProbes.delete(end);
+    launch?.close();
     if (cwd) fs.rmSync(cwd, { recursive: true, force: true });
   }
 }
@@ -200,9 +205,9 @@ function copilotModels(session) {
 
 /**
  * Copilot and the agents in acpAgents.js list their models only in a new session, which they leave out of their
- * history without a prompt. The efforts belong to the session's model, so each model whose efforts are not
- * listed is selected in turn to read its own. One the CLI then refuses, as Copilot does with Auto on some
- * plans, or does not switch to, is left out.
+ * history without a prompt. The efforts belong to the session's model, so each model
+ * is selected in turn to read its own. One the CLI then refuses, as Copilot does with Auto on some
+ * plans and Droid with models a company must turn on, or does not switch to, is left out.
  */
 function sessionCatalog(provider, { modelsOf, newSession = {} }) {
   const models = [];
@@ -210,9 +215,8 @@ function sessionCatalog(provider, { modelsOf, newSession = {} }) {
   let position = 0;
   const select = (send) => send({ jsonrpc: '2.0', id: 3 + position, method: 'session/set_config_option', params: { sessionId, configId: modelSetting, value: listed[position].id } });
   const add = ({ id, name }, efforts) => models.push({ slug: id, displayName: name, provider, model: id, discovered: true, reasoningEfforts: EFFORTS.filter((effort) => efforts.includes(effort)) });
-  /** Adds the models that need no selection, then selects the next one or finishes. */
+  /** Selects the next model, or finishes. */
   const advance = (send, finish) => {
-    while (listed[position]?.efforts) add(listed[position], listed[position++].efforts);
     if (position < listed.length) return select(send);
     if (models.length) finish(null, models);
     else finish(new Error('CLI returned no selectable models.'));
@@ -230,6 +234,11 @@ function sessionCatalog(provider, { modelsOf, newSession = {} }) {
       // Devin opens a session without a login, but then offers no model.
       if (!listed?.length) return finish(isAcpAgent(provider) ? signedOutError() : new Error('CLI returned no model catalog.'));
       if (listed.some(({ id, name }) => typeof id !== 'string' || !id.trim() || typeof name !== 'string' || !name.trim())) return finish(new Error('CLI returned an invalid model catalog.'));
+      if (listed[0].isFixed) {
+        try { requireCodexMode(provider, message.result.modes?.currentModeId, 'its model was not added'); } catch (error) { return finish(error); }
+        add(listed[0], []);
+        return finish(null, models);
+      }
       modelSetting = sessionSelector(message.result.configOptions, 'model')?.id ?? 'model';
       return advance(send, finish);
     }
@@ -248,10 +257,7 @@ export async function discoverProvider(provider, executable, given = {}) {
       return await probe(executable, ['--acp', '--stdio', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions', '--available-tools=codex'], options, sessionCatalog(provider, { modelsOf: copilotModels }), INITIALIZE);
     }
     if (isAcpAgent(provider)) {
-      const launch = agentLaunch(provider, { home: agentHome(options.credentialsDirectory, provider) });
-      try {
-        return await probe(executable, launch.args, { ...options, launch }, sessionCatalog(provider, { modelsOf: (session) => agentModels(provider, session), newSession: agentTraits(provider).newSession }), INITIALIZE);
-      } finally { launch.close(); }
+      return await probe(executable, undefined, { ...options, agentHome: agentHome(options.credentialsDirectory, provider) }, sessionCatalog(provider, { modelsOf: (session) => agentModels(provider, session), newSession: agentTraits(provider).newSession }), INITIALIZE);
     }
     if (provider === 'claude') {
       const auth = await probe(executable, ['auth', 'status'], { ...options, loginCheck: true });
@@ -288,7 +294,7 @@ export async function discoverProvider(provider, executable, given = {}) {
 
 /** Reads the version a CLI reports, or undefined when it does not answer. */
 async function readVersion(executable, options) {
-  try { return /\d+\.\d+[\w-]*(?:\.[\w-]+)*/.exec(await probe(executable, ['--version'], { ...options, text: true }))?.[0]; }
+  try { return /\d+\.\d+[\w-]*(?:\.[\w-]+)*/.exec(await probe(executable, ['--version'], { ...options, text: true, ...(isAcpAgent(options.provider) ? { agentHome: agentHome(options.credentialsDirectory, options.provider) } : {}) }))?.[0]; }
   catch { return undefined; }
 }
 

@@ -13,7 +13,7 @@ import { nativeSearchDenials } from './searchScope.js';
 import { providerWorkspace, providerCommand } from './providerPrivacy.js';
 import { antigravityEnvironment, providerCommands, providerLabels } from './modelConfig.js';
 import { providerRegistry, signInCommand } from './providerRegistry.js';
-import { isAcpAgent } from './acpAgents.js';
+import { agentHome, agentShell, isAcpAgent } from './acpAgents.js';
 import { folderAccess } from './folderAccess.js';
 import { redactKey, redactSecrets } from './redact.js';
 import { consumedFromResponses } from './usageStore.js';
@@ -82,11 +82,18 @@ function turnCommand(config, args) {
   return providerCommand(config.claudePath, args);
 }
 
-export async function claudeCapabilities(claudePath, provider = 'claude') {
+/** Where a CLI's start-up check runs: an agent's must not read the user's own settings of that CLI. */
+function checkOptions(provider, bridgeHome) {
+  if (isAcpAgent(provider)) return agentShell(provider, agentHome(bridgeHome, provider), process.env);
+  return { env: provider === 'antigravity' ? antigravityEnvironment(process.env) : process.env };
+}
+
+/** What a CLI supports, from its help. `bridgeHome` holds the agents' own folders. */
+export async function claudeCapabilities(claudePath, provider = 'claude', bridgeHome = undefined) {
   if (capabilityCache?.claudePath === claudePath && capabilityCache.provider === provider) return capabilityCache.capabilities;
-  const env = provider === 'antigravity' ? antigravityEnvironment(process.env) : process.env;
+  const options = checkOptions(provider, bridgeHome);
   const help = await new Promise((resolve) => {
-    execFile(...turnCommand({ claudePath }, ['--help']), { env, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
+    execFile(...turnCommand({ claudePath }, ['--help']), { ...options, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
       resolve(err ? '' : `${stdout}\n${stderr}`.trim()),
     );
   });

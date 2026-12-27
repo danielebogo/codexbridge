@@ -195,7 +195,7 @@ try {
   } else if (process.argv[2] === 'providers') {
     console.log(JSON.stringify({ providers: describeProviders() }));
   } else if (process.argv[2] === 'tools') {
-    console.log(JSON.stringify({ tools: await findTools(readConfig() ?? {}, { home }) }));
+    console.log(JSON.stringify({ tools: await findTools(readConfig() ?? {}, { home, credentialsDirectory: directory }) }));
   } else {
     const service = await serviceStatus();
     let models = [];

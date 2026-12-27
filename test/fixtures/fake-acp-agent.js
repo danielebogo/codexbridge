@@ -12,7 +12,7 @@ const save = (entry) => fs.appendFileSync(record, `${JSON.stringify(entry)}\n`);
 const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return undefined; } };
 const after = (flag) => argv.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1) ?? (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
 
-if (argv[0] === '--version') { console.log('1.2.3'); process.exit(0); }
+if (['--version', '--help'].includes(argv[0])) { save({ argv, cwd: process.cwd(), environment: process.env }); console.log('1.2.3'); process.exit(0); }
 const files = {
   droid: () => [path.join(process.env.FACTORY_HOME_OVERRIDE, '.factory/mcp.json'), after('--settings')],
   bob: () => ['mcp.json', 'settings.json'].map((name) => path.join(process.env.HOME, '.bob/settings', name)).concat(path.join(process.env.HOME, '.bob/plugins/codex-bridge/custom_modes.yaml')),
@@ -102,6 +102,35 @@ const scenarios = {
     announce(sessionId, 'n1', 'Execute', { own: true });
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'n1', status: 'failed' });
   },
+  /** A codex tool is announced and then turns out to be another one. */
+  async renamed(sessionId) {
+    announce(sessionId, 'c1', 'read_probe');
+    update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed', ...call('Execute', true) });
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  },
+  /** Permissions that belong to no open call. */
+  async lateRequests(sessionId) {
+    const { name, ...request } = call('read_probe');
+    const ask = (toolCallId, own) => permission(sessionId, { toolCallId, ...(own ? call('Execute', true) : request), ...(provider === 'droid' && !own ? { name } : {}) });
+    announce(sessionId, 'ended', 'read_probe');
+    update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'ended', status: 'failed' });
+    await ask('ended');
+    announce(sessionId, 'refused', 'read_probe');
+    await ask('refused', true);
+    await ask('refused');
+    if (provider !== 'qoder') await ask('unannounced');
+  },
+  /** The announced title with the name of another tool, then no title at all. */
+  async sameTitle(sessionId) {
+    announce(sessionId, 'c1', 'read_probe');
+    await permission(sessionId, { ...call('read_probe'), toolCallId: 'c1', name: 'Execute' });
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'c2', status: 'pending', name: 'mcp__codex__read_probe' });
+    await permission(sessionId, { toolCallId: 'c2' });
+  },
+  async leavesMode(sessionId) {
+    update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'agent' });
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  },
   async internal(sessionId) {
     announce(sessionId, 'n1', { droid: 'ToolSearch', devin: 'mcp_list_tools' }[provider], { own: true });
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'n1', status: 'completed' });
@@ -111,6 +140,7 @@ const scenarios = {
 async function prompt(params) {
   const { sessionId } = params;
   const text = params.prompt.at(-1).text;
+  await listed;
   await scenarios[text]?.(sessionId);
   update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } });
   if (['augment', 'droid', 'bob'].includes(provider)) update(sessionId, { sessionUpdate: 'usage_update', used: 3000, size: 200000 });
@@ -118,9 +148,13 @@ async function prompt(params) {
   return { stopReason: 'end_turn', ...(['qoder', 'junie'].includes(provider) ? { usage } : {}) };
 }
 
+let listed;
 function commands(sessionId) {
-  const name = { bob: 'compact', devin: 'compact', junie: 'compress' }[provider];
-  setTimeout(() => update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'help' }, ...(name ? [{ name }] : [])] }), 20);
+  const name = setup.withoutCompact ? undefined : { bob: 'compact', devin: 'compact', junie: 'compress' }[provider];
+  listed = new Promise((resolve) => setTimeout(() => {
+    update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'help' }, ...(name ? [{ name }] : [])] });
+    resolve();
+  }, 20));
 }
 
 async function answer({ method, params }) {
@@ -129,9 +163,12 @@ async function answer({ method, params }) {
     if (setup.signedOut && provider !== 'devin') throw { code: -32000, message: 'Authentication required' };
     const sessionId = params.sessionId ?? 'agent-session';
     commands(sessionId);
+    if (setup.laterMode) setTimeout(() => update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: setup.laterMode }), 0);
+    if (setup.stalled) await new Promise(() => {});
     return { ...(method === 'session/new' ? { sessionId } : {}), ...session() };
   }
   if (method === 'session/set_config_option') {
+    if (setup.refused === params.value) throw { code: -32602, message: 'Requires explicit organization opt-in' };
     if (setup.stuck !== params.configId) {
       const field = { model: 'model', brave_mode: 'brave', autonomy_level: 'autonomy' }[params.configId] ?? 'effort';
       chosen[field] = params.value;
