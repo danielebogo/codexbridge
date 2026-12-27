@@ -409,9 +409,9 @@ describe('agents', { concurrency: 8 }, () => {
 
   test('test_calls_titleWithAnotherNameOrMark_isRefusedAndStopsTheTurn', () => {
     for (const [provider, title, _meta] of [['junie', 'read_probe', { is_mcp_tool_call: true }], ['augment', 'read_probe_codex']]) {
-      const agent = calls(provider);
-      agent.update({ toolCallId: 'c1', title, _meta });
       for (const extra of [{}, { _meta }]) {
+        const agent = calls(provider);
+        agent.update({ toolCallId: 'c1', title, _meta });
         assert.equal(agent.permit({ toolCallId: 'c1', title, name: 'Execute', ...extra }), false, provider);
         assert.throws(() => agent.update({ toolCallId: 'c1', title, name: 'Execute', status: 'completed', ...extra }), /changed a call/);
       }
