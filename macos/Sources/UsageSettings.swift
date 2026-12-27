@@ -55,7 +55,7 @@ struct UsageSettings: View {
                 let options = filterOptions
                 if !options.providers.isEmpty {
                     Section("Providers") {
-                        ForEach(options.providers, id: \.self) { Text(BridgeProvider.names[$0] ?? $0).tag(UsageFilter.provider($0)) }
+                        ForEach(options.providers, id: \.self) { Text(bridge.providerName($0)).tag(UsageFilter.provider($0)) }
                     }
                 }
                 if !options.accounts.isEmpty {

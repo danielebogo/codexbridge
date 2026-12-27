@@ -52,7 +52,7 @@ test('test_connections_sameModel_hasIndependentRoutesPerConnection', () => {
   assert.deepEqual(resolved.map(({ id, method, billing }) => [id, method, billing]), [
     ['claude', 'cli', 'subscription'],
     ['claude-work', 'cli', 'subscription'],
-    ['router', 'openrouter', 'credits'],
+    ['router', 'api', 'credits'],
     ['lab', 'api', 'metered'],
   ]);
   assert.equal(resolved[2].baseUrl, 'https://openrouter.ai/api/v1');
@@ -284,7 +284,7 @@ test('test_catalog_apiModel_advertisesOnlyKnownCapabilities', () => {
 
 test('test_registry_everyProvider_declaresItsMethodBillingAndCapabilities', () => {
   for (const [id, provider] of Object.entries(providerRegistry)) {
-    assert.ok(['cli', 'api', 'openrouter'].includes(provider.method), id);
+    assert.ok(['cli', 'api'].includes(provider.method), id);
     assert.ok(['subscription', 'metered', 'credits', 'free'].includes(provider.billing), id);
     assert.equal(typeof provider.label, 'string', id);
     assert.equal(typeof provider.nativeFork, 'boolean', id);

@@ -9,7 +9,6 @@ struct MethodChip: View {
         switch method {
         case .cli: StatusChip(text: "CLI", tint: .indigo)
         case .api: StatusChip(text: "API", tint: .teal)
-        case .openRouter: StatusChip(text: "ROUTER", tint: .orange)
         case nil: EmptyView()
         }
     }

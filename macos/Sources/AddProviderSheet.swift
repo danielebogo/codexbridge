@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Guides the user from a connection method to the first models.
+/// Guides the user from a provider to its first models.
 struct AddProviderSheet: View {
     /// Holds the answers and runs the actions.
     @StateObject private var flow: AddProviderFlow
@@ -29,8 +29,15 @@ struct AddProviderSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            ScrollView {
-                step.frame(maxWidth: .infinity, alignment: .topLeading)
+            if flow.step == .provider {
+                AddProviderListStep(
+                    flow: flow,
+                    bridge: bridge
+                )
+            } else {
+                ScrollView {
+                    step.frame(maxWidth: .infinity, alignment: .topLeading)
+                }
             }
             if let issue = flow.issue {
                 Label(issue, systemImage: "exclamationmark.triangle.fill")
@@ -40,19 +47,25 @@ struct AddProviderSheet: View {
             footer
         }
         .padding(20)
-        .frame(width: 580, height: 500)
-        .task { await flow.loadTools() }
+        .frame(width: 600, height: 560)
+        .task { await flow.load() }
         .interactiveDismissDisabled(flow.isBusy)
     }
 
     /// The title and the position in the steps.
     private var header: some View {
         HStack {
+            if flow.step == .connect, let provider = flow.provider {
+                ProviderLogo(
+                    provider: provider,
+                    size: 26
+                )
+            }
             Text(title).font(.title3.weight(.semibold))
             Spacer()
             HStack(spacing: 6) {
                 ForEach(AddProviderFlow.Step.allCases, id: \.self) { step in
-                    if step != .method { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.tertiary) }
+                    if step != .provider { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.tertiary) }
                     Text("\(step.rawValue) \(step.title)")
                         .fontWeight(step == flow.step ? .semibold : .regular)
                         .foregroundStyle(step == flow.step ? Color.accentColor : .secondary)
@@ -67,31 +80,27 @@ struct AddProviderSheet: View {
     /// What the visible step does.
     private var title: String {
         switch flow.step {
-        case .method: return "Add Provider"
-        case .connect:
-            switch flow.method {
-            case .cli: return "Add Command-Line Tool"
-            case .nim: return "Connect NVIDIA NIM"
-            case .custom: return "Connect Custom Provider"
-            case .openRouter: return "Connect OpenRouter"
-            }
+        case .provider: return "Add Provider"
+        case .connect: return "Connect \(flow.choice?.name ?? "Provider")"
         case .models: return "Choose Models"
         }
     }
 
-    /// The visible step.
+    /// The visible step after the list, which scrolls on its own.
     @ViewBuilder private var step: some View {
         switch flow.step {
-        case .method: AddProviderMethodStep(flow: flow)
+        case .provider: EmptyView()
         case .connect:
-            if flow.method == .cli {
+            if let listing = flow.choice, listing.usesCommandLineTool {
                 AddProviderToolStep(
+                    listing: listing,
                     flow: flow,
                     monitor: monitor,
                     signIn: signIn
                 )
-            } else {
+            } else if let listing = flow.choice {
                 AddProviderApiStep(
+                    listing: listing,
                     flow: flow,
                     monitor: monitor
                 )
@@ -117,8 +126,10 @@ struct AddProviderSheet: View {
             .keyboardShortcut(.cancelAction)
             .disabled(flow.isBusy)
             switch flow.step {
-            case .method:
-                Button("Continue") { flow.step = .connect }.keyboardShortcut(.defaultAction)
+            case .provider:
+                Button("Continue") { flow.step = .connect }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(flow.choice == nil || flow.isBusy)
             case .connect:
                 Button("Continue") { flow.step = .models }
                     .keyboardShortcut(.defaultAction)

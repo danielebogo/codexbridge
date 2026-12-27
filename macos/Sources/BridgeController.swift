@@ -500,6 +500,19 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return try? JSONDecoder().decode(ProviderTool.Report.self, from: Data(result.text.utf8)).tools
     }
 
+    /// Reads the providers an account can be added for, or nil when the bridge does not answer.
+    func readProviders() async -> [ProviderListing]? {
+        guard let result = try? await execute(runtime, arguments: [script("app-state.js"), "providers"], timeout: 30) else { return nil }
+        return try? JSONDecoder().decode(ProviderListing.Report.self, from: Data(result.text.utf8)).providers
+    }
+
+    /// A provider's name. One without a connected account keeps its identifier unless it has its own login.
+    func providerName(_ provider: String) -> String {
+        BridgeProvider.names[provider]
+            ?? connections.first { $0.provider == provider }?.providerName
+            ?? provider
+    }
+
     /// Whether an account is turned on, counting a choice that is still being applied.
     func isEnabled(_ connection: BridgeConnection) -> Bool {
         requestedAccountStates[connection.id] ?? connection.isEnabled
@@ -536,17 +549,19 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
 
     /// Creates an API account. Its key reaches the bridge on standard input, never in the arguments, which other processes can read.
     ///
-    /// - Parameter baseUrl: The address of a custom API, or nil for a provider with its own.
+    /// - Parameter baseUrl: The address the user gave or chose, or nil for a provider with a single one.
+    /// - Parameter modelNames: The models the user named, separated by commas, or nil when the provider lists them.
     /// - Returns: The new account's identifier, or nil when it was not created.
     func addApiAccount(
         provider: String,
         name: String,
         baseUrl: String?,
+        modelNames: String? = nil,
         apiKey: String
     ) async -> String? {
         await runAccountAdd(
             title: "Adding provider",
-            arguments: [provider, name] + [baseUrl].compactMap { $0 },
+            arguments: [provider, name] + [baseUrl].compactMap { $0 } + (modelNames.map { ["--models", $0] } ?? []),
             input: Data(apiKey.utf8)
         )
     }
@@ -600,6 +615,22 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             title: "Replacing API key",
             arguments: ["key", connection.id],
             input: Data(apiKey.utf8),
+            explainsFailure: true
+        )
+    }
+
+    /// Replaces the models an account names itself.
+    ///
+    /// - Parameter names: The names, separated by commas.
+    /// - Returns: Whether the bridge saved them.
+    func replaceModelNames(
+        of connection: BridgeConnection,
+        with names: String
+    ) async -> Bool {
+        await runBridgeCommand(
+            "account",
+            title: "Saving model names",
+            arguments: ["models", connection.id, names],
             explainsFailure: true
         )
     }

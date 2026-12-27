@@ -163,6 +163,24 @@ test('test_verifyApiKey_unreachableEndpoint_failsAsTransient', async () => {
   assert.equal(error.message, 'Could not reach OpenRouter Live. Check the connection and the address saved for it.');
 });
 
+test('test_verifyApiKey_providerWithoutAModelList_asksTheFirstNamedModel', async (t) => {
+  const server = await endpoint(t, json(200, chatReply));
+
+  const isProved = await verifyApiKey({ connection: { id: 'nous-live', provider: 'nous', name: 'Nous', baseUrl: server.baseUrl }, apiKey, listed: ['hermes', 'other'] });
+
+  assert.equal(isProved, true);
+  assert.deepEqual(server.requests.map(({ url, body }) => [url, body.model, body.max_tokens]), [['/v1/chat/completions', 'hermes', 1]]);
+});
+
+test('test_verifyApiKey_providerWithoutAFreeCheck_saysTheKeyIsNotProved', async (t) => {
+  const server = await endpoint(t, json(200, chatReply));
+
+  const isProved = await verifyApiKey({ connection: { id: 'groq-live', provider: 'groq', name: 'Groq', baseUrl: server.baseUrl }, apiKey, listed: ['x'] });
+
+  assert.equal(isProved, false);
+  assert.equal(server.requests.length, 0);
+});
+
 /** A bridge home with one NVIDIA account, whose commands meet the fetch stub instead of NVIDIA. */
 function nimHome(t, { catalog, chatStatus = 200 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-key-check-'));

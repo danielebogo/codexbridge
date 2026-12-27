@@ -131,7 +131,7 @@ struct PrivacySettings: View {
         case "antigravity": return "Google · through your Google account"
         case "openrouter": return "OpenRouter, then the model’s own provider"
         case "nim": return "NVIDIA · its trial API may record prompts"
-        default: return "The endpoint you configured"
+        default: return connection.company.map { "\($0) · through its API" } ?? "The endpoint you configured"
         }
     }
 }

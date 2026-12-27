@@ -47,9 +47,22 @@ function describeConnections(saved, models, problems) {
   };
   return [...all.values()].filter((connection) => !connection.removed)
     .map((connection) => {
-      const { id, provider, name, method, billing, disabled, paused } = connection;
-      return { id, provider, name, method, billing, enabled: !disabled, paused, ...(method === 'cli' ? {} : { hasKey: hasKey(connection) }) };
+      const { id, provider, name, method, billing, disabled, paused, models: modelNames } = connection;
+      const { label, company = label } = providerRegistry[provider];
+      return { id, provider, providerName: label, company: company ?? undefined, name, method, billing, enabled: !disabled, paused, modelNames, ...(method === 'cli' ? {} : { hasKey: hasKey(connection) }) };
     });
+}
+
+/**
+ * Describes every provider the app can add an account for: how it connects, who bills for it, and
+ * the fields its form needs. It holds no state, so it never depends on the configuration.
+ */
+function describeProviders() {
+  return Object.entries(providerRegistry).map(([id, { label, method, billing, company = label, keyUrl, note, address, endpoints, modelNames, listsModels }]) => ({
+    id, name: label, method, billing, company: company ?? undefined, keyUrl, note, endpoints, modelNames,
+    ...(address ? { address: { label: address.label, example: address.example, hint: address.hint } } : {}),
+    ...(listsModels === false ? { listsModels } : {}),
+  }));
 }
 
 /** Describes a route and what it supports, using the same defaults as the catalog Codex reads. */
@@ -125,8 +138,8 @@ try {
     const account = process.argv[3];
     const results = await discoverProviders(readConfig() ?? {}, { home, credentialsDirectory: directory, ...(account ? { only: { account }, verifyKey: true } : {}) });
     console.log(JSON.stringify({
-      catalogs: results.filter((result) => result.models).map(({ provider, connection, models }) => ({
-        provider,
+      catalogs: results.filter((result) => result.models).map(({ provider, connection, models, keyUnproved }) => ({
+        provider, keyUnproved, // Set when the list answers anyone, so it does not prove the key.
         connection: connection?.id, // Omitted for the provider's own login.
         models: models.map(({ model, displayName, contextWindow, inputModalities, pricing }) => ({
           model, name: displayName,
@@ -146,7 +159,7 @@ try {
   } else if (process.argv[2] === 'diagnostics') {
     console.log(JSON.stringify(await readDiagnostics()));
   } else if (process.argv[2] === 'credits') {
-    // OpenRouter and the custom hosts whose balance CodexBar reads. A failed read names the account, never the key or the reply.
+    // OpenRouter and the hosts whose balance CodexBar reads. A failed read names the account, never the key or the reply.
     const config = readConfig() ?? {};
     const accounts = connectionsFromConfig(config).filter((connection) => creditSource(connection) && !connection.removed && !connection.disabled);
     const credits = await Promise.all(accounts.flatMap((connection) => {
@@ -176,6 +189,8 @@ try {
       connections, models, diagnostics, usage, ...problems,
       log: redactedLog(),
     }, null, 2));
+  } else if (process.argv[2] === 'providers') {
+    console.log(JSON.stringify({ providers: describeProviders() }));
   } else if (process.argv[2] === 'tools') {
     console.log(JSON.stringify({ tools: await findTools(readConfig() ?? {}, { home }) }));
   } else {

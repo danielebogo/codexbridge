@@ -8,7 +8,7 @@
 // appears in a result. An OpenRouter key's spending cap is read on its own, so either survives the
 // other's failure, and a cap that could not be read is reported as `keyProblem`.
 
-/** Custom endpoints whose balance can be read, by host. */
+/** Endpoints whose balance can be read, by host. */
 const KNOWN_HOSTS = {
   'api.deepseek.com': { kind: 'deepseek' },
   'api.moonshot.ai': { kind: 'moonshot', currency: 'USD' },
@@ -68,7 +68,6 @@ const READERS = {
  */
 export function creditSource(connection) {
   if (connection.provider === 'openrouter') return { kind: 'openrouter', origin: connection.baseUrl };
-  if (connection.provider !== 'custom') return null;
   let url;
   try { url = new URL(connection.baseUrl); } catch { return null; }
   const known = url.protocol === 'https:' ? KNOWN_HOSTS[url.hostname] : undefined;

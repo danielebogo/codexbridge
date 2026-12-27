@@ -7,10 +7,10 @@ import Foundation
 final class AddProviderFlow: ObservableObject {
     /// The steps, in order.
     enum Step: Int, CaseIterable {
-        /// How to reach the models.
-        case method = 1
+        /// Who answers.
+        case provider = 1
 
-        /// Which tool or account to use.
+        /// Which account to use.
         case connect
 
         /// Which models to add.
@@ -19,57 +19,23 @@ final class AddProviderFlow: ObservableObject {
         /// The name shown in the header.
         var title: String {
             switch self {
-            case .method: return "Method"
+            case .provider: return "Provider"
             case .connect: return "Connect"
             case .models: return "Models"
             }
         }
     }
 
-    /// How the bridge reaches the models.
-    enum Method {
-        /// A signed-in command-line tool.
-        case cli
-
-        /// NVIDIA's hosted API, which has its own address.
-        case nim
-
-        /// An OpenAI-compatible API at an address the user gives.
-        case custom
-
-        /// OpenRouter, which has its own address.
-        case openRouter
-
-        /// The bridge's provider for an API method, or nil for a command-line tool, whose provider is the tool's.
-        var apiProvider: String? {
-            switch self {
-            case .cli: return nil
-            case .nim: return "nim"
-            case .custom: return "custom"
-            case .openRouter: return "openrouter"
-            }
-        }
-
-        /// Whether it is one of the direct APIs, which share one choice in the first step.
-        var isDirectApi: Bool { self == .nim || self == .custom }
-
-        /// The name offered for a new account, or nil when only the user can name it.
-        var suggestedName: String? {
-            switch self {
-            case .nim: return "NVIDIA NIM"
-            case .openRouter: return "OpenRouter"
-            case .cli, .custom: return nil
-            }
-        }
-    }
-
     /// The visible step.
-    @Published var step = Step.method
+    @Published var step = Step.provider
 
-    /// How the bridge reaches the models.
-    @Published private(set) var method = Method.cli
+    /// The providers to choose from, or nil until they have been read.
+    @Published private(set) var providers: [ProviderListing]?
 
-    /// The address of a custom API. A change needs another test of the connection, and a key typed or sent for
+    /// The chosen provider, or nil until the user chooses one.
+    @Published private(set) var choice: ProviderListing?
+
+    /// The address the user gives, or the one chosen among the provider's own. A change needs another test of the connection, and a key typed or sent for
     /// another server must be typed again: it is never sent to another server unasked.
     @Published var apiBaseUrl = "" {
         didSet {
@@ -96,11 +62,15 @@ final class AddProviderFlow: ObservableObject {
     /// address once the user confirms it, by leaving the field or by a test.
     private var keyOrigin: String?
 
+    /// The models the user names, separated by commas, for a provider that does not list them.
+    ///
+    /// A change needs another test of the connection.
+    @Published var modelNames = "" {
+        didSet { if modelNames != oldValue { forgetApiTest() } }
+    }
+
     /// The supported tools, or nil until they have been looked up.
     @Published private(set) var tools: [ProviderTool]?
-
-    /// The provider of the chosen tool.
-    @Published private(set) var provider: String?
 
     /// The account being connected, or nil while a new one still needs a name.
     @Published private(set) var account: String?
@@ -118,6 +88,9 @@ final class AddProviderFlow: ObservableObject {
 
     /// Whether an action is running.
     @Published private(set) var isBusy = false
+
+    /// The name the flow offered for the chosen provider, or nil when only the user can name the account.
+    private(set) var suggestedName: String?
 
     /// The account created here, until its models are added.
     private var createdAccount: String?
@@ -142,18 +115,22 @@ final class AddProviderFlow: ObservableObject {
         alerts = services.alerts
     }
 
-    /// The chosen tool.
+    /// The chosen provider's identifier.
+    var provider: String? { choice?.id }
+
+    /// The command-line tool the chosen provider runs through, or nil for an API and until the tools are known.
     var tool: ProviderTool? { tools?.first { $0.provider == provider } }
+
+    /// Whether the chosen provider needs a test with an API key.
+    private var usesApi: Bool { choice.map { !$0.usesCommandLineTool } ?? false }
 
     /// Whether the bridge already uses a provider's default login.
     func isAdded(_ provider: String) -> Bool {
         bridge.connections.contains { $0.id == provider }
     }
 
-    /// Whether a tool can provide an account that is not in use yet.
-    func canChoose(_ tool: ProviderTool) -> Bool {
-        tool.path != nil && (tool.multipleAccounts || !isAdded(tool.provider))
-    }
+    /// Whether the chosen tool can add a login apart from its default one.
+    var canAddSeparateLogin: Bool { tool.map { $0.path != nil && $0.multipleAccounts } ?? false }
 
     /// Whether the account answered, so its models can be listed.
     var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false }
@@ -163,51 +140,95 @@ final class AddProviderFlow: ObservableObject {
         monitor.catalogs.first { $0.account == account }?.models ?? []
     }
 
+    /// Whether the key could not be proved, because the provider lists its models to anyone.
+    var isKeyUnproved: Bool { monitor.catalogs.first { $0.account == account }?.keyUnproved ?? false }
+
     /// Whether the API step has what a test of the connection needs.
-    var canConnectApi: Bool {
-        let hasAddress = method != .custom || !apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return method != .cli && hasAddress && !accountName.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.isEmpty
+    var canConnectApi: Bool { usesApi && missingDetail == nil }
+
+    /// What a test of the connection still needs, or nil when nothing is missing.
+    var missingDetail: String? {
+        guard let choice else { return nil }
+        if isBlank(accountName) { return "Enter a name first." }
+        if let address = choice.address, isBlank(apiBaseUrl) { return "Enter the \(address.label == "Base URL" ? address.label : address.label.lowercased()) first." }
+        if apiKey.isEmpty { return "Enter the API key first." }
+        if let names = choice.modelNames, isBlank(modelNames) { return "Enter the \(names.label.lowercased()) first." }
+        return nil
     }
 
-    /// Chooses how to reach the models, and removes an account created for another method.
+    /// Chooses who answers, and removes an account created for another provider.
     ///
-    /// The key and the address belong to the method they were typed for, so they are cleared. The method stays
-    /// when the account created for it could not be removed, and `issue` explains.
-    func choose(method: Method) async {
-        if isBusy || method == self.method { return }
+    /// The key, the address and the model names belong to the provider they were typed for, so they are cleared. The
+    /// choice stays when the account created for it could not be removed, and `issue` explains.
+    func choose(_ listing: ProviderListing) async {
+        if isBusy || listing.id == choice?.id { return }
         if let account { signIn.stop(account) }
         isBusy = true
         let discarded = await discardCreatedAccount()
         isBusy = false
         guard discarded else { return }
         forgetCheckedLogin()
-        // A name the user typed stays. One the flow suggested belongs to the method it was suggested for.
-        if accountName.isEmpty || accountName == self.method.suggestedName { accountName = method.suggestedName ?? "" }
+        // A name the user typed stays. One the flow suggested belongs to the provider it was suggested for.
+        if accountName.isEmpty || accountName == suggestedName { accountName = "" }
+        account = nil
+        choice = listing
+        suggestedName = suggestion(for: listing)
+        if accountName.isEmpty { accountName = suggestedName ?? "" }
         apiKey = ""
-        apiBaseUrl = ""
-        self.method = method
+        apiBaseUrl = listing.endpoints?.first?.baseUrl ?? ""
+        modelNames = ""
         issue = nil
         chosenModels = []
-        provider = method.apiProvider
-        account = nil
+        await useDefaultLogin()
     }
+
+    /// The name offered for a new account: the provider's, numbered when an account already has it.
+    ///
+    /// A custom API and a separate login of a tool get none, because only the user can tell them apart.
+    private func suggestion(for listing: ProviderListing) -> String? {
+        if listing.usesCommandLineTool || listing.isCustom { return nil }
+        let used = Set(bridge.connections.map { $0.name.lowercased() })
+        return ([listing.name] + (2...99).map { "\(listing.name) \($0)" }).first { !used.contains($0.lowercased()) }
+    }
+
+    /// Uses the login the chosen tool already has, unless the bridge has it or the tool is missing.
+    private func useDefaultLogin() async {
+        guard let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
+        account = tool.provider
+        await checkAccount()
+    }
+
+    /// Leaves the tool's default login alone and asks for the name of a separate one.
+    func startSeparateLogin() {
+        guard canAddSeparateLogin, !isBusy, createdAccount == nil else { return }
+        if let account { signIn.stop(account) }
+        forgetCheckedLogin()
+        account = nil
+        issue = nil
+        chosenModels = []
+    }
+
+    /// Whether a text has nothing but spaces.
+    private func isBlank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Saves the API account with its key, then lists its models, which tests the connection.
     ///
     /// An account created by an earlier test is removed first, so the account always has the name, address and key on screen.
     func connectApi() async {
-        guard let provider = method.apiProvider, canConnectApi, !isBusy else { return }
+        guard let choice, canConnectApi, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
         issue = nil
         guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
-        keyOrigin = Self.origin(of: method == .custom ? apiBaseUrl : "")
+        keyOrigin = Self.origin(of: apiBaseUrl)
+        let address = apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
             let created = await bridge.addApiAccount(
-                provider: provider,
+                provider: choice.id,
                 name: accountName,
-                baseUrl: method == .custom ? apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                baseUrl: address.isEmpty ? nil : address,
+                modelNames: choice.modelNames == nil ? nil : modelNames,
                 apiKey: apiKey
             )
         else {
@@ -219,7 +240,18 @@ final class AddProviderFlow: ObservableObject {
         await checkAccount()
     }
 
-    /// Looks up the installed tools and selects the first one that is not in use.
+    /// Reads the providers, then looks up the installed tools. Nothing is chosen for the user.
+    func load() async {
+        guard let listed = await bridge.readProviders() else {
+            issue = "Could not read the list of providers. Close this window and try again."
+            providers = providers ?? []
+            return
+        }
+        providers = listed
+        await loadTools()
+    }
+
+    /// Looks up the installed tools, and checks the login of the one the chosen provider needs.
     func loadTools() async {
         guard let found = await bridge.readTools() else {
             issue = "Could not look for command-line tools. Try again."
@@ -227,25 +259,7 @@ final class AddProviderFlow: ObservableObject {
             return
         }
         tools = found
-        if method == .cli, provider == nil, let first = found.first(where: { $0.path != nil && !isAdded($0.provider) }) {
-            await choose(first)
-        }
-    }
-
-    /// Chooses a tool. Its default login is used unless the bridge already has it.
-    func choose(_ tool: ProviderTool) async {
-        if isBusy || !canChoose(tool) || (provider == tool.provider && createdAccount != nil) { return }
-        if let account { signIn.stop(account) }
-        isBusy = true
-        let discarded = await discardCreatedAccount()
-        isBusy = false
-        guard discarded else { return }
-        forgetCheckedLogin()
-        issue = nil
-        chosenModels = []
-        provider = tool.provider
-        account = isAdded(tool.provider) ? nil : tool.provider
-        await checkAccount()
+        await useDefaultLogin()
     }
 
     /// Asks the CLI again whether the account is signed in.
@@ -258,7 +272,7 @@ final class AddProviderFlow: ObservableObject {
     /// An account created earlier in the flow, which a cancel could not remove, is removed first. Nothing is created
     /// while it remains, so the flow never leaves an account behind unseen.
     func createAccount() async {
-        guard let provider, account == nil, !isBusy else { return }
+        guard let provider, canAddSeparateLogin, account == nil, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
         issue = nil
@@ -344,8 +358,10 @@ final class AddProviderFlow: ObservableObject {
     /// A key belongs to a server, not to one path on it, so editing the path keeps the key.
     /// - Parameter address: The address as typed, with spaces around it allowed.
     static func origin(of address: String) -> String? {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
-            let components = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+            // An Azure host or an AWS region is a server too, although it is typed without a scheme.
+            let components = URLComponents(string: text.contains("://") ? text : "https://\(text)"),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(),
             !host.isEmpty
@@ -360,7 +376,7 @@ final class AddProviderFlow: ObservableObject {
     ///
     /// The account that test created stays known, so the next test or a cancel removes it.
     private func forgetApiTest() {
-        guard method.apiProvider != nil, account != nil else { return }
+        guard usesApi, account != nil else { return }
         account = nil
         chosenModels = []
     }

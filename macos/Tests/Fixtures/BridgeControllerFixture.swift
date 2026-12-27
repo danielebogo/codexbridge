@@ -48,6 +48,9 @@ final class BridgeControllerFixture {
     /// Accounts reported by the status script, by identifier. Models belong to the default login.
     var connections: [String] = []
 
+    /// Names given to the accounts that commands added, by identifier.
+    private var accountNames: [String: String] = [:]
+
     /// Accounts that are turned off. Commands that turn one on or off update it.
     var disabledAccounts: Set<String> = []
 
@@ -71,6 +74,12 @@ final class BridgeControllerFixture {
 
     /// Every command that changes an account, with its arguments.
     private(set) var accountCommands: [[String]] = []
+
+    /// What `app-state.js providers` answers.
+    var providersAnswer = AppCommand.Result(exitCode: 0, text: ProviderListing.reportFixture)
+
+    /// Accounts whose catalog answers anyone, so that it does not prove their key.
+    var unprovedKeys: Set<String> = []
 
     /// What `app-state.js usage` answers.
     var usageAnswer = AppCommand.Result(exitCode: 0, text: #"{"version":1,"days":{}}"#)
@@ -138,6 +147,7 @@ final class BridgeControllerFixture {
 
     /// Answers provider discovery, the status script or a command.
     private func run(_ arguments: [String]) -> AppCommand.Result {
+        if arguments.last == "providers" { return providersAnswer }
         if arguments.last == "tools" {
             return .init(exitCode: 0, text: #"{"tools":[{"provider":"claude","path":"/test/claude","version":"2.1.4","multipleAccounts":true},{"provider":"grok","multipleAccounts":true},{"provider":"antigravity","path":"/test/agy","multipleAccounts":false}]}"#)
         }
@@ -166,7 +176,7 @@ final class BridgeControllerFixture {
             .map { #"{"id":"\#($0)","name":"\#(aliases[$0] ?? $0)","originalName":"\#($0)","provider":"\#(provider)","model":"\#($0)","visible":\#(!hiddenModels.contains($0)),"reasoning":true,"images":true,"contextWindow":256000}"# }
             .joined(separator: ",")
         let accounts = connections
-            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? $0)","method":"\#(method(of: $0))",\#(method(of: $0) == "cli" ? "" : "\"hasKey\":true,")"billing":"\#(billing(of: $0))","enabled":\#(!disabledAccounts.contains($0)),"paused":\#(pausedAccounts.contains($0))}"# }
+            .map { #"{"id":"\#($0)","provider":"\#(owner(of: $0))","name":"\#(BridgeProvider.names[$0] ?? accountNames[$0] ?? $0)","method":"\#(method(of: $0))",\#(method(of: $0) == "cli" ? "" : "\"hasKey\":true,")"billing":"\#(billing(of: $0))","enabled":\#(!disabledAccounts.contains($0)),"paused":\#(pausedAccounts.contains($0))}"# }
             .joined(separator: ",")
         let enabledState = enabled.map { $0 ? "true" : "false" } ?? "null"
         return .init(
@@ -178,9 +188,8 @@ final class BridgeControllerFixture {
     /// How the bridge reaches an account, by its provider.
     private func method(of account: String) -> String {
         switch owner(of: account) {
-        case "openrouter": return "openrouter"
-        case "custom", "nim": return "api"
-        default: return "cli"
+        case "claude", "grok", "antigravity": return "cli"
+        default: return "api"
         }
     }
 
@@ -188,9 +197,9 @@ final class BridgeControllerFixture {
     private func billing(of account: String) -> String {
         switch owner(of: account) {
         case "openrouter": return "credits"
-        case "custom": return "metered"
         case "nim": return "free"
-        default: return "subscription"
+        case "claude", "grok", "antigravity": return "subscription"
+        default: return "metered"
         }
     }
 
@@ -208,7 +217,7 @@ final class BridgeControllerFixture {
             return .init(exitCode: 0, text: #"{"catalogs":[],"problems":[{\#(source),"reason":"signedOut"}]}"#)
         }
         let models = catalog.map { #"{"model":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
-        return .init(exitCode: 0, text: #"{"catalogs":[{\#(source),"models":[\#(models)]}],"problems":[]}"#)
+        return .init(exitCode: 0, text: #"{"catalogs":[{\#(source),"keyUnproved":\#(unprovedKeys.contains(account)),"models":[\#(models)]}],"problems":[]}"#)
     }
 
     /// Records a command that changes an account, and applies it when it succeeds.
@@ -221,6 +230,7 @@ final class BridgeControllerFixture {
         case "add":
             let id = "\(arguments[1])-\(arguments[2].lowercased())"
             connections.append(id)
+            accountNames[id] = arguments[2]
             return "Added \(arguments[2]).\nAccount ID: \(id)\n"
         case "pause-paid":
             for account in connections where ["metered", "credits"].contains(billing(of: account)) {
@@ -234,7 +244,7 @@ final class BridgeControllerFixture {
         case "pause":
             disabledAccounts.insert(arguments[1])
             pausedAccounts.insert(arguments[1])
-        case "key": break
+        case "key", "models": break
         default: disabledAccounts.insert(arguments[1])
         }
         return ""

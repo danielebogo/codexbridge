@@ -17,7 +17,7 @@ function fixture(t) {
   for (const folder of [scripts, source, bin]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js', 'config-lock.js', 'accounts.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
-  for (const name of ['apiModels.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
+  for (const name of ['apiAddress.js', 'apiModels.js', 'apiProviders.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
   for (const name of ['install.sh', 'restart.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');
@@ -262,7 +262,7 @@ for (const [name, args, message] of [
   ['emptyName', ['grok', ' '], /name/],
   ['singleAccountProvider', ['antigravity', 'Second'], /does not support more than one account/],
   ['apiAccountWithoutKey', ['openrouter', 'Router'], /standard input/],
-  ['unknownProvider', ['gemini', 'Work'], /Choose claude, grok, nim, openrouter or custom/],
+  ['unknownProvider', ['acme', 'Work'], /codexbridge providers/],
 ]) test(`test_command_accountAdd_${name}_explainsAndChangesNothing`, async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [], connections: [{ id: 'grok-work', provider: 'grok', name: 'Work', configDir: '/accounts/work' }] });
@@ -379,7 +379,7 @@ for (const [name, args, input, message] of [
   ['emptyKey', ['custom', 'Lab', 'https://api.example.com/v1'], ' \n', /standard input/],
   ['keyWithSpaces', ['custom', 'Lab', 'https://api.example.com/v1'], `${apiKey} extra`, /without spaces/],
   ['insecureEndpoint', ['custom', 'Lab', 'http://api.example.com/v1'], apiKey, /https/],
-  ['missingEndpoint', ['custom', 'Lab'], apiKey, /address of the API/],
+  ['missingEndpoint', ['custom', 'Lab'], apiKey, /Give the Base URL/],
   ['endpointForOpenRouter', ['openrouter', 'Router', 'https://api.example.com/v1'], apiKey, /OpenRouter uses its own address/],
   ['endpointForNim', ['nim', 'Work', 'https://api.example.com/v1'], apiKey, /NVIDIA NIM uses its own address/],
   ['endpointForCli', ['grok', 'Work', 'https://api.example.com/v1'], apiKey, /Grok signs in with its CLI/],
@@ -605,4 +605,62 @@ test('test_command_locate_savesOnlyASupportedExecutable', async (t) => {
   const saved = await f.run(['locate', path.join(f.bin, 'grok')]);
   assert.equal(saved.status, 0, saved.stderr);
   assert.equal(readConfig(f).grokPath, path.join(f.bin, 'grok'));
+});
+
+test('test_command_accountAdd_azure_savesItsAddressAndDeployments', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const added = await f.run(['account', 'add', 'azure', 'Work', 'lab.openai.azure.com', '--models', 'gpt-main, gpt-small,gpt-main'], {}, undefined, 'azure-test-key');
+  assert.equal(added.status, 0, added.stderr);
+  assert.deepEqual(readConfig(f).connections, [{ id: 'azure-work', provider: 'azure', name: 'Work', models: ['gpt-main', 'gpt-small'], baseUrl: 'https://lab.openai.azure.com/openai/v1' }]);
+
+  // Named models are added without a request: nothing answers at that address here.
+  const model = await f.run(['add', 'azure-work', 'gpt-main']);
+  assert.equal(model.status, 0, model.stderr);
+  assert.deepEqual(readConfig(f).models.map(({ slug, model }) => [slug, model]), [['azure-work--gpt-main', 'gpt-main']]);
+
+  const changed = await f.run(['account', 'models', 'azure-work', 'gpt-next']);
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.deepEqual(readConfig(f).connections[0].models, ['gpt-next']);
+  assert.equal(readConfig(f).models.length, 1, 'existing chats keep their route');
+});
+
+test('test_command_accountAdd_providerWithSeveralAddresses_takesOnlyItsOwn', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const china = await f.run(['account', 'add', 'moonshot', 'Kimi', 'https://api.moonshot.cn/v1'], {}, undefined, 'sk-test-key');
+  const other = await f.run(['account', 'add', 'moonshot', 'Other', 'https://api.example.com/v1'], {}, undefined, 'sk-test-key');
+
+  assert.equal(china.status, 0, china.stderr);
+  assert.match(other.stderr, /one of its own addresses/);
+  assert.deepEqual(readConfig(f).connections.map(({ id, baseUrl }) => [id, baseUrl]), [['moonshot-kimi', 'https://api.moonshot.cn/v1']]);
+});
+
+for (const [name, args, message] of [
+  ['azureWithoutDeployments', ['azure', 'Work', 'lab.openai.azure.com'], /Name the Deployments/],
+  ['modelsWithoutNames', ['azure', 'Work', 'lab.openai.azure.com', '--models'], /--models name,name/],
+  ['bedrockWithoutRegion', ['bedrock', 'Work', '--models', 'x'], /Give the Region/],
+  ['modelsForAListedProvider', ['deepseek', 'Work', '--models', 'x'], /does not take --models/],
+  ['addressOfAFixedProvider', ['deepseek', 'Work', 'https://example.com/v1'], /uses its own address/],
+]) test(`test_command_accountAdd_${name}_explainsAndSavesNothing`, async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const result = await f.run(['account', 'add', ...args], {}, undefined, 'sk-test-key');
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, message);
+  assert.equal(readConfig(f).connections, undefined);
+});
+
+test('test_command_providers_listsWhatEachOneNeeds', async (t) => {
+  const f = fixture(t);
+
+  const { stdout } = await f.run(['providers']);
+
+  assert.match(stdout, /^claude\tClaude Code\tits own sign-in$/m);
+  assert.match(stdout, /^azure\tAzure OpenAI\tAPI key, endpoint, deployments$/m);
+  assert.match(stdout, /^\tChina\thttps:\/\/api\.moonshot\.cn\/v1$/m);
 });

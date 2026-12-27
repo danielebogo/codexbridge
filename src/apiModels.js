@@ -35,6 +35,18 @@ export async function readApiCatalog({ connection, apiKey, timeoutMs = 15_000 })
   return entries;
 }
 
+/**
+ * Whether an API lists its models to anyone, so that listing them says nothing about the key. Asked
+ * without the key. A failure counts as no: the list with the key was already read.
+ */
+export async function listsModelsToAnyone({ connection, timeoutMs = 15_000 }) {
+  try {
+    const response = await fetch(`${connection.baseUrl}/models`, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+    response.body?.cancel().catch(() => {});
+    return response.ok;
+  } catch { return false; }
+}
+
 /** The catalog entries that can work in Codex, as bridge models. */
 export function apiModelsFromCatalog(connection, entries) {
   const { name } = connection;
@@ -66,18 +78,21 @@ function isObject(value) {
  * OpenRouter reads its free key endpoint. NIM has none, so a one-token chat goes to a model the
  * account lists in `listed`, its catalog's IDs before any filter: the trial bills nothing but counts
  * the request. Other endpoints already refused a wrong key while listing, so they are not asked
- * again. A refused key is marked `signedOut`; a reply without the provider's own shape fails.
+ * again. A provider that cannot list its models gets the one-token chat too, for the first model the
+ * account names. A refused key is marked `signedOut`; a reply without the provider's own shape fails.
+ *
+ * Returns whether the key was proved here.
  */
 export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_000 }) {
   const { name } = connection;
-  const { keyCheckPath, keyCheckModels } = providerRegistry[connection.provider] ?? {};
+  const { keyCheckPath, keyCheckModels, listsModels } = providerRegistry[connection.provider] ?? {};
   let request;
   if (keyCheckPath) {
     // OpenRouter describes the key it was given; anything else did not come from that endpoint.
     request = { method: 'GET', path: keyCheckPath, accepts: (reply) => isObject(reply?.data) && typeof reply.data.label === 'string' && typeof reply.data.usage === 'number' };
-  } else if (keyCheckModels) {
+  } else if (keyCheckModels || listsModels === false) {
     // An unknown model is refused before the key is, so only a listed one can prove it.
-    const model = keyCheckModels.find((candidate) => listed.includes(candidate));
+    const model = keyCheckModels ? keyCheckModels.find((candidate) => listed.includes(candidate)) : listed[0];
     if (!model) throw new Error(`Could not check ${name}'s API key: it lists none of the models used for the check. Update Codex Bridge.`);
     request = {
       method: 'POST', path: '/chat/completions',
@@ -86,7 +101,7 @@ export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_
       accepts: (reply) => Array.isArray(reply?.choices) && isObject(reply.choices[0]) && isObject(reply.choices[0].message),
     };
   } else {
-    return;
+    return false;
   }
   let response;
   try {
@@ -110,4 +125,5 @@ export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_
   let reply;
   try { reply = await response.json(); } catch { reply = null; }
   if (!isObject(reply) || reply.error !== undefined || !request.accepts(reply)) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
+  return true;
 }

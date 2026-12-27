@@ -5,11 +5,8 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
         /// A signed-in command-line tool.
         case cli
 
-        /// The provider's own HTTP endpoint.
+        /// An HTTP endpoint, with an API key.
         case api
-
-        /// The OpenRouter aggregator.
-        case openRouter = "openrouter"
     }
 
     /// The connection's identifier. A provider's default login uses the provider's own name.
@@ -35,6 +32,15 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
 
     /// Whether the monthly budget paused it, or nil when an older service does not report it.
     var paused: Bool?
+
+    /// The provider's name, or nil when an older service does not report it.
+    var providerName: String?
+
+    /// Who receives its prompts, or nil when only the user knows whose server it is.
+    var company: String?
+
+    /// The models the user named, where the provider does not list them.
+    var modelNames: [String]?
 
     /// Whether the user left it turned on.
     var isEnabled: Bool { enabled ?? true }
@@ -63,14 +69,13 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     var knownMethod: Method? { Method(rawValue: method) }
 
     /// Whether it reaches its provider with an API key rather than a signed-in tool.
-    var usesApiKey: Bool { knownMethod == .api || knownMethod == .openRouter }
+    var usesApiKey: Bool { knownMethod == .api }
 
     /// How the bridge reaches it, in words. A method this app does not know keeps its identifier.
     var methodName: String {
         switch knownMethod {
         case .cli: return "Command-line tool"
-        case .api: return "Direct API"
-        case .openRouter: return "OpenRouter"
+        case .api: return "API key"
         case nil: return method
         }
     }

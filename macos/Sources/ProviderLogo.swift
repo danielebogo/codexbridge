@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A provider's mark on a small tile. Decorative, because its name is always beside it.
@@ -24,7 +25,13 @@ struct ProviderLogo: View {
         case "claude": Image("ProviderClaude").resizable().scaledToFit()
         case "grok": Image("ProviderGrok").resizable().scaledToFit().foregroundStyle(.black)
         case "antigravity": Image("ProviderAntigravity").resizable().scaledToFit()
-        default: Image(systemName: "network").resizable().scaledToFit().foregroundStyle(.gray)
+        default:
+            if NSImage(named: "provider-\(provider)") != nil {
+                // Template marks take the color. The others keep their own.
+                Image("provider-\(provider)").resizable().scaledToFit().foregroundStyle(.black)
+            } else {
+                Image(systemName: "network").resizable().scaledToFit().foregroundStyle(.gray)
+            }
         }
     }
 }

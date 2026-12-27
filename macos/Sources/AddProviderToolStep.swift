@@ -1,12 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// Chooses a command-line tool and signs in to it.
+/// Connects a provider through its command-line tool, with the login the tool has or a separate one.
 struct AddProviderToolStep: View {
     /// Where the supported tools explain their installation.
     private static let installationGuide = URL(string: "https://github.com/danielebogo/codexbridge#provider-discovery-and-optional-configuration")!
 
-    /// Holds the chosen tool and account.
+    /// The provider to connect.
+    let listing: ProviderListing
+
+    /// Holds the chosen account.
     @ObservedObject var flow: AddProviderFlow
 
     /// Knows whether accounts are signed in.
@@ -16,65 +19,70 @@ struct AddProviderToolStep: View {
     @ObservedObject var signIn: AccountSignIn
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let tools = flow.tools {
-                Text("Command-line tools that Codex Bridge supports.").foregroundStyle(.secondary)
-                VStack(spacing: 0) {
-                    ForEach(tools) { tool in
-                        row(tool)
-                        if tool.id != tools.last?.id { Divider().padding(.leading, 14) }
-                    }
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 14) {
+            AddProviderFormRow(label: "Runs through", hint: "Your credentials stay with the tool. Codex Bridge never reads or stores them.") {
+                runner
+            }
+            if let tool = flow.tool, tool.path != nil {
+                GridRow {
+                    Color.clear.frame(width: 0, height: 0)
+                    connection(tool).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .modifier(CardBackground())
-                if let tool = flow.tool { connection(tool) }
-                HStack(spacing: 4) {
-                    Text("Tool not listed?").foregroundStyle(.secondary)
-                    Link("Install a supported CLI", destination: Self.installationGuide)
-                    Text("or").foregroundStyle(.secondary)
-                    Button("choose a binary…", action: chooseBinary).buttonStyle(.link).disabled(flow.isBusy)
-                }
-                .font(.callout)
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Looking for command-line tools…").foregroundStyle(.secondary)
+            }
+            AddProviderFormRow(label: "Billing", hint: listing.note) {
+                Text(listing.billingSummary(at: ""))
+            }
+            if flow.canAddSeparateLogin, flow.account == listing.id {
+                GridRow {
+                    Color.clear.frame(width: 0, height: 0)
+                    Button("Add another \(listing.name) login…", action: flow.startSeparateLogin)
+                        .buttonStyle(.link)
+                        .disabled(flow.isBusy)
                 }
             }
         }
     }
 
-    /// A tool that can be chosen when it is installed and has a login left to add.
-    private func row(_ tool: ProviderTool) -> some View {
-        let isChosen = flow.provider == tool.provider
-        return Button { Task { await flow.choose(tool) } } label: {
-            HStack(spacing: 11) {
-                Image(systemName: isChosen ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(isChosen ? Color.accentColor : .secondary)
-                    .accessibilityHidden(true)
-                ProviderLogo(
-                    provider: tool.provider,
-                    size: 28
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.name)
-                    if let location = tool.location {
-                        Text(location)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+    /// The tool, or how to get it.
+    @ViewBuilder private var runner: some View {
+        if let tool = flow.tool {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 11) {
+                    ProviderLogo(
+                        provider: tool.provider,
+                        size: 28
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tool.name)
+                        if let location = tool.location {
+                            Text(location)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
+                    Spacer()
+                    chip(tool)
                 }
-                Spacer()
-                chip(tool)
+                .padding(.horizontal, 14)
+                .frame(height: 52)
+                .modifier(CardBackground())
+                HStack(spacing: 4) {
+                    if tool.path == nil { Link("Install it", destination: Self.installationGuide) }
+                    Text(tool.path == nil ? "or" : "Installed elsewhere?").foregroundStyle(.secondary)
+                    Button("choose a binary…", action: chooseBinary).buttonStyle(.link).disabled(flow.isBusy)
+                }
+                .font(.callout)
             }
-            .padding(.horizontal, 14)
-            .frame(height: 52)
-            .contentShape(Rectangle())
+        } else if flow.tools == nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Looking for its command-line tool…").foregroundStyle(.secondary)
+            }
+        } else {
+            Button("Look Again") { Task { await flow.loadTools() } }
         }
-        .buttonStyle(.plain)
-        .disabled(!flow.canChoose(tool) || flow.isBusy)
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 
     /// The state of a tool's default login.
@@ -121,6 +129,8 @@ struct AddProviderToolStep: View {
                     Button("Try Again") { Task { await flow.checkAccount() } }
                 }
             }
+        } else if !tool.multipleAccounts {
+            Text("Its account is already in Codex Bridge, and \(tool.name) keeps only one login.").foregroundStyle(.secondary)
         } else {
             card(
                 "Add another \(tool.name) account",

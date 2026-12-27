@@ -13,7 +13,7 @@ import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, 
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
-import { apiModelsFromCatalog, readApiCatalog, verifyApiKey } from '../src/apiModels.js';
+import { apiModelsFromCatalog, listsModelsToAnyone, readApiCatalog, verifyApiKey } from '../src/apiModels.js';
 import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
@@ -266,7 +266,8 @@ function modelsForConnection({ id, name }, models) {
 /**
  * Reads an API account's catalog with the key saved in `options.credentialsDirectory`. With
  * `options.verifyKey`, an explicit check from the app, it also proves the key where the catalog
- * answers anyone; adding a model only reads the catalog.
+ * answers anyone; adding a model only reads the catalog. `keyUnproved` marks a key that no free
+ * request could prove, because the list answers anyone. An account that names its own models offers those.
  */
 async function discoverApiAccount(connection, options) {
   const source = { provider: connection.provider, connection };
@@ -276,9 +277,13 @@ async function discoverApiAccount(connection, options) {
   if (!apiKey) return { ...source, warning: `${connection.name} has no API key. Add it with codexbridge account key ${connection.id}.`, reason: 'signedOut' };
   const timeout = options.timeoutMs ? { timeoutMs: options.timeoutMs } : {};
   try {
-    const entries = await readApiCatalog({ connection, apiKey, ...timeout });
-    if (options.verifyKey) await verifyApiKey({ connection, apiKey, listed: entries.map((entry) => entry?.id), ...timeout });
-    return { ...source, models: apiModelsFromCatalog(connection, entries) };
+    const named = connection.models?.map((id) => ({ id }));
+    const canList = providerRegistry[connection.provider].listsModels !== false;
+    // Named models need no list, so only an explicit check reads one, to prove the key.
+    const listed = canList && (options.verifyKey || !named) ? await readApiCatalog({ connection, apiKey, ...timeout }) : named;
+    const isProved = options.verifyKey && await verifyApiKey({ connection, apiKey, listed: listed.map((entry) => entry?.id), ...timeout });
+    const keyUnproved = options.verifyKey && !isProved && await listsModelsToAnyone({ connection, ...timeout });
+    return { ...source, models: apiModelsFromCatalog(connection, named ?? listed), ...(keyUnproved ? { keyUnproved } : {}) };
   } catch (error) { return { ...source, warning: error.message, reason: error.signedOut ? 'signedOut' : 'failed' }; }
 }
 

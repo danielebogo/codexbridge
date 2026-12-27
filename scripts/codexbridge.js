@@ -11,6 +11,7 @@ import { publishInstallation, writeModelConfig } from './discover-models.js';
 import { ACCOUNT_ACTIONS, locateTool, manageAccounts, signIn, takesApiKey } from './accounts.js';
 import { connectionForModel, connectionProblem, connectionsFromConfig } from '../src/connections.js';
 import { isModelSelectable, modelsFromConfig, providerCommands } from '../src/modelConfig.js';
+import { providerRegistry } from '../src/providerRegistry.js';
 import { nodeRuntime } from './node-runtime.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -25,8 +26,10 @@ const HELP = `Usage:
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
   codexbridge account add <claude|grok> <name>  Add a separate account with its own login
-  codexbridge account add <nim|openrouter> <name>  Add an NVIDIA NIM or OpenRouter account, with its API key on standard input
-  codexbridge account add custom <name> <url>  Add an OpenAI-compatible API, with its key on standard input
+  codexbridge providers   List the providers an account can use, with what each one needs
+  codexbridge account add <provider> <name> [address] [--models <id,id>]  Add an API account, with its key on standard input
+  codexbridge account add custom <name> <url>  Add any OpenAI-compatible API, with its key on standard input
+  codexbridge account models <account> <id,id>  Replace the models of an account that names its own
   codexbridge account key <account>  Replace an API account's key with the one on standard input
   codexbridge account <enable|disable|remove> <account>  Turn an account on or off, or remove it
   codexbridge account pause <account>  Turn an account off and stop its chats too, until account enable
@@ -73,6 +76,16 @@ function readApiKey() {
   const key = process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8');
   if (!key.trim()) throw new Error('Give the API key on standard input, for example by piping it from pbpaste.');
   return key;
+}
+
+/** Lists every provider an account can be added for, and what its account needs. */
+function listProviders() {
+  console.log('PROVIDER\tNAME\tNEEDS');
+  for (const [id, { label, method, address, endpoints, modelNames }] of Object.entries(providerRegistry)) {
+    const needs = method === 'cli' ? ['its own sign-in'] : ['API key', address?.label.toLowerCase(), modelNames?.label.toLowerCase()].filter(Boolean);
+    console.log([id, label, needs.join(', ')].join('\t'));
+    for (const { name, baseUrl } of endpoints ?? []) console.log(`\t${name}\t${baseUrl}`);
+  }
 }
 
 function runScript(command, args = []) {
@@ -169,7 +182,8 @@ async function main() {
     return;
   }
   if (['install', 'start', 'stop', 'restart', 'uninstall', 'port', 'connect', 'keep-running'].includes(command)) { process.exitCode = await runScript(command, args); return; }
-  if (!['add', 'list', 'account', 'sign-in', 'locate', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
+  if (!['add', 'list', 'providers', 'account', 'sign-in', 'locate', ...Object.keys(MODEL_COMMANDS)].includes(command)) throw new Error(`Unknown command: ${command}\n${HELP}`);
+  if (command === 'providers') { listProviders(); return; }
   const home = process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
   const configFile = path.join(home, 'config.json');
   if (!fs.existsSync(configFile)) throw new Error('Bridge configuration not found. Run codexbridge install first.');

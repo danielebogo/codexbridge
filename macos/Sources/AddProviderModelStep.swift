@@ -18,9 +18,9 @@ struct AddProviderModelStep: View {
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }
-            if flow.method == .nim {
+            if let note = flow.choice?.note {
                 Label {
-                    Text("**Free endpoint.** NVIDIA’s trial API may record prompts and responses. Avoid sending confidential code through it.")
+                    Text(note)
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }

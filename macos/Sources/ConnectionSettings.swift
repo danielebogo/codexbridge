@@ -35,6 +35,9 @@ struct ConnectionSettings: View {
     /// Whether the sheet that replaces an API key is open.
     @State private var isReplacingKey = false
 
+    /// Whether the sheet that changes the account's own model names is open.
+    @State private var isEditingModelNames = false
+
     /// Observes the services it presents.
     init(
         connection: BridgeConnection,
@@ -68,6 +71,15 @@ struct ConnectionSettings: View {
                 } else {
                     LabeledContent("Login", value: AccountSummary.login(of: connection))
                 }
+                if let names = connection.modelNames {
+                    LabeledContent("Model names") {
+                        HStack(spacing: 10) {
+                            Text(names.joined(separator: ", ")).lineLimit(1).truncationMode(.tail)
+                            Button("Edit…") { isEditingModelNames = true }
+                                .disabled(bridge.installation != .bundled || bridge.operation != nil)
+                        }
+                    }
+                }
                 if let location = tool?.location {
                     LabeledContent("Tool") {
                         Text(location).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
@@ -99,6 +111,13 @@ struct ConnectionSettings: View {
                 bridge: bridge,
                 monitor: monitor,
                 alerts: services.alerts
+            )
+        }
+        .sheet(isPresented: $isEditingModelNames) {
+            EditModelNamesSheet(
+                connection: connection,
+                bridge: bridge,
+                monitor: monitor
             )
         }
         .alert("Remove \(connection.name)?", isPresented: $isConfirmingRemoval) {

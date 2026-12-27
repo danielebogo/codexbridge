@@ -16,8 +16,8 @@ import { providerRegistry } from '../src/providerRegistry.js';
 import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
 
-/** The numbers of arguments each account action accepts. Only an API account is added with an address. */
-export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3], key: [1], enable: [1], disable: [1], pause: [1], 'pause-paid': [0], remove: [1] });
+/** The numbers of arguments each account action accepts. Only an API account is added with an address or model names. */
+export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3, 4, 5], key: [1], models: [2], enable: [1], disable: [1], pause: [1], 'pause-paid': [0], remove: [1] });
 
 /** Billing types whose turns cost money, which the monthly budget pauses. */
 const PAID_BILLING = new Set(['metered', 'credits']);
@@ -56,14 +56,31 @@ function newAccountDirectory(accounts, provider, name, connections) {
   }
 }
 
-function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
+/** The model names in a comma-separated list, without repetitions. */
+function parseModelNames(list) {
+  return [...new Set(list.split(',').map((name) => name.trim()).filter(Boolean))];
+}
+
+/** Splits what follows an account's name into its address and the names after `--models`. */
+function addOptions(args) {
+  const flag = args.indexOf('--models');
+  const [baseUrl, ...extra] = flag < 0 ? args : args.slice(0, flag);
+  const names = flag < 0 ? undefined : args.slice(flag + 1);
+  if (extra.length || (names && names.length !== 1)) throw new Error('Give one address after the name, and the model names as --models name,name.');
+  return { baseUrl, modelNames: names && parseModelNames(names[0]) };
+}
+
+function addAccount(configFile, provider, givenName, options, apiKey) {
+  const { baseUrl, modelNames } = addOptions(options);
   const { config, connections, models } = readConfig(configFile);
-  if (!Object.hasOwn(providerRegistry, provider)) throw new Error('Choose claude, grok, nim, openrouter or custom.');
-  const { label, method, accountVariable, baseUrl: ownAddress } = providerRegistry[provider];
+  if (!Object.hasOwn(providerRegistry, provider)) throw new Error(`Codex Bridge does not know the provider ${JSON.stringify(provider)}. Run codexbridge providers for the list, or add it as custom with its address.`);
+  const { label, method, accountVariable, address, endpoints, modelNames: modelField } = providerRegistry[provider];
   if (method === 'cli' && !accountVariable) throw new Error(`${label} does not support more than one account.`);
   if (method === 'cli' && baseUrl !== undefined) throw new Error(`${label} signs in with its CLI and does not take an address.`);
-  if (method !== 'cli' && ownAddress && baseUrl !== undefined) throw new Error(`${label} uses its own address. Leave it out.`);
-  if (method !== 'cli' && !ownAddress && baseUrl === undefined) throw new Error('Give the address of the API, such as https://api.example.com/v1.');
+  if (method !== 'cli' && !address && !endpoints && baseUrl !== undefined) throw new Error(`${label} uses its own address. Leave it out.`);
+  if (address && baseUrl === undefined) throw new Error(`Give the ${address.label} after the name, such as ${address.example}.`);
+  if (modelField && !modelNames?.length) throw new Error(`Name the ${modelField.label} to use, such as --models ${modelField.example.replaceAll(' ', '')}.`);
+  if (!modelField && modelNames) throw new Error(`${label} does not take --models. Its models come from its own list.`);
   const name = givenName.trim();
   if (!name) throw new Error('Give the account a name.');
   // A CLI's default login goes by the provider's name. An API provider has no such login.
@@ -74,8 +91,9 @@ function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
   const directory = path.dirname(path.resolve(configFile));
   const { id, configDir } = newAccountDirectory(path.join(directory, 'accounts'), provider, name, connections);
   if (method !== 'cli') {
-    const [connection] = connectionsFromConfig({ connections: [{ id, provider, name, ...(baseUrl === undefined ? {} : { baseUrl }) }] });
-    const entry = { id, provider, name, ...(baseUrl === undefined ? {} : { baseUrl: connection.baseUrl }) };
+    const settings = { id, provider, name, ...(modelNames ? { models: modelNames } : {}) };
+    const [connection] = connectionsFromConfig({ connections: [{ ...settings, ...(baseUrl === undefined ? {} : { baseUrl }) }] });
+    const entry = { ...settings, ...(baseUrl === undefined ? {} : { baseUrl: connection.baseUrl }) };
     const updated = { ...config, models, connections: [...config.connections ?? [], entry] };
     connectionsFromConfig(updated);
     // The key comes first, so that the account never appears without it.
@@ -91,6 +109,18 @@ function addAccount(configFile, provider, givenName, baseUrl, apiKey) {
   writeModelConfig(configFile, updated);
   console.log(`Added ${name}. Run codexbridge sign-in ${id}, then codexbridge add.`);
   console.log(`Account ID: ${id}`);
+}
+
+/** Replaces the models an account names itself. Routes to a name taken out stay for older chats. */
+function replaceModelNames(configFile, id, list) {
+  const { config, connections, models } = readConfig(configFile);
+  const account = findAccount(connections, id);
+  if (!account.models) throw new Error(`${account.name} gets its models from its provider's own list.`);
+  const names = parseModelNames(list);
+  if (!names.length) throw new Error('Give at least one model name.');
+  const entries = config.connections.map((entry) => entry.id === id ? { ...entry, models: names } : entry);
+  writeModelConfig(configFile, { ...config, models, connections: entries });
+  console.log(`${account.name} now offers ${names.join(', ')}. Run codexbridge add ${id} <model> to use one in Codex.`);
 }
 
 function replaceKey(configFile, id, apiKey) {
@@ -157,8 +187,9 @@ function pausePaidAccounts(configFile) {
   console.log(`Paused ${due.map(({ name }) => name).join(', ')}. Their models leave the picker, and their chats stop until you turn them on.`);
 }
 
-export function manageAccounts(configFile, [action, id, name, baseUrl], apiKey) {
-  if (action === 'add') { addAccount(configFile, id, name, baseUrl, apiKey); return; }
+export function manageAccounts(configFile, [action, id, name, ...options], apiKey) {
+  if (action === 'add') { addAccount(configFile, id, name, options, apiKey); return; }
+  if (action === 'models') { replaceModelNames(configFile, id, name); return; }
   if (action === 'pause-paid') { pausePaidAccounts(configFile); return; }
   if (action === 'key') { replaceKey(configFile, id, apiKey); return; }
   if (action === 'remove') { removeAccount(configFile, id); return; }

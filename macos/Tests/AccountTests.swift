@@ -196,7 +196,7 @@ struct AccountTests {
             id: "openrouter-work",
             provider: "openrouter",
             name: "Work",
-            method: "openrouter",
+            method: "api",
             billing: "credits",
             enabled: false,
             hasKey: true,
@@ -217,7 +217,7 @@ struct AccountTests {
             id: "openrouter-work",
             provider: "openrouter",
             name: "Work",
-            method: "openrouter",
+            method: "api",
             billing: "credits",
             enabled: true,
             hasKey: true
@@ -237,7 +237,7 @@ struct AccountTests {
         #expect(text(.failed) == "Could not reach it · API key saved")
         router.hasKey = false
         #expect(text(.signedOut) == "No API key")
-        #expect(router.methodName == "OpenRouter")
+        #expect(router.methodName == "API key")
     }
 
     @Test func test_checkAccount_failedAfterASuccessfulOne_isNoLongerSignedIn() async {
@@ -292,7 +292,7 @@ struct AccountTests {
 
     @Test func test_cancel_afterATestDuringACreditRead_dropsItsBalance() async throws {
         let flow = AddProviderFlow(services: services)
-        await flow.choose(method: .openRouter)
+        await flow.choose(.fixture("openrouter"))
         flow.apiKey = "sk-test-key"
         await flow.connectApi()
         let created = try #require(flow.account)

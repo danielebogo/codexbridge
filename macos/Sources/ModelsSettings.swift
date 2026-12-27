@@ -288,7 +288,7 @@ struct ModelsSettings: View {
         if bridge.installation == .missing { return "Install it in General to choose models." }
         if !filter.search.isEmpty || filter.account != nil || filter.capability != nil { return "Change the search or the filters." }
         switch filter.scope {
-        case .all: return "Open Settings → Providers → Add Provider to connect a command-line tool, an API key or OpenRouter."
+        case .all: return "Open Settings → Providers → Add Provider to use a subscription or an API key."
         case .enabled:
             if bridge.needsFirstProvider { return "Open Settings → Providers → Add Provider to connect your first account." }
             return "Choose All and turn on the models you want."

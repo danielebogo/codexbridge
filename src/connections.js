@@ -7,9 +7,8 @@ import path from 'node:path';
 import { BILLING_TYPES, providerForModel, providerRegistry } from './providerRegistry.js';
 
 const CONNECTION_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'billing', 'disabled', 'paused', 'removed']);
+const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'models', 'billing', 'disabled', 'paused', 'removed']);
 const LOGIN_SETTINGS = new Set(['id', 'provider', 'disabled', 'paused', 'removed']);
-const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** Whether a connection is a provider's own login, which every CLI provider has without listing it. */
 export function isProviderLogin({ id, provider }) {
@@ -31,15 +30,24 @@ function accountDirectory(entry, provider, fail) {
 }
 
 function endpoint(entry, provider, fail) {
-  if (provider.method === 'cli' || provider.baseUrl) {
-    if (entry.baseUrl !== undefined) fail(`baseUrl cannot be changed for ${provider.label}`);
-    return provider.baseUrl;
+  if (provider.address) {
+    try { return provider.address.resolve(entry.baseUrl); } catch (error) { return fail(error.message); }
   }
-  let url;
-  try { url = new URL(entry.baseUrl); } catch { fail('baseUrl must be a complete URL'); }
-  if (url.username || url.password || url.search || url.hash) fail('baseUrl cannot contain credentials, a query or a fragment');
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) fail('baseUrl must use https unless it is on this Mac');
-  return url.href.replace(/\/+$/, '');
+  if (entry.baseUrl === undefined) return provider.baseUrl;
+  if (!provider.endpoints) fail(`baseUrl cannot be changed for ${provider.label}`);
+  if (!provider.endpoints.some(({ baseUrl }) => baseUrl === entry.baseUrl)) fail(`baseUrl must be one of its own addresses: ${provider.endpoints.map(({ baseUrl }) => baseUrl).join(', ')}`);
+  return entry.baseUrl;
+}
+
+/** The models an account names itself, where the provider needs them. */
+function modelNames(entry, provider, fail) {
+  const { models } = entry;
+  if (!provider.modelNames) {
+    if (models !== undefined) fail(`models cannot be set for ${provider.label}`);
+    return undefined;
+  }
+  if (!Array.isArray(models) || !models.length || models.some((model) => typeof model !== 'string' || !model.trim()) || new Set(models).size !== models.length) fail('models must list different model names');
+  return Object.freeze([...models]);
 }
 
 function parseConnection(entry) {
@@ -56,14 +64,16 @@ function parseConnection(entry) {
   if (entry.billing !== undefined && !BILLING_TYPES.includes(entry.billing)) fail(`billing must be one of ${BILLING_TYPES.join(', ')}`);
   for (const key of ['disabled', 'paused', 'removed']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') fail(`${key} must be a boolean`);
   const provider = providerRegistry[entry.provider];
+  const baseUrl = endpoint(entry, provider, fail);
   return Object.freeze({
     id: entry.id,
     provider: entry.provider,
     name: isLogin ? provider.label : entry.name,
     method: provider.method,
-    billing: entry.billing ?? provider.billing,
+    billing: entry.billing ?? provider.endpoints?.find((choice) => choice.baseUrl === baseUrl)?.billing ?? provider.billing,
     configDir: isLogin ? undefined : accountDirectory(entry, provider, fail),
-    baseUrl: endpoint(entry, provider, fail),
+    baseUrl,
+    models: modelNames(entry, provider, fail),
     disabled: entry.disabled ?? false,
     paused: entry.paused ?? false,
     removed: entry.removed ?? false,

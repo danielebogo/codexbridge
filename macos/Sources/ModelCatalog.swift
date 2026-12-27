@@ -43,6 +43,9 @@ struct ModelCatalog: Decodable, Equatable {
     /// Every model in the catalog.
     let models: [Entry]
 
+    /// Whether the key could not be proved without a paid request, because the catalog answers anyone.
+    var keyUnproved: Bool?
+
     /// The connection that reported it. A provider's default login uses the provider's own name.
     var account: String { connection ?? provider }
 

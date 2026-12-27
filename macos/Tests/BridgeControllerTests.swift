@@ -484,6 +484,21 @@ struct BridgeControllerTests {
         #expect(created == "openrouter-work")
     }
 
+    @Test func test_replaceModelNames_account_passesTheNames() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["azure-work"]
+        let controller = fixture.makeController()
+        await controller.refresh()
+
+        let isSaved = await controller.replaceModelNames(
+            of: try #require(controller.connections.first),
+            with: "gpt-main, gpt-next"
+        )
+
+        #expect(isSaved)
+        #expect(fixture.accountCommands == [["models", "azure-work", "gpt-main, gpt-next"]])
+    }
+
     @Test func test_pausePaidAccounts_failure_reportsIt() async throws {
         let fixture = try BridgeControllerFixture()
         fixture.connections = ["claude", "openrouter-work"]

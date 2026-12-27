@@ -2,6 +2,7 @@
 // - Hundreds of models flooding the picker, or a catalog read for an account nobody asked about
 // - A missing or refused key reported as an outage, or the key appearing in the output
 // - An endpoint that is down reported as a sign-in problem
+// - A key called proved although the endpoint lists its models to anyone
 // - A catalog without names or context sizes that cannot be added
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,7 +39,7 @@ async function fixture(t, reply, { saveKey = true } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push({ url: req.url, headers: req.headers });
-    reply(res);
+    reply(res, req);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -53,14 +54,17 @@ async function fixture(t, reply, { saveKey = true } = {}) {
   return {
     requests, configFile,
     catalogs: async (...args) => JSON.parse((await run(process.execPath, [appState, 'catalogs', ...args], { env })).stdout),
+    providers: async () => JSON.parse((await run(process.execPath, [appState, 'providers'], { env })).stdout),
     cli: (...args) => run(process.execPath, [command, ...args], { env }),
   };
 }
 
 const json = (status, body) => (res) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 
+const withKey = (res, req) => json(req.headers.authorization ? 200 : 401, catalog)(res);
+
 test('test_catalogs_apiAccount_isReadOnlyWhenNamed', async (t) => {
-  const f = await fixture(t, json(200, catalog));
+  const f = await fixture(t, withKey);
 
   const everyone = await f.catalogs();
   const named = await f.catalogs('custom-lab');
@@ -73,9 +77,8 @@ test('test_catalogs_apiAccount_isReadOnlyWhenNamed', async (t) => {
     { model: 'vendor/vision', name: 'Vision', images: true, pricing: { input: 0.4, output: 1.6 } },
     { model: 'vendor/free:free', name: 'vendor/free:free', pricing: { input: 0, output: 0 } },
   ] }], 'a model that cannot call tools cannot work in Codex');
-  assert.equal(f.requests.length, 1);
-  assert.equal(f.requests[0].url, '/v1/models');
-  assert.equal(f.requests[0].headers.authorization, `Bearer ${apiKey}`);
+  // The second one goes without the key, to learn whether the list proves it.
+  assert.deepEqual(f.requests.map(({ url, headers }) => [url, headers.authorization]), [['/v1/models', `Bearer ${apiKey}`], ['/v1/models', undefined]]);
 });
 
 test('test_add_apiAccountModel_addsOnlyThatModelWithItsContext', async (t) => {
@@ -139,4 +142,36 @@ test('test_models_invalidCapabilities_areRejected', () => {
     const models = [{ slug: 'm', displayName: 'M', provider: 'custom', connection: 'custom-lab', model: 'm', ...bad }];
     assert.throws(() => modelRoutesFromConfig({ connections, models }, {}), /inputModalities|pricing/);
   }
+});
+
+test('test_catalogs_listOpenToAnyone_reportsTheKeyAsUnproved', async (t) => {
+  const f = await fixture(t, json(200, catalog));
+
+  const result = await f.catalogs('custom-lab');
+
+  assert.equal(result.catalogs[0].keyUnproved, true);
+  assert.deepEqual(f.requests.map(({ headers }) => headers.authorization), [`Bearer ${apiKey}`, undefined]);
+});
+
+test('test_catalogs_listThatNeedsTheKey_isItsProof', async (t) => {
+  const f = await fixture(t, withKey);
+
+  const result = await f.catalogs('custom-lab');
+
+  assert.equal(result.catalogs[0].keyUnproved, undefined);
+});
+
+test('test_providers_describesEachFormWithoutReadingTheConfiguration', async (t) => {
+  const f = await fixture(t, json(200, catalog));
+  fs.writeFileSync(f.configFile, 'not json');
+
+  const { providers } = await f.providers();
+  const byId = Object.fromEntries(providers.map((provider) => [provider.id, provider]));
+
+  assert.equal(byId.claude.method, 'cli');
+  assert.deepEqual([byId.deepseek.name, byId.deepseek.company, byId.deepseek.keyUrl], ['DeepSeek', 'DeepSeek', 'https://platform.deepseek.com/api_keys']);
+  assert.deepEqual([byId.azure.address.label, byId.azure.modelNames.label, byId.azure.company], ['Endpoint', 'Deployments', 'Microsoft Azure']);
+  assert.deepEqual(byId.moonshot.endpoints.map(({ name }) => name), ['Global', 'China']);
+  assert.equal(byId.litellm.company, undefined);
+  assert.equal(f.requests.length, 0);
 });

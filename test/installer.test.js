@@ -17,7 +17,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   const home = path.join(directory, 'test-home');
   fs.mkdirSync(scripts);
   fs.mkdirSync(path.join(directory, 'src'));
-  for (const name of ['localAuth.js', 'apiModels.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(directory, 'src', name));
+  for (const name of ['localAuth.js', 'apiAddress.js', 'apiModels.js', 'apiProviders.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(directory, 'src', name));
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });

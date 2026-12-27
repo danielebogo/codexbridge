@@ -18,6 +18,8 @@ import Testing
 // - A key typed for one address, then sent to another before any test
 // - A second account created while the first could not be removed, which is then left behind
 // - A key typed before the address, then sent to another server than the one confirmed
+// - A key called proved although the provider lists its models to anyone
+// - Deployments or an address chosen on screen that do not reach the bridge
 // - A login checked here and never added, whose models stay offered after a cancel
 @MainActor
 struct AddProviderFlowTests {
@@ -45,34 +47,153 @@ struct AddProviderFlowTests {
         flow = AddProviderFlow(services: services)
     }
 
-    /// The tool of a provider.
-    private func tool(_ provider: String) throws -> ProviderTool {
-        try #require(flow.tools?.first { $0.provider == provider })
-    }
+    @Test func test_load_nothingChosenYet_onlyListsProvidersAndTools() async {
+        await flow.load()
 
-    @Test func test_loadTools_installedAndUnused_isChosenAndChecked() async throws {
-        await flow.loadTools()
-
-        #expect(flow.provider == "antigravity")
-        #expect(flow.account == "antigravity")
-        #expect(flow.isConnected)
-        #expect(flow.chosenModels.isEmpty)
-        #expect(try flow.canChoose(tool("claude")))
-        #expect(try !flow.canChoose(tool("grok")), "it is not installed")
+        #expect(flow.providers?.count == 9)
+        #expect(flow.tools?.count == 3)
+        #expect(flow.choice == nil)
+        #expect(flow.account == nil)
         #expect(fixture.commands.isEmpty)
     }
 
-    @Test func test_canChoose_addedToolWithOneLogin_isFalse() async throws {
-        fixture.connections = ["claude", "antigravity"]
-        await services.bridge.refresh()
-        await flow.loadTools()
+    @Test func test_load_unreadableList_explains() async {
+        fixture.providersAnswer = .init(exitCode: 1, text: "")
 
-        #expect(flow.provider == nil)
-        #expect(try !flow.canChoose(tool("antigravity")))
+        await flow.load()
+
+        #expect(flow.providers == [])
+        #expect(flow.issue != nil)
+    }
+
+    @Test func test_choose_unusedLogin_isCheckedAtOnce() async {
+        await flow.load()
+
+        await flow.choose(.fixture("antigravity"))
+
+        #expect(flow.account == "antigravity")
+        #expect(flow.isConnected)
+        #expect(!flow.canAddSeparateLogin, "it keeps only one login")
+    }
+
+    @Test func test_choose_beforeTheToolsAreKnown_checksTheLoginOnceTheyAre() async {
+        await flow.choose(.fixture("antigravity"))
+        #expect(flow.account == nil)
+
+        await flow.load()
+
+        #expect(flow.isConnected)
+    }
+
+    @Test func test_choose_missingTool_connectsNothing() async {
+        await flow.load()
+
+        await flow.choose(.fixture("grok"))
+
+        #expect(flow.account == nil)
+        #expect(!flow.canAddSeparateLogin)
+    }
+
+    @Test func test_choose_addedLogin_offersOnlyASeparateOne() async {
+        await flow.load()
+
+        await flow.choose(.fixture("claude"))
+
+        #expect(flow.account == nil)
+        #expect(flow.canAddSeparateLogin)
+    }
+
+    @Test func test_startSeparateLogin_unusedLogin_leavesItAlone() async {
+        fixture.connections = []
+        await services.bridge.refresh()
+        await flow.load()
+        await flow.choose(.fixture("claude"))
+        #expect(flow.account == "claude")
+
+        flow.startSeparateLogin()
+
+        #expect(flow.account == nil)
+        #expect(services.monitor.accountStates["claude"] == nil)
+    }
+
+    @Test func test_choose_nameAlreadyUsed_offersANumberedOne() async {
+        await flow.choose(.fixture("deepseek"))
+        flow.apiKey = "sk-test-key"
+        await flow.connectApi()
+        flow.chosenModels = ["opus"]
+        _ = await flow.addModels()
+        let second = AddProviderFlow(services: services)
+
+        await second.choose(.fixture("deepseek"))
+
+        #expect(second.accountName == "DeepSeek 2")
+    }
+
+    @Test func test_connectApi_azure_passesItsEndpointAndDeployments() async {
+        await flow.choose(.fixture("azure"))
+        #expect(flow.missingDetail == "Enter the endpoint first.")
+        flow.apiBaseUrl = "lab.openai.azure.com"
+        #expect(flow.missingDetail == "Enter the API key first.")
+        flow.apiKey = "azure-test-key"
+        #expect(flow.missingDetail == "Enter the deployments first.")
+        flow.modelNames = "gpt-main, gpt-small"
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "azure", "Azure OpenAI", "lab.openai.azure.com", "--models", "gpt-main, gpt-small"]])
+        #expect(flow.isConnected)
+        flow.modelNames = "gpt-main"
+        #expect(!flow.isConnected, "the account has the names of the last test")
+    }
+
+    @Test func test_connectApi_severalAddresses_passesTheChosenOne() async {
+        await flow.choose(.fixture("zai"))
+        #expect(flow.apiBaseUrl == "https://api.z.ai/api/paas/v4")
+        flow.apiBaseUrl = "https://open.bigmodel.cn/api/paas/v4"
+        flow.apiKey = "test-key"
+
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "zai", "Z.ai", "https://open.bigmodel.cn/api/paas/v4"]])
+    }
+
+    @Test func test_apiKey_addressOfAnotherServerChosen_isAskedAgain() async {
+        await flow.choose(.fixture("zai"))
+        flow.apiKey = "test-key"
+
+        flow.apiBaseUrl = "https://api.z.ai/api/coding/paas/v4"
+        #expect(flow.apiKey == "test-key", "a plan on the same server")
+        flow.apiBaseUrl = "https://open.bigmodel.cn/api/paas/v4"
+
+        #expect(flow.apiKey.isEmpty)
+    }
+
+    @Test func test_apiKey_azureHostChangedAfterATest_isAskedAgain() async {
+        await flow.choose(.fixture("azure"))
+        flow.apiBaseUrl = "lab.openai.azure.com"
+        flow.apiKey = "azure-test-key"
+        flow.modelNames = "gpt-main"
+        await flow.connectApi()
+
+        flow.apiBaseUrl = "other.openai.azure.com"
+
+        #expect(flow.apiKey.isEmpty)
+    }
+
+    @Test func test_connectApi_listOpenToAnyone_saysTheKeyIsUnproved() async {
+        fixture.unprovedKeys = ["deepseek-deepseek"]
+        await flow.choose(.fixture("deepseek"))
+        flow.apiKey = "sk-test-key"
+
+        await flow.connectApi()
+
+        #expect(flow.isConnected)
+        #expect(flow.isKeyUnproved)
     }
 
     @Test func test_addModels_defaultLogin_addsOnlyTheChosenOnes() async {
-        await flow.loadTools()
+        await flow.load()
+        await flow.choose(.fixture("antigravity"))
         #expect(await flow.addModels() == nil)
         flow.chosenModels = ["fable"]
 
@@ -85,8 +206,8 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_createAccount_cancelled_removesIt() async throws {
-        await flow.loadTools()
-        await flow.choose(try tool("claude"))
+        await flow.load()
+        await flow.choose(.fixture("claude"))
         #expect(flow.account == nil)
         fixture.signedOutAccounts = ["claude-work"]
         flow.accountName = "Work"
@@ -103,8 +224,8 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_createAccount_refusedName_keepsItAndExplains() async throws {
-        await flow.loadTools()
-        await flow.choose(try tool("claude"))
+        await flow.load()
+        await flow.choose(.fixture("claude"))
         flow.accountName = "Work"
         fixture.commandExitCode = 1
         fixture.failureText = "Another account already uses the name Work. Choose another one."
@@ -118,8 +239,8 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_createAccount_duringAStatusCheck_waitsForIt() async throws {
-        await flow.loadTools()
-        await flow.choose(try tool("claude"))
+        await flow.load()
+        await flow.choose(.fixture("claude"))
         flow.accountName = "Work"
         let suspension = MockSuspension()
         fixture.beforeAnswer = { _ in await suspension.hold() }
@@ -137,7 +258,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_openRouter_sendsTheKeyOnlyOnStandardInput() async {
-        await flow.choose(method: .openRouter)
+        await flow.choose(.fixture("openrouter"))
         flow.accountName = "OpenRouter"
         flow.apiKey = "sk-test-key"
 
@@ -151,8 +272,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_nim_usesNvidiasAddressAndSuggestsItsName() async {
-        await flow.choose(method: .nim)
-        flow.apiBaseUrl = "https://api.example.com/v1"
+        await flow.choose(.fixture("nim"))
         flow.apiKey = "nvapi-test-key"
 
         await flow.connectApi()
@@ -161,21 +281,21 @@ struct AddProviderFlowTests {
         #expect(fixture.inputs == ["nvapi-test-key"])
     }
 
-    @Test func test_chooseMethod_anotherApi_replacesOnlyASuggestedName() async {
-        await flow.choose(method: .openRouter)
-        await flow.choose(method: .nim)
+    @Test func test_choose_anotherApi_replacesOnlyASuggestedName() async {
+        await flow.choose(.fixture("openrouter"))
+        await flow.choose(.fixture("nim"))
         #expect(flow.accountName == "NVIDIA NIM")
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         #expect(flow.accountName.isEmpty)
         flow.accountName = "Lab"
 
-        await flow.choose(method: .nim)
+        await flow.choose(.fixture("nim"))
 
         #expect(flow.accountName == "Lab")
     }
 
     @Test func test_connectApi_customEndpoint_passesItsAddress() async {
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         flow.accountName = "Lab"
         flow.apiBaseUrl = " https://api.example.com/v1 "
         flow.apiKey = "sk-test-key"
@@ -187,7 +307,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_testedAgain_replacesTheAccountItCreated() async {
-        await flow.choose(method: .openRouter)
+        await flow.choose(.fixture("openrouter"))
         flow.accountName = "Work"
         flow.apiKey = "sk-test-key"
         await flow.connectApi()
@@ -200,7 +320,7 @@ struct AddProviderFlowTests {
 
     @Test func test_connectApi_refusedKey_explainsAndIsRemovedOnCancel() async {
         fixture.signedOutAccounts = ["openrouter-work"]
-        await flow.choose(method: .openRouter)
+        await flow.choose(.fixture("openrouter"))
         flow.accountName = "Work"
         flow.apiKey = "sk-test-key"
 
@@ -214,25 +334,25 @@ struct AddProviderFlowTests {
         #expect(flow.apiKey.isEmpty)
     }
 
-    @Test func test_chooseMethod_backToTheCli_removesTheApiAccount() async {
-        await flow.choose(method: .openRouter)
+    @Test func test_choose_aToolAfterAnApi_removesTheApiAccount() async {
+        await flow.choose(.fixture("openrouter"))
         flow.accountName = "Work"
         flow.apiKey = "sk-test-key"
         await flow.connectApi()
 
-        await flow.choose(method: .cli)
+        await flow.choose(.fixture("claude"))
 
         #expect(fixture.accountCommands.last == ["remove", "openrouter-work"])
         #expect(flow.account == nil)
-        #expect(flow.provider == nil)
+        #expect(flow.provider == "claude")
     }
 
-    @Test func test_chooseMethod_anotherApi_clearsTheKeyAndAddress() async {
-        await flow.choose(method: .custom)
+    @Test func test_choose_anotherApi_clearsTheKeyAndAddress() async {
+        await flow.choose(.fixture("custom"))
         flow.apiBaseUrl = "https://api.example.com/v1"
         flow.apiKey = "sk-test-key"
 
-        await flow.choose(method: .nim)
+        await flow.choose(.fixture("nim"))
 
         #expect(flow.apiKey.isEmpty)
         #expect(flow.apiBaseUrl.isEmpty)
@@ -240,7 +360,7 @@ struct AddProviderFlowTests {
 
     @Test(arguments: ["name", "address", "key"])
     func test_connectApi_detailEditedAfterATest_needsAnotherTest(detail: String) async {
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         flow.accountName = "Lab"
         flow.apiBaseUrl = "https://api.example.com/v1"
         flow.apiKey = "sk-test-key"
@@ -259,7 +379,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_cancel_accountThatCannotBeRemoved_staysOpenAndExplains() async {
-        await flow.choose(method: .openRouter)
+        await flow.choose(.fixture("openrouter"))
         flow.accountName = "Work"
         flow.apiKey = "sk-test-key"
         await flow.connectApi()
@@ -276,7 +396,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_addressChangedAfterATest_asksForTheKeyAgain() async {
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         flow.accountName = "Lab"
         flow.apiBaseUrl = "https://api.example.com/v1"
         flow.apiKey = "sk-test-key"
@@ -289,7 +409,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_cancel_twiceDuringRemoval_waitsForTheFirst() async {
-        await flow.choose(method: .openRouter)
+        await flow.choose(.fixture("openrouter"))
         flow.accountName = "Work"
         flow.apiKey = "sk-test-key"
         await flow.connectApi()
@@ -310,7 +430,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_addressChangedBeforeATest_asksForTheKeyAgain() async {
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         flow.accountName = "Lab"
         flow.apiBaseUrl = "https://api.example.com/v1"
         flow.apiKey = "sk-test-key"
@@ -322,7 +442,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_sameAddressEdited_keepsTheKey() async {
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         flow.accountName = "Lab"
         flow.apiBaseUrl = "https://api.example.com/v1"
         flow.apiKey = "sk-test-key"
@@ -333,8 +453,8 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_createAccount_afterAFailedCancel_removesTheFirstOneFirst() async throws {
-        await flow.loadTools()
-        await flow.choose(try tool("claude"))
+        await flow.load()
+        await flow.choose(.fixture("claude"))
         fixture.signedOutAccounts = ["claude-work", "claude-other"]
         flow.accountName = "Work"
         await flow.createAccount()
@@ -356,7 +476,7 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_connectApi_keyTypedBeforeAConfirmedAddressThatChanged_asksForTheKeyAgain() async {
-        await flow.choose(method: .custom)
+        await flow.choose(.fixture("custom"))
         flow.accountName = "Lab"
         flow.apiKey = "sk-test-key"
         flow.apiBaseUrl = "https://api.example.com/v1"
@@ -368,7 +488,8 @@ struct AddProviderFlowTests {
     }
 
     @Test func test_cancel_loginCheckedButNotAdded_isForgotten() async {
-        await flow.loadTools()
+        await flow.load()
+        await flow.choose(.fixture("antigravity"))
         #expect(flow.isConnected)
 
         await flow.cancel()

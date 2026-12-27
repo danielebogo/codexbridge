@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The accounts the bridge uses, grouped by how it reaches them, or the details of one.
+/// The accounts the bridge uses, or the details of one.
 struct ProvidersSettings: View {
     /// Supplies the connections and their models.
     @ObservedObject private var bridge: BridgeController
@@ -54,7 +54,7 @@ struct ProvidersSettings: View {
                         SettingsRowLabel(
                             title: "No providers yet",
                             detail: bridge.installation == .bundled
-                                ? "Connect a command-line tool, use an API key or set up OpenRouter, then choose your models."
+                                ? "Use a subscription you already have or an API key, then choose your models."
                                 : "Install the bridge in General before adding a provider."
                         )
                     }
@@ -62,44 +62,42 @@ struct ProvidersSettings: View {
             } else {
                 Section {
                     Label(
-                        "Each account is separate. When the same model is available from several accounts, each one gets its own name in Codex.",
+                        "Subscriptions and API keys work side by side. When the same model is available from several accounts, each one gets its own name in Codex.",
                         systemImage: "info.circle"
                     )
                     .foregroundStyle(.secondary)
                 }
             }
-            group(.cli, title: "Command-line tools", detail: "Uses your existing subscriptions")
-            group(.api, title: "Direct API", detail: "Uses an API key")
-            group(.openRouter, title: "OpenRouter", detail: "Billed from OpenRouter credit")
+            if !bridge.connections.isEmpty { accounts }
         }
         .formStyle(.grouped)
     }
 
-    /// The connections that use one method, or nothing when there are none.
-    @ViewBuilder private func group(
-        _ method: BridgeConnection.Method,
-        title: String,
-        detail: String
-    ) -> some View {
-        let connections = bridge.connections.filter { $0.knownMethod == method }
-        if !connections.isEmpty {
-            Section {
-                ForEach(connections) { connection in
-                    ProviderRow(
-                        connection: connection,
-                        bridge: bridge,
-                        monitor: services.monitor,
-                        signIn: services.signIn,
-                        alerts: services.alerts
-                    ) { navigation.connection = connection.id }
-                }
-            } header: {
-                HStack {
-                    Text(title)
-                    Spacer()
-                    Text(detail).font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
-                }
+    /// Every connection, whatever its method.
+    private var accounts: some View {
+        Section {
+            ForEach(bridge.connections) { connection in
+                ProviderRow(
+                    connection: connection,
+                    bridge: bridge,
+                    monitor: services.monitor,
+                    signIn: services.signIn,
+                    alerts: services.alerts
+                ) { navigation.connection = connection.id }
+            }
+        } header: {
+            HStack {
+                Text("Connected providers")
+                Spacer()
+                Text(summary).font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// How many accounts there are and how many models Codex shows.
+    private var summary: String {
+        let accounts = bridge.connections.count
+        let models = bridge.connections.flatMap(bridge.models(of:)).filter(bridge.isVisible).count
+        return "\(accounts) account\(accounts == 1 ? "" : "s") · \(models) model\(models == 1 ? "" : "s")"
     }
 }

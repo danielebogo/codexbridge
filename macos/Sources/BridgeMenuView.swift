@@ -54,7 +54,7 @@ struct BridgeMenuView: View {
                         symbol: "plus.circle",
                         tint: .accentColor,
                         title: "Add your first provider",
-                        message: "Connect a command-line tool, use an API key or set up OpenRouter."
+                        message: "Use a subscription you already have, or an API key."
                     ) {
                         Button("Add Provider…") {
                             services.navigation.showProviders()
