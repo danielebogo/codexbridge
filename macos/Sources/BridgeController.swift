@@ -161,6 +161,9 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     private var bridgeDirectory: URL { app.appendingPathComponent("Contents/Resources/bridge") }
     private var runtime: URL { app.appendingPathComponent("Contents/Helpers/node") }
 
+    /// The folder where the bridge keeps its settings.
+    var bridgeHome: URL { userHome.appendingPathComponent(".codex-claude-bridge") }
+
     /// The same local log that launchd uses for the bridge service.
     private var log: URL { userHome.appendingPathComponent("Library/Logs/codex-claude-bridge.log") }
 

@@ -150,7 +150,7 @@ final class AddProviderFlow: ObservableObject {
     /// sign-in the app opened belongs to that host, even before it succeeds: its Terminal window can still finish.
     var isLoginForAnotherHost: Bool {
         guard choice?.host != nil, !isUsingKey, let account else { return false }
-        guard let opened = signIn.hosts[account] else { return !isBlank(apiBaseUrl) && monitor.accountStates[account] == .signedIn }
+        guard let opened = signIn.host(of: account) else { return !isBlank(apiBaseUrl) && monitor.accountStates[account] == .signedIn }
         return opened != signInHost ?? ""
     }
 
@@ -235,7 +235,7 @@ final class AddProviderFlow: ObservableObject {
         guard !isUsingKey, let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
         account = tool.provider
         // A sign-in opened earlier, perhaps before the user changed the method, still binds this login to its host.
-        if let host = signIn.hosts[tool.provider], choice?.host != nil { apiBaseUrl = host }
+        if choice?.host != nil, let host = signIn.host(of: tool.provider) { apiBaseUrl = host }
         await checkAccount()
     }
 
@@ -337,7 +337,7 @@ final class AddProviderFlow: ObservableObject {
         guard let account, !isLoginForAnotherHost, hostRefusal == nil else { return }
         signIn.start(
             account,
-            host: signInHost
+            host: choice?.host == nil ? nil : signInHost ?? ""
         )
     }
 

@@ -229,9 +229,24 @@ export function locateTool(configFile, file) {
 }
 
 /**
+ * The server a login belongs to, as an argument for its CLI: the first one its sign-in was opened for. The app
+ * reads and writes the same files. Each is created only when missing, so a late sign-in cannot move a login.
+ */
+function boundHost(directory, { id, name }, { option, example, resolve }, given) {
+  const file = path.join(directory, 'sign-in-hosts', id);
+  const hostName = (address) => new URL(resolve(address)).host;
+  const wanted = given === undefined ? undefined : hostName(given);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  try { fs.writeFileSync(file, !wanted || wanted === example ? '' : wanted, { flag: 'wx', mode: 0o600 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const bound = fs.readFileSync(file, 'utf8').trim() || example;
+  if (wanted !== undefined && wanted !== bound) throw new Error(`${name} signs in to ${bound}. Add another account for ${wanted}, or delete ${file} if this login should move there.`);
+  return bound === example ? [] : [option, resolve(bound)];
+}
+
+/**
  * Runs the CLI's own sign-in in this terminal, for the login the bridge service will use. A removed
  * provider login can sign in again; it stays removed until `codexbridge add` adds one of its models. `host` is
- * another server of the same provider, for a CLI that can sign in to one.
+ * another server of the same provider, for a CLI that can sign in to one. A later sign-in returns to it.
  */
 export function signIn(configFile, id, host) {
   const { config, connections } = readConfig(configFile);
@@ -240,9 +255,9 @@ export function signIn(configFile, id, host) {
   if (usesApiKey(account)) throw new Error(`${name} uses an API key, not a sign-in. Replace its key in Codex Bridge, or with codexbridge account key ${id}.`);
   const { label, signIn: args, accountVariable, host: hostField } = providerRegistry[provider];
   if (host !== undefined && !hostField) throw new Error(`${label} does not take a host.`);
-  const hostArgs = host === undefined ? [] : [hostField.option, hostField.resolve(host)];
   const executable = findExecutable(provider, config);
   if (!executable) throw new Error(`${label} CLI not found. Install it, then sign in again.`);
+  const hostArgs = hostField ? boundHost(path.dirname(path.resolve(configFile)), account, hostField, host) : [];
   const env = { ...process.env };
   // The service does not inherit these from a shell, so a login made with them would not be found.
   for (const key of ['XAI_API_KEY', accountVariable]) if (key) delete env[key];

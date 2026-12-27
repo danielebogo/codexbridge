@@ -325,11 +325,26 @@ test('test_signIn_copilotHost_opensThatGitHubWithoutAmbientAccounts', async (t) 
   const f = copilotHome(t);
 
   await f.cli(['sign-in', 'copilot', 'acme.ghe.com']);
-  await f.cli(['sign-in', 'copilot']);
 
-  assert.deepEqual(f.record().map(({ argv }) => argv), [['login', '--host', 'https://acme.ghe.com'], ['login']]);
+  assert.deepEqual(f.record().map(({ argv }) => argv), [['login', '--host', 'https://acme.ghe.com']]);
   assert.ok(f.record().every(({ environment }) => Object.keys(environment).length === 0));
   await assert.rejects(f.cli(['sign-in', 'copilot', 'github.example.com']), /GitHub host must be/);
+});
+
+test('test_signIn_copilotAgain_returnsToTheHostOfTheFirstOne', async (t) => {
+  const f = copilotHome(t);
+  await f.cli(['account', 'add', 'copilot', 'Work']);
+
+  await f.cli(['sign-in', 'copilot-work', 'https://Acme.ghe.com/']);
+  await f.cli(['sign-in', 'copilot-work']);
+  await f.cli(['sign-in', 'copilot-work', 'acme.ghe.com']);
+  await assert.rejects(f.cli(['sign-in', 'copilot-work', 'other.ghe.com']), /Work signs in to acme\.ghe\.com\. Add another account for other\.ghe\.com/);
+  await f.cli(['sign-in', 'copilot']);
+  await assert.rejects(f.cli(['sign-in', 'copilot', 'acme.ghe.com']), /GitHub Copilot signs in to github\.com/);
+
+  const acme = ['login', '--host', 'https://acme.ghe.com'];
+  assert.deepEqual(f.record().map(({ argv }) => argv), [acme, acme, acme, ['login']]);
+  assert.equal(fs.readFileSync(path.join(f.bridge, 'sign-in-hosts', 'copilot-work'), 'utf8'), 'acme.ghe.com', 'the app reads this file');
 });
 
 test('test_signIn_accountRemovedMeanwhile_neverLendsItsFolderToTheNextOne', async (t) => {

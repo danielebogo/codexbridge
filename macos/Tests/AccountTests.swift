@@ -176,13 +176,11 @@ struct AccountTests {
     }
 
     @Test func test_signIn_accountOfAnotherHost_keepsItAcrossSignInsAndLaunches() throws {
-        let defaults = MockUserDefaults()
         var scripts: [String] = []
         func signIn() -> AccountSignIn {
             AccountSignIn(
                 bridge: services.bridge,
                 monitor: services.monitor,
-                defaults: defaults,
                 open: {
                     scripts.append((try? String(contentsOf: $0, encoding: .utf8)) ?? "")
                     try? FileManager.default.removeItem(at: $0)
@@ -201,6 +199,19 @@ struct AccountTests {
 
         #expect(scripts.count == 3)
         #expect(scripts.allSatisfy { $0.contains("acme.ghe.com") && !$0.contains("other.ghe.com") })
+    }
+
+    @Test func test_signIn_terminalThatNeverOpened_leavesTheHostFree() {
+        let refused = AccountSignIn(
+            bridge: services.bridge,
+            monitor: services.monitor,
+            open: { _ in false }
+        )
+
+        refused.start("copilot-acme", host: "acme.ghe.com")
+
+        #expect(refused.issue == "Could not open Terminal.")
+        #expect(refused.host(of: "copilot-acme") == nil)
     }
 
     @Test func test_summary_eachState_saysWhatToDo() throws {

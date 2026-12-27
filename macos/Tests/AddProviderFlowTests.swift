@@ -656,7 +656,7 @@ struct AddProviderFlowTests {
         current.apiBaseUrl = "other.ghe.com"
         #expect(current.isLoginForAnotherHost)
         current.openSignIn()
-        #expect(services.signIn.hosts["copilot"] == "acme.ghe.com")
+        #expect(services.signIn.host(of: "copilot") == "acme.ghe.com")
     }
 
     @Test func test_host_writtenInAnotherWay_isTheSameServer() async {
@@ -670,7 +670,7 @@ struct AddProviderFlowTests {
 
         flow.apiBaseUrl = "acme.ghe.com"
         #expect(flow.isConnected)
-        #expect(services.signIn.hosts == ["copilot-acme": "acme.ghe.com"])
+        #expect(services.signIn.host(of: "copilot-acme") == "acme.ghe.com")
         flow.apiBaseUrl = "https://acme.ghe.com/repo"
         #expect(!flow.isConnected, "a host that cannot be right connects nothing")
     }
