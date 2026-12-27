@@ -16,9 +16,6 @@ import { providerRegistry } from '../src/providerRegistry.js';
 import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
 
-/** Left in a separate login's folder once its sign-in was opened, so the folder is never empty again. */
-const SIGN_IN_MARK = '.codex-bridge-sign-in';
-
 /** The numbers of arguments each account action accepts. Only an API account is added with an address or model names. */
 export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3, 4, 5], key: [1], models: [2], enable: [1], disable: [1], pause: [1], 'pause-paid': [0], remove: [1] });
 
@@ -166,20 +163,15 @@ function removeAccount(configFile, id) {
   }
   const account = findAccount(connections, id);
   const routes = models.filter((model) => connectionForModel({ connections }, model).id === id);
-  let entries;
-  // An account with a key stays listed as removed, so its id never names another endpoint: the running
-  // bridge, the usage record and old chats all know an account by its id.
+  // An empty directory was never signed in to. Any other stays, because its login is the user's.
   if (!usesApiKey(account) && !isProviderLogin(account) && !routes.length) {
-    // No chat can refer to it, so nothing has to explain where it went.
-    entries = config.connections.filter((entry) => entry.id !== id);
-    // An empty directory was never signed in to. Any other stays, because its login is the user's, and a
-    // sign-in still open in Terminal could finish in it, so no later account may get it.
     try { fs.rmdirSync(account.configDir); } catch { /* It holds a login, or is already gone. */ }
-  } else {
-    entries = withConnectionState(config.connections, account, { removed: true });
-    // This login can come back, and must then show only what the user chooses.
-    if (isProviderLogin(account)) for (const model of routes) model.discoveryHidden = true;
   }
+  // It stays listed as removed, so its id never names another account: the running bridge, the usage
+  // record, old chats and a sign-in still open in Terminal all know an account by its id.
+  const entries = withConnectionState(config.connections, account, { removed: true });
+  // This login can come back, and must then show only what the user chooses.
+  if (isProviderLogin(account)) for (const model of routes) model.discoveryHidden = true;
   writeModelConfig(configFile, { ...config, models, connections: entries });
   // A removed account cannot be turned on again, so its key has no further use. It goes after
   // the account, so that a failed write never leaves an account without its key.
@@ -255,10 +247,6 @@ export function signIn(configFile, id, host) {
   // The service does not inherit these from a shell, so a login made with them would not be found.
   for (const key of ['XAI_API_KEY', accountVariable]) if (key) delete env[key];
   Object.assign(env, loginEnvironment({ provider, configDir }));
-  if (configDir) {
-    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 }); // An account written by hand can name a folder that does not exist yet.
-    fs.writeFileSync(path.join(configDir, SIGN_IN_MARK), '');
-  }
   return new Promise((resolve, reject) => {
     const child = spawn(executable, [...args, ...hostArgs], { stdio: 'inherit', env });
     child.on('error', () => reject(new Error(`Could not start the ${label} sign-in.`)));

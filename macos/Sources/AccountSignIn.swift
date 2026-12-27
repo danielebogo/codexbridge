@@ -8,6 +8,11 @@ final class AccountSignIn: ObservableObject {
     /// Accounts whose sign-in was opened and has not succeeded yet.
     @Published private(set) var waiting: Set<String> = []
 
+    /// The hosts each account's sign-in was opened for since the app started, with an empty one for the provider's own.
+    ///
+    /// A Terminal window can finish long after the app stops waiting for it, so its host is kept until the app quits.
+    @Published private(set) var openedHosts: [String: Set<String>] = [:]
+
     /// Why the last sign-in could not be opened.
     @Published private(set) var issue: String?
 
@@ -77,6 +82,7 @@ final class AccountSignIn: ObservableObject {
             issue = "Could not prepare the sign-in: \(error.localizedDescription)"
             return
         }
+        openedHosts[account, default: []].insert(host ?? "")
         waiting.insert(account)
         checks[account] = Task { await wait(for: account) }
     }

@@ -335,14 +335,16 @@ test('test_signIn_copilotHost_opensThatGitHubWithoutAmbientAccounts', async (t) 
 test('test_signIn_accountRemovedMeanwhile_neverLendsItsFolderToTheNextOne', async (t) => {
   const f = copilotHome(t);
   await f.cli(['account', 'add', 'copilot', 'Work']);
-  await f.cli(['sign-in', 'copilot-work', 'acme.ghe.com']);
   await f.cli(['account', 'remove', 'copilot-work']);
 
   await f.cli(['account', 'add', 'copilot', 'Work']);
 
-  const [{ id, configDir }] = f.config().connections;
-  assert.equal(id, 'copilot-work-2', 'a sign-in still open in Terminal could finish in the first folder');
-  assert.deepEqual(fs.readdirSync(configDir), []);
+  const [first, second] = f.config().connections;
+  assert.deepEqual([first.id, first.removed, second.id], ['copilot-work', true, 'copilot-work-2']);
+  assert.notEqual(first.configDir, second.configDir);
+  // Terminal can run the first account's command only now.
+  await assert.rejects(f.cli(['sign-in', 'copilot-work', 'acme.ghe.com']), /No account named/);
+  assert.equal(f.record().some(({ argv }) => argv?.[0] === 'login'), false);
 });
 
 test('test_signIn_hostForAnotherProvider_isRefused', async (t) => {
@@ -358,6 +360,7 @@ test('test_providers_copilot_describesItsTwoWaysToConnect', async (t) => {
   assert.deepEqual([apiKey.billing, apiKey.label, apiKey.refusedPrefix], ['subscription', 'Token', 'ghp_']);
   assert.equal(new URL(apiKey.keyUrl).hostname, 'github.com');
   assert.equal(Object.hasOwn(host, 'variable'), false);
+  for (const [address, isAccepted] of [['github.com', true], ['https://Acme.ghe.com/', true], ['acme.example.com', false], ['evil-ghe.com', false]]) assert.equal(new RegExp(host.pattern, 'i').test(address), isAccepted, address);
   assert.equal(providerRegistry.copilot.nativeFork, false);
 });
 

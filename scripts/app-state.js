@@ -63,7 +63,7 @@ function describeProviders() {
     ...(address ? { address: { label: address.label, example: address.example, hint: address.hint } } : {}),
     ...(listsModels === false ? { listsModels } : {}),
     ...(apiKey ? { apiKey: Object.fromEntries(['accountName', 'billing', 'keyUrl', 'label', 'choice', 'signInChoice', 'hint', 'refusedPrefix', 'refusal'].map((key) => [key, apiKey[key]])) } : {}), // It can take a key instead of its sign-in.
-    ...(host ? { host: { label: host.label, example: host.example, hint: host.hint } } : {}),
+    ...(host ? { host: { label: host.label, example: host.example, hint: host.hint, pattern: host.pattern, refusal: host.refusal } } : {}),
   }));
 }
 

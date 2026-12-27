@@ -327,7 +327,7 @@ test('test_command_accountRemove_usedAccount_keepsARefusalForItsChats', async (t
   for (const command of ['enable', 'disable', 'remove']) assert.match((await f.run(['account', command, 'grok-work'])).stderr, /No account/);
 });
 
-test('test_command_accountRemove_unusedAccount_leavesNoEntryAndKeepsItsLogin', async (t) => {
+test('test_command_accountRemove_unusedAccount_keepsItsIdAndItsLogin', async (t) => {
   const f = fixture(t);
   f.configure({ port: 18888, models: [] });
   await f.run(['account', 'add', 'grok', 'Empty']);
@@ -340,7 +340,7 @@ test('test_command_accountRemove_unusedAccount_leavesNoEntryAndKeepsItsLogin', a
     assert.equal(result.status, 0, result.stderr);
   }
 
-  assert.deepEqual(readConfig(f).connections, []);
+  assert.deepEqual(readConfig(f).connections.map(({ id, removed }) => [id, removed]), [[empty.id, true], [signedIn.id, true]], 'a sign-in still open in Terminal knows them by their id');
   assert.equal(fs.existsSync(empty.configDir), false);
   assert.equal(fs.existsSync(path.join(signedIn.configDir, 'auth.json')), true, 'a login is never deleted for the user');
 });

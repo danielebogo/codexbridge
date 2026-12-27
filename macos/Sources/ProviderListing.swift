@@ -18,6 +18,19 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
 
         /// Where to find the value.
         let hint: String
+
+        /// A regular expression that every accepted value matches, ignoring case, or nil when the bridge alone checks it.
+        var pattern: String?
+
+        /// What to enter instead of a value the pattern refuses.
+        var refusal: String?
+
+        /// Why this value cannot be used, or nil when it is empty or may be right.
+        func refusal(of value: String) -> String? {
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pattern, !text.isEmpty else { return nil }
+            return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil ? refusal : nil
+        }
     }
 
     /// One of the provider's own addresses.

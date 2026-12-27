@@ -51,6 +51,9 @@ final class AddProviderFlow: ObservableObject {
     /// Why the chosen provider never accepts the key on screen, or nil when it may.
     var keyRefusal: String? { isUsingKey ? choice?.apiKey?.refusal(of: apiKey) : nil }
 
+    /// Why the host on screen cannot be used, or nil when it may.
+    var hostRefusal: String? { choice?.host?.refusal(of: apiBaseUrl) }
+
     /// The API key the user typed. It is kept only until the flow ends, and reaches the bridge on standard input.
     ///
     /// A change needs another test of the connection.
@@ -98,9 +101,6 @@ final class AddProviderFlow: ObservableObject {
     /// The name the flow offered for the chosen provider, or nil when only the user can name the account.
     private(set) var suggestedName: String?
 
-    /// The server of the sign-in opened here, or nil while the account uses the login its tool already has.
-    private var signedInServer: String?
-
     /// The account created here, until its models are added.
     private var createdAccount: String?
 
@@ -146,12 +146,13 @@ final class AddProviderFlow: ObservableObject {
 
     /// Whether the user typed a host that the account's login is not known to belong to.
     ///
-    /// The tool does not say where its own login is signed in, so only an empty host uses that one. A login opened
-    /// here belongs to the host it was opened for, even before it succeeds: its Terminal window can still finish.
+    /// The tool does not say where its own login is signed in, so only an empty host uses that one. A login whose
+    /// sign-in the app opened belongs to that host, even before it succeeds: its Terminal window can still finish.
     var isLoginForAnotherHost: Bool {
         guard let host = choice?.host, !isUsingKey, let account else { return false }
-        guard let signedInServer else { return signInHost != nil && monitor.accountStates[account] == .signedIn }
-        return Self.origin(of: signInHost ?? host.example) != signedInServer
+        let opened = signIn.openedHosts[account] ?? []
+        if opened.isEmpty { return signInHost != nil && monitor.accountStates[account] == .signedIn }
+        return Set(opened.map { Self.origin(of: $0.isEmpty ? host.example : $0) }) != [Self.origin(of: signInHost ?? host.example)]
     }
 
     /// The models the connected account offers, with what API routes report about them.
@@ -172,6 +173,7 @@ final class AddProviderFlow: ObservableObject {
         if isBlank(accountName) { return "Enter a name first." }
         if let address = choice.address, isBlank(apiBaseUrl) { return "Enter the \(address.label == "Base URL" ? address.label : address.label.lowercased()) first." }
         if apiKey.isEmpty { return "Enter the \((isUsingKey ? choice.apiKey?.label?.lowercased() : nil) ?? "API key") first." }
+        if hostRefusal != nil { return "Enter another \(choice.host?.label ?? "host") first." }
         if keyRefusal != nil { return "Enter another \(choice.apiKey?.label?.lowercased() ?? "API key") first." }
         if let names = choice.modelNames, isBlank(modelNames) { return "Enter the \(names.label.lowercased()) first." }
         return nil
@@ -207,7 +209,6 @@ final class AddProviderFlow: ObservableObject {
         // A name the user typed stays. One the flow suggested belongs to the provider it was suggested for.
         if accountName.isEmpty || accountName == suggestedName { accountName = "" }
         account = nil
-        signedInServer = nil
         choice = listing
         isUsingKey = isKey
         suggestedName = suggestion(for: listing)
@@ -234,6 +235,8 @@ final class AddProviderFlow: ObservableObject {
     private func useDefaultLogin() async {
         guard !isUsingKey, let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
         account = tool.provider
+        // A sign-in opened earlier, perhaps before the user changed the method, still binds this login to its host.
+        if let opened = signIn.openedHosts[tool.provider], opened.count == 1, let host = opened.first, choice?.host != nil { apiBaseUrl = host }
         await checkAccount()
     }
 
@@ -245,7 +248,6 @@ final class AddProviderFlow: ObservableObject {
         if let account { signIn.stop(account) }
         forgetCheckedLogin()
         account = nil
-        signedInServer = nil
         issue = nil
         chosenModels = []
     }
@@ -316,7 +318,7 @@ final class AddProviderFlow: ObservableObject {
     /// An account created earlier in the flow, which a cancel could not remove, is removed first. Nothing is created
     /// while it remains, so the flow never leaves an account behind unseen.
     func createAccount() async {
-        guard let provider, canAddSeparateLogin, account == nil, !isBusy else { return }
+        guard let provider, canAddSeparateLogin, account == nil, hostRefusal == nil, !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
         issue = nil
@@ -333,12 +335,11 @@ final class AddProviderFlow: ObservableObject {
 
     /// Opens the sign-in of the account being connected, unless one was opened for another host.
     func openSignIn() {
-        guard let account, !isLoginForAnotherHost else { return }
+        guard let account, !isLoginForAnotherHost, hostRefusal == nil else { return }
         signIn.start(
             account,
             host: signInHost
         )
-        if let host = choice?.host, signIn.waiting.contains(account) { signedInServer = Self.origin(of: signInHost ?? host.example) }
     }
 
     /// The server to sign in to, or nil for the provider's own.

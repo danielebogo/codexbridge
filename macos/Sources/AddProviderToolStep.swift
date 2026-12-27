@@ -72,6 +72,7 @@ struct AddProviderToolStep: View {
                 ) {
                     Button { flow.openSignIn() } label: { Label("Open Sign-In in Terminal", systemImage: "terminal") }
                         .buttonStyle(.borderedProminent)
+                        .disabled(flow.hostRefusal != nil)
                     if signIn.waiting.contains(account) {
                         ProgressView().controlSize(.small)
                         Text("Waiting for sign-in…").foregroundStyle(.secondary)
@@ -102,7 +103,7 @@ struct AddProviderToolStep: View {
                     .frame(width: 180)
                     .onSubmit { Task { await flow.createAccount() } }
                 Button("Create and Sign In") { Task { await flow.createAccount() } }
-                    .disabled(flow.isBusy || flow.accountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(flow.isBusy || flow.hostRefusal != nil || flow.accountName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
     }

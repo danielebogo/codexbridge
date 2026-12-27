@@ -20,6 +20,7 @@ struct AddProviderHostRow: View {
                 .onSubmit { flow.confirmAddress() }
                 .onChange(of: isEditing) { if !$0 { flow.confirmAddress() } }
                 .disabled(flow.isBusy)
+            if let refusal = flow.hostRefusal { Text(refusal).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }

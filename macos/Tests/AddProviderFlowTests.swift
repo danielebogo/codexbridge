@@ -608,6 +608,7 @@ struct AddProviderFlowTests {
         #expect(!flow.isConnected)
         flow.startSeparateLogin()
         #expect(flow.account == nil)
+        flow.accountName = "Other" // The bridge gives every account a new identifier, and the fixture makes it from the name.
         await flow.createAccount()
         await flow.checkAccount()
         #expect(flow.isConnected)
@@ -630,6 +631,48 @@ struct AddProviderFlowTests {
         await flow.checkAccount()
 
         #expect(flow.isConnected, "the second sign-in must not open, so the login is still the first host's")
+    }
+
+    @Test(arguments: ["method", "window"])
+    func test_host_signInOpenedBefore_bindsTheLoginAfterAChangeOf(_ change: String) async {
+        fixture.signedOutAccounts = ["copilot"]
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        flow.apiBaseUrl = "acme.ghe.com"
+        flow.openSignIn()
+
+        var current = flow
+        if change == "method" {
+            await flow.connect(withKey: true)
+            await flow.connect(withKey: false)
+        } else {
+            await flow.cancel()
+            current = AddProviderFlow(services: services)
+            await current.load()
+            await current.choose(.fixture("copilot"))
+        }
+
+        #expect(current.apiBaseUrl == "acme.ghe.com")
+        current.apiBaseUrl = "other.ghe.com"
+        #expect(current.isLoginForAnotherHost)
+        current.openSignIn()
+        #expect(services.signIn.openedHosts["copilot"] == ["acme.ghe.com"])
+    }
+
+    @Test func test_host_thatCannotBeRight_opensNoSignInAndBindsNothing() async {
+        fixture.signedOutAccounts = ["copilot"]
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        flow.apiBaseUrl = "acme.example.com"
+
+        flow.openSignIn()
+
+        #expect(flow.hostRefusal == "Enter github.com or a host like company.ghe.com.")
+        #expect(services.signIn.waiting.isEmpty)
+        flow.apiBaseUrl = "acme.ghe.com"
+        #expect(!flow.isLoginForAnotherHost)
+        flow.openSignIn()
+        #expect(services.signIn.waiting == ["copilot"])
     }
 
     @Test func test_host_signedInWithAnEmptyOne_isTheProvidersOwn() async {

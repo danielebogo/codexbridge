@@ -33,9 +33,12 @@ export function azureAddress(address) {
   return `https://${url.hostname}/openai/v1`;
 }
 
+/** What a GitHub host looks like, ignoring case. The app checks it too, before it opens a sign-in. */
+export const GITHUB_HOST = '^(?:https://)?((?:[a-z0-9][a-z0-9-]*\\.ghe|github)\\.com)/?$';
+
 /** GitHub.com or a company on GitHub Enterprise Cloud, given by its host or its address. */
 export function gitHubAddress(address) {
-  const host = /^(?:https:\/\/)?((?:[a-z0-9][a-z0-9-]*\.ghe|github)\.com)\/?$/i.exec(String(address).trim())?.[1];
+  const host = new RegExp(GITHUB_HOST, 'i').exec(String(address).trim())?.[1];
   if (!host) throw new Error('the GitHub host must be github.com or look like company.ghe.com');
   return `https://${host.toLowerCase()}`;
 }
