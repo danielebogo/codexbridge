@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, loginEnvironment, usesApiKey, withConnectionState } from '../src/connections.js';
 import { removeCredential, saveCredential } from '../src/credentials.js';
 import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
@@ -230,15 +231,20 @@ export function locateTool(configFile, file) {
 
 /**
  * The server a login belongs to, as an argument for its CLI: the first one its sign-in was opened for. The app
- * reads and writes the same files. Each is created only when missing, so a late sign-in cannot move a login.
+ * reads and writes the same files. A file appears whole and only when missing, so no other sign-in can move a
+ * login. It stays even when the CLI then fails to start, because the app may have followed it meanwhile.
  */
 function boundHost(directory, { id, name }, { option, example, resolve }, given) {
   const file = path.join(directory, 'sign-in-hosts', id);
   const hostName = (address) => new URL(resolve(address)).host;
   const wanted = given === undefined ? undefined : hostName(given);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  try { fs.writeFileSync(file, !wanted || wanted === example ? '' : wanted, { flag: 'wx', mode: 0o600 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
-  const bound = fs.readFileSync(file, 'utf8').trim() || example;
+  const draft = path.join(path.dirname(file), `.${randomUUID()}`);
+  try {
+    fs.writeFileSync(draft, wanted ?? example, { mode: 0o600 });
+    fs.linkSync(draft, file);
+  } catch (error) { if (error.code !== 'EEXIST') throw error; } finally { fs.rmSync(draft, { force: true }); }
+  const bound = fs.readFileSync(file, 'utf8').trim();
   if (wanted !== undefined && wanted !== bound) throw new Error(`${name} signs in to ${bound}. Add another account for ${wanted}, or delete ${file} if this login should move there.`);
   return bound === example ? [] : [option, resolve(bound)];
 }

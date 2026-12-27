@@ -344,7 +344,8 @@ test('test_signIn_copilotAgain_returnsToTheHostOfTheFirstOne', async (t) => {
 
   const acme = ['login', '--host', 'https://acme.ghe.com'];
   assert.deepEqual(f.record().map(({ argv }) => argv), [acme, acme, acme, ['login']]);
-  assert.equal(fs.readFileSync(path.join(f.bridge, 'sign-in-hosts', 'copilot-work'), 'utf8'), 'acme.ghe.com', 'the app reads this file');
+  const folder = path.join(f.bridge, 'sign-in-hosts');
+  assert.deepEqual(fs.readdirSync(folder).map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')]), [['copilot', 'github.com'], ['copilot-work', 'acme.ghe.com']], 'the app reads these files');
 });
 
 test('test_signIn_accountRemovedMeanwhile_neverLendsItsFolderToTheNextOne', async (t) => {

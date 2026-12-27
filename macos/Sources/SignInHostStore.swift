@@ -9,30 +9,26 @@ struct SignInHostStore {
     /// The folder with one file per account, named after it.
     let directory: URL
 
-    /// The server an account belongs to, empty for the provider's own, or nil before its first sign-in.
+    /// The server an account belongs to, or nil before its first sign-in.
     func host(of account: String) -> String? {
         try? String(contentsOf: file(of: account), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Ties an account to a server unless it already belongs to one.
     ///
-    /// - Returns: Whether this call decided it.
+    /// The choice stays even when the sign-in then fails to open, because the command may have followed it meanwhile.
+    /// - Returns: The server it belongs to now.
     func bind(
         _ account: String,
         to host: String
-    ) throws -> Bool {
+    ) throws -> String? {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        do {
-            try Data(host.utf8).write(to: file(of: account), options: .withoutOverwriting)
-            return true
-        } catch CocoaError.fileWriteFileExists {
-            return false
-        }
-    }
-
-    /// Forgets an account's server, for a sign-in that never opened.
-    func forget(_ account: String) {
-        try? FileManager.default.removeItem(at: file(of: account))
+        // A link appears with its whole content or not at all, and never replaces another one.
+        let draft = directory.appendingPathComponent(".\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: draft) }
+        try Data(host.utf8).write(to: draft)
+        do { try FileManager.default.linkItem(at: draft, to: file(of: account)) } catch CocoaError.fileWriteFileExists {}
+        return self.host(of: account)
     }
 
     /// The file of one account.

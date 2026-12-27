@@ -194,24 +194,33 @@ struct AccountTests {
         first.start("copilot-acme")
         first.stop("copilot-acme")
         let relaunched = signIn()
-        relaunched.start("copilot-acme", host: "other.ghe.com")
+        relaunched.start("copilot-acme")
         relaunched.stop("copilot-acme")
 
         #expect(scripts.count == 3)
-        #expect(scripts.allSatisfy { $0.contains("acme.ghe.com") && !$0.contains("other.ghe.com") })
+        #expect(scripts.allSatisfy { $0.contains("acme.ghe.com") })
     }
 
-    @Test func test_signIn_terminalThatNeverOpened_leavesTheHostFree() {
-        let refused = AccountSignIn(
+    @Test func test_signIn_loginTheCommandTiedToAnotherHost_opensNothingAndExplains() throws {
+        var isOpened = false
+        let signIn = AccountSignIn(
             bridge: services.bridge,
             monitor: services.monitor,
-            open: { _ in false }
+            open: { _ in
+                isOpened = true
+                return true
+            }
         )
+        let folder = services.bridge.bridgeHome.appendingPathComponent("sign-in-hosts")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("acme.ghe.com".utf8).write(to: folder.appendingPathComponent("copilot-work"))
 
-        refused.start("copilot-acme", host: "acme.ghe.com")
+        signIn.start("copilot-work", host: "other.ghe.com")
 
-        #expect(refused.issue == "Could not open Terminal.")
-        #expect(refused.host(of: "copilot-acme") == nil)
+        #expect(!isOpened)
+        #expect(signIn.waiting.isEmpty)
+        #expect(signIn.issue == "This login signs in to acme.ghe.com. Add a separate login for other.ghe.com.")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["copilot-work"], "no draft stays behind")
     }
 
     @Test func test_summary_eachState_saysWhatToDo() throws {

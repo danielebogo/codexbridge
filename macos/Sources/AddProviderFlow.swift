@@ -151,7 +151,7 @@ final class AddProviderFlow: ObservableObject {
     var isLoginForAnotherHost: Bool {
         guard choice?.host != nil, !isUsingKey, let account else { return false }
         guard let opened = signIn.host(of: account) else { return !isBlank(apiBaseUrl) && monitor.accountStates[account] == .signedIn }
-        return opened != signInHost ?? ""
+        return opened != signInHost
     }
 
     /// The models the connected account offers, with what API routes report about them.
@@ -235,7 +235,7 @@ final class AddProviderFlow: ObservableObject {
         guard !isUsingKey, let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
         account = tool.provider
         // A sign-in opened earlier, perhaps before the user changed the method, still binds this login to its host.
-        if choice?.host != nil, let host = signIn.host(of: tool.provider) { apiBaseUrl = host }
+        if let host = signIn.host(of: tool.provider), host != choice?.host?.example { apiBaseUrl = host }
         await checkAccount()
     }
 
@@ -337,14 +337,14 @@ final class AddProviderFlow: ObservableObject {
         guard let account, !isLoginForAnotherHost, hostRefusal == nil else { return }
         signIn.start(
             account,
-            host: choice?.host == nil ? nil : signInHost ?? ""
+            host: signInHost
         )
     }
 
-    /// The name of the server to sign in to, however it was typed, or nil for the provider's own.
+    /// The name of the server to sign in to, however it was typed, or nil for a provider that has only one.
     private var signInHost: String? {
-        guard let own = choice?.host?.example, let origin = Self.origin(of: apiBaseUrl) else { return nil }
-        return URLComponents(string: origin)?.host.flatMap { $0 == own ? nil : $0 }
+        guard let own = choice?.host?.example else { return nil }
+        return Self.origin(of: apiBaseUrl).flatMap { URLComponents(string: $0)?.host } ?? own
     }
 
     /// Uses a tool installed in an unusual place.

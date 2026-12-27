@@ -48,15 +48,15 @@ final class AccountSignIn: ObservableObject {
         hosts = SignInHostStore(directory: bridge.bridgeHome.appendingPathComponent("sign-in-hosts"))
     }
 
-    /// The server an account's login belongs to, empty for the provider's own, or nil when no sign-in was opened.
+    /// The server an account's login belongs to, or nil when no sign-in was opened.
     func host(of account: String) -> String? { hosts.host(of: account) }
 
     /// Opens the sign-in and checks the account until it succeeds. Opening it again restarts the wait.
     ///
     /// An API account has no sign-in: nothing opens, and `issue` points to its key instead.
     ///
-    /// - Parameter host: The server to sign in to, empty for the provider's own, for a tool that can use another one.
-    ///   A login that already belongs to a server keeps it.
+    /// - Parameter host: The server to sign in to, for a tool that can use more than one. Nothing opens when the login
+    ///   already belongs to another. Without it, a login returns to its own.
     func start(
         _ account: String,
         host: String? = nil
@@ -67,13 +67,15 @@ final class AccountSignIn: ObservableObject {
             issue = "\(connection.name) uses an API key, not a sign-in. Replace its key in Providers."
             return
         }
-        var isFirst = false
         do {
-            if let host { isFirst = try hosts.bind(account, to: host) }
-            let server = hosts.host(of: account) ?? ""
+            let server = try host.map { try hosts.bind(account, to: $0) } ?? hosts.host(of: account)
+            if let host, server != host {
+                issue = "This login signs in to \(server ?? "another host"). Add a separate login for \(host)."
+                return
+            }
             let command = bridge.signInCommand(
                 for: account,
-                host: server.isEmpty ? nil : server
+                host: server
             )
             let script = try TerminalCommand.write(
                 command.executable,
@@ -81,12 +83,10 @@ final class AccountSignIn: ObservableObject {
             )
             if !open(script) {
                 try? FileManager.default.removeItem(at: script)
-                if isFirst { hosts.forget(account) }
                 issue = "Could not open Terminal."
                 return
             }
         } catch {
-            if isFirst { hosts.forget(account) }
             issue = "Could not prepare the sign-in: \(error.localizedDescription)"
             return
         }
