@@ -57,6 +57,14 @@ struct AddProviderToolStep: View {
         if let account = flow.account {
             if flow.isConnected {
                 Label("Signed in. Continue to choose the models.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if flow.isLoginForAnotherHost {
+                card(
+                    "Add a login for this host",
+                    detail: "\(tool.name) signs in to one host per login, and this one may belong to another. To use it, put the host back as it was. To use the host above, add a login of its own."
+                ) {
+                    Button("Add a Separate Login…", action: flow.startSeparateLogin)
+                        .disabled(flow.isBusy)
+                }
             } else if monitor.accountStates[account] == .signedOut || signIn.waiting.contains(account) {
                 card(
                     "Sign in to \(flow.accountName.isEmpty || account == tool.provider ? tool.name : flow.accountName)",
@@ -70,14 +78,6 @@ struct AddProviderToolStep: View {
                     }
                 }
                 if let issue = signIn.issue { Text(issue).foregroundStyle(.orange) }
-            } else if flow.isLoginForAnotherHost {
-                card(
-                    "Add a login for this host",
-                    detail: "\(tool.name) is already signed in, perhaps to another host. To use that login, put the host back as it was. To use the host above, add a login of its own."
-                ) {
-                    Button("Add a Separate Login…", action: flow.startSeparateLogin)
-                        .disabled(flow.isBusy)
-                }
             } else if monitor.isDiscovering {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

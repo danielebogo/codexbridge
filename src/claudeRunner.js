@@ -174,6 +174,8 @@ export async function runClaudeTurn({
   const provider = config.nativeProvider ?? 'claude';
   const connection = config.nativeConnection ?? provider;
   const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
+  const apiKey = accountKey(config);
+  stream.key = apiKey;
   const { codexToolsOnly } = providerRegistry[provider];
   const assistant = { grok: 'Grok', antigravity: 'Gemini', copilot: 'Copilot' }[provider];
   const providerNote = (text) => provider === 'claude' ? text
@@ -411,7 +413,6 @@ export async function runClaudeTurn({
     child.stdin.on('error', () => {});
     child.stdin.end(`${JSON.stringify(userMessage)}\n`);
 
-    const key = accountKey(config);
     let stderr = '';
     child.stderr.on('data', (d) => {
       stderr += d;
@@ -486,7 +487,7 @@ export async function runClaudeTurn({
     const rl = readline.createInterface({ input: child.stdout });
     rl.on('line', (printed) => {
       if (!printed.trim()) return;
-      const line = redactKey(printed, key); // A CLI can quote the key in an error, which would reach the chat and the log.
+      const line = redactKey(printed, apiKey); // A CLI can quote the key in an error, which would reach the chat and the log.
       if (stream) return handleLine(line);
       if (!currentWait) return; // The cancelled process can still flush stdout before it exits.
       try {
@@ -541,6 +542,7 @@ export async function runClaudeTurn({
         clearWait();
         codexTurnId = nextTurnId; // An unidentified continuation cannot safely inherit the previous terminal signal.
         stream = nextStream;
+        stream.key = apiKey;
         watchClient(stream.res);
         const [question] = calls;
         if (parsed.threadId && hasNativeClock && calls.length === 1 && (question.accessRequest || (provider !== 'grok' && !queuedCodexCalls.length)) &&
@@ -682,7 +684,7 @@ export async function runClaudeTurn({
       stream.textDelta(`<proposed_plan>\n${ctx.plan.trim()}\n</proposed_plan>`);
     }
     if (!r || r.is_error) {
-      const reason = redactSecrets(String(r?.result || r?.errors?.join?.('\n') || lastLines(stderr) || `${label} exited with code ${exitCode}`), key);
+      const reason = redactSecrets(String(r?.result || r?.errors?.join?.('\n') || lastLines(stderr) || `${label} exited with code ${exitCode}`), apiKey);
       if (stream.hasOpenMessage()) stream.closeOpen('commentary');
       stream.textDelta(`**${label} stopped:** ${reason}`);
       log.error(`${provider} failed (code ${exitCode}): ${reason}`);

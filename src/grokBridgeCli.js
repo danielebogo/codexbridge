@@ -438,6 +438,8 @@ class ClaudeEvents {
       this.chunk(update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking', update.content.text);
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       const { toolCallId } = update;
+      const hasEnded = ['completed', 'failed'].includes(update.status);
+      if (hasEnded) this.options.codexCalls?.delete(toolCallId); // Nothing is left to permit.
       if (typeof toolCallId !== 'string' || !toolCallId || this.tools.has(toolCallId)) return;
       if (update.title === undefined && update.rawInput === undefined) return;
       const pending = this.toolCalls.get(toolCallId);
@@ -457,7 +459,7 @@ class ClaudeEvents {
       this.retainedBytes += idBytes;
       const tool = toolDetails(antigravity ? update : { title, rawInput }, this.options);
       const codexTool = copilot && copilotToolName({ title }, this.options.tools);
-      if (codexTool) this.options.codexCalls.set(toolCallId, codexTool.slice('mcp__codex__'.length));
+      if (codexTool && !hasEnded) this.options.codexCalls.set(toolCallId, codexTool.slice('mcp__codex__'.length));
       this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
       if (copilot) { this.context = copilotContext(update) ?? this.context; return; }
@@ -479,8 +481,9 @@ class ClaudeEvents {
 
   /** Tells the conversation's size from what the whole turn used, whose input includes the cached tokens. */
   copilotUsage(turn) {
-    if (turn) {
-      const { input_tokens: input = 0, output_tokens = 0, cache_read_input_tokens = 0, cache_creation_input_tokens = 0 } = turn;
+    // A total alone does not say what was sent and what was written, so the turn stays without usage.
+    if (turn?.input_tokens !== undefined && turn.output_tokens !== undefined) {
+      const { input_tokens: input, output_tokens, cache_read_input_tokens = 0, cache_creation_input_tokens = 0 } = turn;
       this.turnUsage = { input_tokens: Math.max(0, input - cache_read_input_tokens - cache_creation_input_tokens), output_tokens, cache_read_input_tokens, cache_creation_input_tokens };
     }
     if (!this.context) return {};

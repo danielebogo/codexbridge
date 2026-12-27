@@ -45,7 +45,10 @@ process.stdin.on('end', () => {
       process.exitCode = 1;
       return;
     }
-    if (!args.includes('/compact')) out({ type: 'assistant', session_id: sid, message: { id: 'failure', content: [{ type: 'text', text: message }] } });
+    if (process.env.FAKE_CLAUDE_SCENARIO === 'split') {
+      const middle = message.length - 10;
+      for (const text of [message.slice(0, middle), message.slice(middle)]) out({ type: 'stream_event', session_id: sid, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+    } else if (!args.includes('/compact')) out({ type: 'assistant', session_id: sid, message: { id: 'failure', content: [{ type: 'text', text: message }] } });
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: message, session_id: sid });
     return;
   }

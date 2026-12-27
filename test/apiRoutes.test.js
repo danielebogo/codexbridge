@@ -322,7 +322,7 @@ test('test_claudeApiKey_turnsOfOneSession_countOnlyWhatEachOneSpent', async (t) 
 /** What the usage record holds for the Claude account with an API key. */
 async function claudeUsage() {
   await bridge.usage.flush();
-  return readUsage(path.join(tmp, 'usage.json')).days[localDay(new Date())]['claude-api--test'];
+  return readUsage(path.join(tmp, 'usage.json')).days[localDay(new Date())]?.['claude-api--test'] ?? { turns: 0, failed: 0, withoutUsage: 0, unpriced: 0, cost: 0 };
 }
 
 test('test_claudeApiKey_costWithoutTokens_isStillCounted', async (t) => {
@@ -342,7 +342,7 @@ test('test_claudeApiKey_costWithoutTokens_isStillCounted', async (t) => {
   assert.equal(Number((after.cost - before.cost).toFixed(6)), 0.5);
 });
 
-for (const [name, scenario] of [['reply', 'tools'], ['crash', 'crash']]) test(`test_claudeApiKey_${name}QuotingTheKey_isRedactedAndCountedAsFailed`, async (t) => {
+for (const [name, scenario] of [['reply', 'tools'], ['stream', 'split'], ['crash', 'crash']]) test(`test_claudeApiKey_${name}QuotingTheKey_isRedactedAndCountedAsFailed`, async (t) => {
   Object.assign(process.env, { FAKE_CLAUDE_FAILURE: 'Invalid API key: $KEY', FAKE_CLAUDE_SCENARIO: scenario });
   t.after(() => { delete process.env.FAKE_CLAUDE_FAILURE; delete process.env.FAKE_CLAUDE_SCENARIO; });
   const logged = [];

@@ -95,7 +95,7 @@ test('test_turn_copilotPermission_isGivenOnceOnlyToAnOfferedCodexTool', async (t
   const result = await turn(t, { text: 'permissions', args: ['--dangerously-skip-permissions'] });
 
   assert.equal(result.code, 0, result.result?.result);
-  assert.deepEqual(result.record.filter((entry) => entry.result?.outcome).map((entry) => entry.result.outcome.optionId), ['allow_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once']);
+  assert.deepEqual(result.record.filter((entry) => entry.result?.outcome).map((entry) => entry.result.outcome.optionId), ['allow_once', ...Array(8).fill('reject_once')]);
   const calls = result.events.filter((event) => event.type === 'assistant').flatMap((event) => event.message.content).filter((block) => block.type === 'tool_use');
   assert.deepEqual(calls[0], { type: 'tool_use', id: 'offered', name: 'mcp__codex__read_probe', input: { cmd: 'ls' } });
 });
@@ -332,6 +332,19 @@ test('test_signIn_copilotHost_opensThatGitHubWithoutAmbientAccounts', async (t) 
   await assert.rejects(f.cli(['sign-in', 'copilot', 'github.example.com']), /GitHub host must be/);
 });
 
+test('test_signIn_accountRemovedMeanwhile_neverLendsItsFolderToTheNextOne', async (t) => {
+  const f = copilotHome(t);
+  await f.cli(['account', 'add', 'copilot', 'Work']);
+  await f.cli(['sign-in', 'copilot-work', 'acme.ghe.com']);
+  await f.cli(['account', 'remove', 'copilot-work']);
+
+  await f.cli(['account', 'add', 'copilot', 'Work']);
+
+  const [{ id, configDir }] = f.config().connections;
+  assert.equal(id, 'copilot-work-2', 'a sign-in still open in Terminal could finish in the first folder');
+  assert.deepEqual(fs.readdirSync(configDir), []);
+});
+
 test('test_signIn_hostForAnotherProvider_isRefused', async (t) => {
   await assert.rejects(copilotHome(t).cli(['sign-in', 'grok', 'acme.ghe.com']), /Grok does not take a host/);
 });
@@ -387,8 +400,8 @@ async function copilotBridge(t, setup = {}) {
   return { send, message, side, state, model, usage, record };
 }
 
-test('test_bridge_copilotWithoutUsage_countsNoTokensForTheConversationsSize', async (t) => {
-  const { send, message, usage } = await copilotBridge(t, { noUsage: true });
+for (const [name, setup] of [['WithoutUsage', { noUsage: true }], ['TotalOnly', { usage: { totalTokens: 214 } }]]) test(`test_bridge_copilot${name}_countsTheTokensAsMissing`, async (t) => {
+  const { send, message, usage } = await copilotBridge(t, setup);
 
   const first = await send([message('start')]);
   await send([...first.output, message('continue')]);

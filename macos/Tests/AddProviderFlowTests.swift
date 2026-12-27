@@ -614,6 +614,24 @@ struct AddProviderFlowTests {
         #expect(fixture.accountCommands.map(\.first) == ["add", "remove", "add"])
     }
 
+    @Test func test_host_changedWhileItsSignInIsOpen_neverReusesTheLogin() async {
+        fixture.signedOutAccounts = ["copilot", "copilot-acme"]
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        flow.apiBaseUrl = "acme.ghe.com"
+        #expect(!flow.isLoginForAnotherHost, "a tool that is signed out can sign in to any host")
+        flow.openSignIn()
+
+        flow.apiBaseUrl = "other.ghe.com"
+        #expect(flow.isLoginForAnotherHost)
+        flow.openSignIn()
+        flow.apiBaseUrl = "acme.ghe.com"
+        fixture.signedOutAccounts = []
+        await flow.checkAccount()
+
+        #expect(flow.isConnected, "the second sign-in must not open, so the login is still the first host's")
+    }
+
     @Test func test_host_signedInWithAnEmptyOne_isTheProvidersOwn() async {
         await flow.load()
         await flow.choose(.fixture("copilot"))

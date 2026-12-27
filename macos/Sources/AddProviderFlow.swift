@@ -147,10 +147,10 @@ final class AddProviderFlow: ObservableObject {
     /// Whether the user typed a host that the account's login is not known to belong to.
     ///
     /// The tool does not say where its own login is signed in, so only an empty host uses that one. A login opened
-    /// here belongs to the host it was opened for.
+    /// here belongs to the host it was opened for, even before it succeeds: its Terminal window can still finish.
     var isLoginForAnotherHost: Bool {
-        guard let host = choice?.host, !isUsingKey, account != nil else { return false }
-        guard let signedInServer else { return signInHost != nil }
+        guard let host = choice?.host, !isUsingKey, let account else { return false }
+        guard let signedInServer else { return signInHost != nil && monitor.accountStates[account] == .signedIn }
         return Self.origin(of: signInHost ?? host.example) != signedInServer
     }
 
@@ -331,9 +331,9 @@ final class AddProviderFlow: ObservableObject {
         openSignIn()
     }
 
-    /// Opens the sign-in of the account being connected.
+    /// Opens the sign-in of the account being connected, unless one was opened for another host.
     func openSignIn() {
-        guard let account else { return }
+        guard let account, !isLoginForAnotherHost else { return }
         signIn.start(
             account,
             host: signInHost

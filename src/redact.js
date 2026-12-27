@@ -19,6 +19,13 @@ export function redactKey(text, key) {
   return key ? text.replaceAll(key, '[redacted]') : text;
 }
 
+/** How many characters at the end of a text could be the start of the key, so that more text must decide it. */
+export function keyStartLength(text, key) {
+  if (!key) return 0;
+  for (let length = Math.min(text.length, key.length - 1); length > 0; length--) if (text.endsWith(key.slice(0, length))) return length;
+  return 0;
+}
+
 /** Removes keys and tokens from a message a provider or its CLI wrote, including `key` in any shape. */
 export function redactSecrets(text, key) {
   let redacted = redactKey(text, key);

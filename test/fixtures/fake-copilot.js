@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Stands in for `copilot --acp`, answering in the shapes observed on Copilot CLI 1.0.129.
 // FAKE_COPILOT: `record` file, `signedOut`, `token` it requires, `host` it requires, `stuck` selector, `refused` models,
-// `failure` message of every prompt, where $KEY stands for the token, and `noUsage` for a turn that reports none.
+// `failure` message of every prompt, where $KEY stands for the token, and `noUsage` for a turn that reports none,
+// or `usage` for another one.
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -34,6 +35,8 @@ const cases = () => [
   { id: 'foreign', title: 'codex-read_probe', asked: 'read_probe', target: 'another-session' },
   { id: 'offered', asked: 'read_probe' }, // The first call again, after its one permission.
   { id: 'renamed', title: 'codex-read_probe', asked: 'bash' },
+  { id: 'finished', title: 'codex-read_probe', asked: 'read_probe', ended: 'completed' },
+  { id: 'broken', title: 'codex-read_probe', asked: 'read_probe', ended: 'failed' },
 ];
 const configOptions = () => [
   { id: 'mode', category: 'mode', currentValue: 'agent', options: [{ value: 'agent' }, { value: 'plan' }] },
@@ -73,8 +76,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (setup.failure) { refuse(-32603, setup.failure.replaceAll('$KEY', process.env.COPILOT_GITHUB_TOKEN)); continue; }
     if (params.prompt.at(-1).text === 'permissions') {
       promptId = id;
-      for (const [index, { id: toolCallId, title, asked, target = sessionId }] of cases().entries()) {
+      for (const [index, { id: toolCallId, title, asked, ended, target = sessionId }] of cases().entries()) {
         if (title) update({ sessionUpdate: 'tool_call', toolCallId, title, kind: 'other', status: 'pending', rawInput: { cmd: 'ls' } }, target);
+        if (ended) update({ sessionUpdate: 'tool_call_update', toolCallId, status: ended }, target);
         send({ method: 'session/request_permission', id: 100 + index, params: { sessionId: target, toolCall: { toolCallId, title: asked, kind: 'other', status: 'pending', rawInput: { cmd: 'ls' } },
           options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'allow_always', kind: 'allow_always' }, { optionId: 'reject_once', kind: 'reject_once' }] } });
       }
@@ -86,6 +90,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'usage_update', used: 3024, size: 922000 });
     text('world.');
     // The whole turn, over every request it made, with the cached tokens inside the input.
-    reply({ stopReason: 'end_turn', ...(setup.noUsage ? {} : { usage: { inputTokens: 200, outputTokens: 14, totalTokens: 214, cachedReadTokens: 80, cachedWriteTokens: 20 } }) });
+    reply({ stopReason: 'end_turn', ...(setup.noUsage ? {} : { usage: setup.usage ?? { inputTokens: 200, outputTokens: 14, totalTokens: 214, cachedReadTokens: 80, cachedWriteTokens: 20 } }) });
   } else refuse(-32601, 'Unknown method');
 }

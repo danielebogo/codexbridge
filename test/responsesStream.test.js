@@ -61,6 +61,36 @@ test('other tools do not receive collaboration encryption metadata', () => {
   }
 });
 
+test('test_responsesStream_keySplitBetweenDeltas_neverLeavesTheBridge', () => {
+  const key = 'sk-ant-test-0123456789';
+  for (const [kind, add] of [['text', 'textDelta'], ['thinking', 'reasoningDelta']]) {
+    for (let cut = 1; cut < key.length; cut++) {
+      const written = [];
+      const stream = new ResponsesStream({ write: (chunk) => written.push(JSON.parse(chunk.split('\ndata: ')[1])), end() {} }, { model: 'test' });
+      stream.key = key;
+
+      for (const delta of ['Bad key ', key.slice(0, cut), key.slice(cut), ' refused']) stream[add](delta);
+      stream.complete(usageObject());
+
+      const deltas = written.filter(({ type }) => type.endsWith('_text.delta')).map(({ delta }) => delta).join('');
+      assert.equal(deltas, 'Bad key [redacted] refused', `${kind} cut at ${cut}`);
+      assert.equal(JSON.stringify(written).includes(key), false);
+    }
+  }
+});
+
+test('test_responsesStream_textThatOnlyBeginsLikeTheKey_isKeptWhole', () => {
+  const written = [];
+  const stream = new ResponsesStream({ write: (chunk) => written.push(JSON.parse(chunk.split('\ndata: ')[1])), end() {} }, { model: 'test' });
+  stream.key = 'sk-ant-test-0123456789';
+
+  for (const delta of ['Keys', ' start with sk-', 'ant', '-']) stream.textDelta(delta);
+  stream.complete(usageObject());
+
+  assert.equal(stream.output[0].content[0].text, 'Keys start with sk-ant-');
+  assert.equal(written.filter(({ type }) => type === 'response.output_text.delta').map(({ delta }) => delta).join(''), 'Keys start with sk-ant-');
+});
+
 test('test_responsesStream_endOfAResponse_reportsItsUsageOnce', () => {
   const reports = [];
   const sink = () => ({ write() {}, writeHead() {}, end() {} });

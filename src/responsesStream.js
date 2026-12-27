@@ -1,6 +1,7 @@
 import { consumedFromResponses } from './usageStore.js';
 import crypto from 'node:crypto';
 import { ACTIVITY_ID_PREFIX } from './codexInput.js';
+import { keyStartLength, redactKey } from './redact.js';
 
 export function rid(prefix) {
   return `${prefix}${crypto.randomBytes(12).toString('hex')}`;
@@ -19,7 +20,8 @@ export class ResponsesStream {
     this.seq = 0;
     this.outputIndex = 0;
     this.output = [];
-    this.open = null; // { kind: 'message'|'reasoning', item, text }
+    this.open = null; // { kind: 'message'|'reasoning', item, text, held }
+    this.key = undefined; // The account's API key, removed from the text even when it arrives in pieces.
     this.closed = false;
     this.createdAt = Math.floor(Date.now() / 1000);
   }
@@ -71,7 +73,7 @@ export class ResponsesStream {
         content: [],
         ...(phase && { phase }),
       };
-      this.open = { kind: 'message', item, text: '' };
+      this.open = { kind: 'message', item, text: '', held: '' };
       this.send('response.output_item.added', { output_index: this.outputIndex, item });
       this.send('response.content_part.added', {
         item_id: item.id,
@@ -80,13 +82,23 @@ export class ResponsesStream {
         part: { type: 'output_text', text: '', annotations: [] },
       });
     }
+    this.append(delta);
+  }
+
+  /** Adds text to the open item, holding back an ending that could begin the key until more text decides it. */
+  append(delta) {
+    const text = redactKey(this.open.held + delta, this.key);
+    const ready = text.length - keyStartLength(text, this.key);
+    this.open.held = text.slice(ready);
+    this.sendDelta(text.slice(0, ready));
+  }
+
+  sendDelta(delta) {
+    if (!delta) return;
     this.open.text += delta;
-    this.send('response.output_text.delta', {
-      item_id: this.open.item.id,
-      output_index: this.outputIndex,
-      content_index: 0,
-      delta,
-    });
+    const position = { item_id: this.open.item.id, output_index: this.outputIndex };
+    if (this.open.kind === 'message') this.send('response.output_text.delta', { ...position, content_index: 0, delta });
+    else this.send('response.reasoning_summary_text.delta', { ...position, summary_index: 0, delta });
   }
 
   // A completed annotation can render in the timeline while the tool is still running.
@@ -133,7 +145,7 @@ export class ResponsesStream {
     if (this.open?.kind !== 'reasoning') {
       this.closeOpen('commentary');
       const item = { id: rid('rs_ccb_'), type: 'reasoning', summary: [], encrypted_content: marker ?? null };
-      this.open = { kind: 'reasoning', item, text: '' };
+      this.open = { kind: 'reasoning', item, text: '', held: '' };
       this.send('response.output_item.added', { output_index: this.outputIndex, item });
       this.send('response.reasoning_summary_part.added', {
         item_id: item.id,
@@ -142,13 +154,7 @@ export class ResponsesStream {
         part: { type: 'summary_text', text: '' },
       });
     }
-    this.open.text += delta;
-    this.send('response.reasoning_summary_text.delta', {
-      item_id: this.open.item.id,
-      output_index: this.outputIndex,
-      summary_index: 0,
-      delta,
-    });
+    this.append(delta);
   }
 
   // A complete one-shot reasoning item.
@@ -219,6 +225,7 @@ export class ResponsesStream {
   closeOpen(phase) {
     const o = this.open;
     if (!o) return;
+    this.sendDelta(o.held); // The text ended, so it was not the key.
     this.open = null;
     if (o.kind === 'message') {
       const content = [{ type: 'output_text', text: o.text, annotations: [] }];
