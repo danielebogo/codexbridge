@@ -28,6 +28,11 @@ export const BILLING_TYPES = Object.freeze(['subscription', 'metered', 'credits'
  *   with a key and `option` with a sign-in.
  * - codexToolsOnly: the CLI's own tools stay off, so it acts only through Codex and its approvals.
  * - isolatesLogin: its own login also ignores `accountOverrides` found in the environment.
+ * - reportsConversation: its adapter tells the size of the conversation apart from what the whole turn used.
+ * - assistant: what its models are called in the notes for them, when it is not Claude.
+ * - warning: what the CLI could still do outside Codex's approvals, shown before connecting it.
+ * - bridgeLogin: the bridge keeps its login, apart from the one the user's own copy of the CLI has.
+ * - signInHint: what to type when the sign-in is a command inside the CLI.
  * - resellsModels: it offers other companies' models, so its routes and their names say whose they are.
  * - signIn: arguments that open the CLI's own interactive sign-in.
  * - accountVariable: environment variable that points the CLI at a separate login directory.
@@ -37,6 +42,12 @@ export const BILLING_TYPES = Object.freeze(['subscription', 'metered', 'credits'
  * - keyCheckModels: chat models, in order of preference, that prove a key with a one-token chat when
  *   the provider has no such endpoint.
  */
+/** An agent in acpAgents.js, which has one login and keeps it in a folder of the bridge's. */
+const agent = (label, settings) => Object.freeze({
+  label, method: 'cli', billing: 'subscription', signIn: Object.freeze([]), defaultEfforts: Object.freeze([]), nativeFork: false,
+  codexToolsOnly: true, bridgeLogin: true, reportsConversation: true, resellsModels: true, inputModalities: Object.freeze(['text', 'image']), ...settings,
+});
+
 export const providerRegistry = Object.freeze({
   claude: Object.freeze({
     label: 'Claude Code', company: 'Anthropic', method: 'cli', billing: 'subscription', command: 'claude', signIn: Object.freeze(['auth', 'login']),
@@ -54,18 +65,18 @@ export const providerRegistry = Object.freeze({
     defaultEfforts: EFFORTS, nativeFork: true, inputModalities: Object.freeze(['text', 'image']),
   }),
   grok: Object.freeze({
-    label: 'Grok', company: 'xAI', method: 'cli', billing: 'subscription', command: 'grok', signIn: Object.freeze(['login']),
+    label: 'Grok', assistant: 'Grok', company: 'xAI', method: 'cli', billing: 'subscription', command: 'grok', signIn: Object.freeze(['login']),
     accountVariable: 'GROK_HOME', accountDirectory: '.grok',
     accountOverrides: Object.freeze([]), // The ACP adapter already removes XAI_API_KEY.
     defaultEfforts: Object.freeze(EFFORTS.filter((effort) => effort !== 'max')), nativeFork: false,
     inputModalities: Object.freeze(['text', 'image']), contextWindow: 256000,
   }),
   antigravity: Object.freeze({
-    label: 'Google Antigravity', company: 'Google', method: 'cli', billing: 'subscription', command: 'agy', signIn: Object.freeze(['login']),
+    label: 'Google Antigravity', assistant: 'Gemini', company: 'Google', method: 'cli', billing: 'subscription', command: 'agy', signIn: Object.freeze(['login']),
     defaultEfforts: Object.freeze([]), nativeFork: true, codexToolsOnly: true, inputModalities: Object.freeze(['text', 'image']),
   }),
   copilot: Object.freeze({
-    label: 'GitHub Copilot', company: 'GitHub', method: 'cli', billing: 'subscription', command: 'copilot', signIn: Object.freeze(['login']),
+    label: 'GitHub Copilot', assistant: 'Copilot', company: 'GitHub', method: 'cli', billing: 'subscription', command: 'copilot', signIn: Object.freeze(['login']),
     accountVariable: 'COPILOT_HOME', accountDirectory: '.copilot', isolatesLogin: true,
     // Ambient settings that would use another GitHub account or model provider, or skip approvals.
     accountOverrides: Object.freeze([
@@ -83,10 +94,38 @@ export const providerRegistry = Object.freeze({
       pattern: GITHUB_HOST, refusal: 'Enter github.com or a host like company.ghe.com.',
       variable: 'COPILOT_GH_HOST', option: '--host', resolve: gitHubAddress,
     }),
-    defaultEfforts: Object.freeze([]), nativeFork: false, codexToolsOnly: true, resellsModels: true, inputModalities: Object.freeze(['text', 'image']),
+    defaultEfforts: Object.freeze([]), nativeFork: false, codexToolsOnly: true, reportsConversation: true, resellsModels: true, inputModalities: Object.freeze(['text', 'image']),
+  }),
+  qoder: agent('Qoder', { assistant: 'Qoder', command: 'qodercli', signIn: Object.freeze(['login']) }),
+  junie: agent('JetBrains Junie', {
+    assistant: 'Junie', company: 'JetBrains', command: 'junie',
+    signInHint: 'Junie opens in Terminal. Type /account to sign in, then close the window.',
+  }),
+  bob: agent('IBM Bob', {
+    assistant: 'Bob', company: 'IBM', command: 'bob',
+    signInHint: 'Bob opens in Terminal. Accept its license, type /login if it does not ask you to sign in, then close the window.',
+  }),
+  droid: agent('Factory Droid', {
+    assistant: 'Droid', company: 'Factory', command: 'droid',
+    signInHint: 'Droid opens in Terminal. Type /login to sign in, then close the window.',
+    warning: 'Droid cannot turn off its own shell and file tools. Codex Bridge refuses them before they run and stops the chat if one gets through, but that tool would already have acted without Codex asking you.',
+  }),
+  augment: agent('Augment Code', {
+    assistant: 'Auggie', command: 'auggie', signIn: Object.freeze(['auth', 'login']),
+    warning: 'Augment can add tools you connected to your account, such as Linear or Jira. They run on its servers and Codex Bridge cannot turn them off. It stops the chat when it sees one, but the tool may already have acted without Codex asking you. Disconnect them in Augment if you do not want that.',
+  }),
+  devin: agent('Devin', {
+    assistant: 'Devin', company: 'Cognition', command: 'devin', signIn: Object.freeze(['auth', 'login']),
+    warning: 'Codex Bridge turns off Devin’s shell, file and web tools, but could not confirm that no other tool stays on. It stops the chat when it sees one, but the tool may already have acted without Codex asking you.',
   }),
   ...apiProviders,
 });
+
+/** The Terminal command that signs in to a provider's own login. */
+export function signInCommand(id) {
+  const { command, signIn, bridgeLogin } = providerRegistry[id];
+  return bridgeLogin ? `codexbridge sign-in ${id}` : [command, ...signIn].join(' ');
+}
 
 /** The provider a model names. Models without one predate multiple providers and belong to Claude. */
 export function providerForModel(model) {

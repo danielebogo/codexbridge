@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { prepareLocalAuth } from './localAuth.js';
-import { modelRoutesFromConfig, modelsFromConfig } from './modelConfig.js';
+import { modelRoutesFromConfig, modelsFromConfig, providerCommands } from './modelConfig.js';
 
 export const BRIDGE_HOME =
   process.env.CODEX_CLAUDE_BRIDGE_HOME || path.join(os.homedir(), '.codex-claude-bridge');
@@ -71,12 +71,8 @@ export const DEFAULTS = {
   port: 18787,
   // Where GPT traffic is forwarded, unchanged.
   upstream: 'https://chatgpt.com/backend-api/codex',
-  // Absolute path is best when running under launchd (PATH is minimal there).
-  claudePath: 'claude',
-  // Used only by explicitly configured Grok routes; the CLI retains its own existing OAuth login.
-  grokPath: 'grok',
-  agyPath: 'agy',
-  copilotPath: 'copilot',
+  // claudePath, grokPath and so on. An absolute path is best when running under launchd (PATH is minimal there).
+  ...Object.fromEntries(Object.values(providerCommands).map((command) => [`${command}Path`, command])),
   // Models added to Codex's picker. `claudeModel` is passed to `claude --model`.
   // Every displayName includes the model version (e.g. "Fable 5.2", not "Fable"), so
   // the picker always shows exactly which model a chat runs on.

@@ -149,7 +149,7 @@ final class BridgeControllerFixture {
     private func run(_ arguments: [String]) -> AppCommand.Result {
         if arguments.last == "providers" { return providersAnswer }
         if arguments.last == "tools" {
-            return .init(exitCode: 0, text: #"{"tools":[{"provider":"claude","path":"/test/claude","version":"2.1.4","multipleAccounts":true},{"provider":"grok","multipleAccounts":true},{"provider":"antigravity","path":"/test/agy","multipleAccounts":false},{"provider":"copilot","path":"/test/copilot","version":"1.0.129","multipleAccounts":true}]}"#)
+            return .init(exitCode: 0, text: #"{"tools":[{"provider":"claude","command":"claude","path":"/test/claude","version":"2.1.4","multipleAccounts":true},{"provider":"grok","command":"grok","multipleAccounts":true},{"provider":"antigravity","command":"agy","path":"/test/agy","multipleAccounts":false},{"provider":"copilot","command":"copilot","path":"/test/copilot","version":"1.0.129","multipleAccounts":true}]}"#)
         }
         if arguments.count == 3, arguments[1] == "catalogs" { return answer(of: arguments[2]) }
         if arguments.last == "usage" { return usageAnswer }

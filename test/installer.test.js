@@ -17,7 +17,7 @@ async function isolatedInstaller(t, health = 'valid', providers = ['claude'], di
   const home = path.join(directory, 'test-home');
   fs.mkdirSync(scripts);
   fs.mkdirSync(path.join(directory, 'src'));
-  for (const name of ['localAuth.js', 'apiAddress.js', 'apiModels.js', 'apiProviders.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(directory, 'src', name));
+  for (const name of ['localAuth.js', 'acpAgents.js', 'acpSession.js', 'apiAddress.js', 'apiModels.js', 'apiProviders.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(directory, 'src', name));
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
@@ -257,7 +257,7 @@ for (const providers of [[], ['grok']]) test(`test_installer_${providers.length 
   const config = JSON.parse(fs.readFileSync(path.join(installer.home, '.codex-claude-bridge/config.json')));
   assert.deepEqual(config.models, []);
   assert.doesNotMatch(result.stdout, /choose a detected/);
-  assert.match(result.stderr, /No provider is ready\. Sign in to Claude Code, Grok, Google Antigravity or GitHub Copilot and rerun the installer, or add an API account in Codex Bridge Settings → Providers\./);
+  assert.match(result.stderr, /No provider is ready\. Sign in to a supported CLI \(Claude Code, .*, or Devin\) and rerun the installer, or add an API account in Codex Bridge Settings → Providers\./);
   assert.doesNotMatch(result.stderr, /private-token-do-not-print/);
   assert.match(fs.readFileSync(installer.config, 'utf8'), /^openai_base_url = "http:\/\/127\.0\.0\.1:\d+\/.+\/backend-api\/codex" # codex-claude-bridge$/m);
   const plist = fs.readFileSync(path.join(installer.home, 'Library/LaunchAgents/com.codex-claude-bridge.plist'), 'utf8');

@@ -7,6 +7,12 @@ const cliProviders = Object.entries(providerRegistry).filter(([, provider]) => p
 export const providerCommands = Object.freeze(Object.fromEntries(cliProviders.map(([id, { command }]) => [id, command])));
 export const providerLabels = Object.freeze(Object.fromEntries(cliProviders.map(([id, { label }]) => [id, label])));
 
+/** The CLI providers' identifiers, for messages that list them. */
+export const providerList = new Intl.ListFormat('en', { type: 'disjunction' }).format(Object.keys(providerCommands));
+
+/** Their names, for messages that say what to install. */
+export const labelList = new Intl.ListFormat('en', { type: 'disjunction' }).format(Object.values(providerLabels));
+
 /** Use the local agy login for both catalog probes and turns, never a shell API key. */
 export function antigravityEnvironment({ HOME, PATH, USER, LANG, TMPDIR }) {
   return { HOME, PATH, USER, LANG, TMPDIR };
@@ -38,7 +44,7 @@ export function modelsFromConfig(user) {
     const provider = model?.provider ?? 'claude';
     const nativeModel = model?.model ?? (provider === 'claude' ? model?.claudeModel : undefined);
     if (!model || typeof provider !== 'string' || !Object.hasOwn(providerRegistry, provider) || ['slug', 'displayName'].some((key) => typeof model[key] !== 'string' || !model[key].trim()) || typeof nativeModel !== 'string' || !nativeModel.trim() || slugs.has(model.slug)) {
-      throw new Error('Each model needs a unique slug, displayName, supported provider (claude, grok, antigravity or copilot), and native model (model, or legacy claudeModel).');
+      throw new Error(`Each model needs a unique slug, displayName, supported provider (${providerList}), and native model (model, or legacy claudeModel).`);
     }
     connectionForModel({ connections }, model); // A route must never load without the exact connection it names.
     if (model.alias !== undefined && (typeof model.alias !== 'string' || !model.alias.trim())) throw new Error('Model alias must be a non-empty string');

@@ -69,11 +69,13 @@ export function protectedPath(candidate) {
 
 // Native sessions are scoped by cwd. Keep the same empty directory across
 // resumes and compaction without resolving or opening the protected project.
-export function providerWorkspace(project) {
-  if (!protectedPath(project)) {
-    return { cwd: project && fs.existsSync(project) ? project : os.homedir(), isolated: false };
+// `isolate` does the same for a CLI that would load a project's hooks and servers.
+export function providerWorkspace(project, { isolate = false } = {}) {
+  const protectedProject = protectedPath(project);
+  if (!protectedProject && !isolate) {
+    return { cwd: project && fs.existsSync(project) ? project : os.homedir(), isolated: false, protectedProject };
   }
-  const key = createHash('sha256').update(project).digest('hex');
+  const key = createHash('sha256').update(project ?? '').digest('hex');
   const cwd = path.join(os.tmpdir(), 'ccb-chat-' + key);
   try {
     if (protectedPath(cwd)) throw new Error('Protected temporary directory');
@@ -82,7 +84,7 @@ export function providerWorkspace(project) {
     if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o500 || fs.readdirSync(cwd).length) {
       throw new Error('Unsafe temporary directory');
     }
-    return { cwd, isolated: true };
+    return { cwd, isolated: true, protectedProject };
   } catch {
     return { error: 'Codex Bridge could not prepare an empty directory for this chat. Check your macOS temporary folder permissions and retry.' };
   }

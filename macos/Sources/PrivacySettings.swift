@@ -132,6 +132,8 @@ struct PrivacySettings: View {
         case "copilot": return "GitHub, then the model’s own provider"
         case "openrouter": return "OpenRouter, then the model’s own provider"
         case "nim": return "NVIDIA · its trial API may record prompts"
+        case _ where connection.method == BridgeConnection.Method.cli.rawValue:
+            return "\(connection.company ?? connection.name), then the model’s own provider"
         default: return connection.company.map { "\($0) · through its API" } ?? "The endpoint you configured"
         }
     }

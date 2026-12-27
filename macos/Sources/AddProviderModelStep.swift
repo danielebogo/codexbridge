@@ -26,7 +26,7 @@ struct AddProviderModelStep: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            if let note = flow.choice?.note {
+            if let note = flow.choice?.note ?? flow.choice?.warning {
                 Label {
                     Text(note)
                 } icon: {

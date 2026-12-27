@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readLocalAuth } from '../src/localAuth.js';
-import { modelRoutesFromConfig } from '../src/modelConfig.js';
+import { labelList, modelRoutesFromConfig } from '../src/modelConfig.js';
 import { checkoutRevision } from '../src/revision.js';
 import { findOnPath, providerLabels, providerStatus } from '../src/providerStatus.js';
 import { parse, TomlError } from 'smol-toml';
@@ -89,7 +89,7 @@ function checkProviders(add, statuses, loaded, configured = []) {
   for (const [provider, label] of Object.entries(providerLabels)) {
     const status = statuses?.[provider];
     // An older listener can still serve the providers it knows during an app upgrade.
-    if (loaded && ['antigravity', 'copilot'].includes(provider) && status === undefined) {
+    if (loaded && !['claude', 'grok'].includes(provider) && status === undefined) {
       const required = configured.some((model) => model.provider === provider);
       add(required ? 'FAIL' : 'INFO', `${label}: the running service does not report this provider. Restart the bridge when chats are idle to load it.`);
       continue;
@@ -114,7 +114,7 @@ function checkProviders(add, statuses, loaded, configured = []) {
       add('OK', `${label}: CLI found, ${counts}.`);
     }
   }
-  if (!possible) add('FAIL', 'No usable native provider routes found. Install and sign in to Claude Code, Grok, Google Antigravity or GitHub Copilot, then run codexbridge add.');
+  if (!possible) add('FAIL', `No usable native provider routes found. Install and sign in to a supported CLI (${labelList}), then run codexbridge add.`);
   add('INFO', 'Provider logins, quotas and responses were not tested.');
 }
 

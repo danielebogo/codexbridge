@@ -8,10 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { createProcessStopper, hasPendingProcessCleanup } from './processControl.js';
 import { defaultBufferBudget } from './resourceBudget.js';
+import { AgentToolCalls, agentLaunch, agentSignIn, agentTraits, configureAgent, isAcpAgent } from './acpAgents.js';
 import { offeredCodexTools } from './acpSession.js';
 import { antigravityToolName, configureAntigravity } from './antigravityAcp.js';
 import { configureCopilot, copilotArguments, copilotContext, copilotToolName, takeCopilotPermission } from './copilotAcp.js';
 import { GROK_STANDARD_MODEL, GROK_FAST_MODEL, antigravityEnvironment } from './modelConfig.js';
+import { providerRegistry } from './providerRegistry.js';
 
 // Leave room for UTF-8 decoding and the parsed JSON object in the adapter.
 const ACP_BUFFER_BUDGET = defaultBufferBudget();
@@ -24,10 +26,14 @@ const PROMPT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const antigravity = process.env.CODEX_BRIDGE_PROVIDER === 'antigravity';
 const copilot = process.env.CODEX_BRIDGE_PROVIDER === 'copilot';
+const agentId = isAcpAgent(process.env.CODEX_BRIDGE_PROVIDER) ? process.env.CODEX_BRIDGE_PROVIDER : undefined;
+const agent = agentId && agentTraits(agentId);
 // These run no tool of their own: every action goes through Codex.
-const codexToolsOnly = antigravity || copilot;
-const provider = antigravity ? 'Antigravity' : copilot ? 'Copilot' : 'Grok';
-const HELP = `Internal ${provider} ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh${copilot ? '|max' : ''} --include-partial-messages --resume SESSION`;
+const codexToolsOnly = antigravity || copilot || Boolean(agent);
+// These have a max effort, and tell the size of the conversation apart from what the turn used.
+const reportsConversation = copilot || Boolean(agent);
+const provider = agent ? providerRegistry[agentId].label : antigravity ? 'Antigravity' : copilot ? 'Copilot' : 'Grok';
+const HELP = `Internal ${provider} ACP bridge: -p --input-format stream-json --output-format stream-json|json --model MODEL --permission-mode MODE --permission-prompts none --effort low|medium|high|xhigh${reportsConversation ? '|max' : ''} --include-partial-messages --resume SESSION`;
 
 function parseArgs(args) {
   const options = { output: 'stream-json', model: codexToolsOnly ? undefined : 'grok-4.7', permission: 'default' };
@@ -55,8 +61,8 @@ function parseArgs(args) {
   if (options.input && options.input !== 'stream-json') throw new Error(`${provider} bridge input format must be stream-json.`);
   if (options.prompts && options.prompts !== 'none') throw new Error(`${provider} bridge cannot show interactive permission prompts.`);
   if (!['default', 'dontAsk', 'plan', 'acceptEdits', 'auto', 'bypassPermissions'].includes(options.permission)) throw new Error(`Unsupported ${provider} permission mode.`);
-  if (options.effort === 'max' && !copilot) options.effort = 'xhigh';
-  if (options.effort && !['low', 'medium', 'high', 'xhigh', ...(copilot ? ['max'] : [])].includes(options.effort)) throw new Error(`${provider} reasoning effort must be low, medium, high, ${copilot ? 'xhigh, or max' : 'or xhigh'}.`);
+  if (options.effort === 'max' && !reportsConversation) options.effort = 'xhigh';
+  if (options.effort && !['low', 'medium', 'high', 'xhigh', ...(reportsConversation ? ['max'] : [])].includes(options.effort)) throw new Error(`${provider} reasoning effort must be low, medium, high, ${reportsConversation ? 'xhigh, or max' : 'or xhigh'}.`);
   return options;
 }
 
@@ -87,7 +93,7 @@ async function readPrompt(options) {
     throw new Error(`Unsupported ${provider} prompt content type: ${String(block.type)}.`);
   });
   if (!blocks.length) throw new Error(`${provider} prompt content is empty.`);
-  const toolNote = antigravity
+  const toolNote = agent ? agent.toolNote : antigravity
     ? 'Use the codex MCP server for all commands, reads and edits. Call mcp__codex__NAME as NAME from that server. Never use native tools as a fallback.'
     : copilot
     ? 'Use the codex MCP server for all commands, reads and edits. Codex tools described as mcp__codex__NAME are exposed by Copilot as codex-NAME; use that native alias when calling them.'
@@ -128,10 +134,12 @@ function toolDetails(call, options) {
 
 function permissionOutcome(params, options, sessionId) {
   const call = params?.toolCall || {};
-  const { name } = toolDetails(call, options);
+  const { name } = agent ? {} : toolDetails(call, options);
   const deniedNames = new Set((options.disallowedTools || '').split(','));
   let allowed = Boolean(sessionId) && params?.sessionId === sessionId && !deniedNames.has(name);
-  if (antigravity) {
+  if (agent) {
+    allowed = allowed && options.agentCalls.permit(call);
+  } else if (antigravity) {
     allowed = allowed && Boolean(antigravityToolName(call, options.tools));
   } else if (copilot) {
     allowed = allowed && takeCopilotPermission(call, options.codexCalls);
@@ -329,6 +337,10 @@ class AcpConnection {
               pending.reject(new Error(`Antigravity ${pending.method} failed (ACP ${message.error.code}). ${hint}`));
               continue;
             }
+            if (agent && message.error.code === -32000) {
+              pending.reject(new Error(`${provider} is not signed in. ${agentSignIn(agentId)}`));
+              continue;
+            }
             if (copilot && message.error.code === -32000) {
               pending.reject(new Error(`Copilot ${pending.method} failed: it is not signed in. Run copilot login in Terminal, or replace the account's token in Codex Bridge, then retry.`));
               continue;
@@ -356,7 +368,7 @@ class AcpConnection {
     child.stdout.once('close', closeOutput);
     child.stdout.once('error', closeOutput);
     child.once('exit', readAvailable);
-    child.on('error', () => this.fail(new Error(antigravity ? 'Could not start Antigravity. Check the installed agy path.' : copilot ? 'Could not start Copilot. Check the installed copilot path.' : 'Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
+    child.on('error', () => this.fail(new Error(agent ? `Could not start ${provider}. Check the installed ${providerRegistry[agentId].command} path.` : antigravity ? 'Could not start Antigravity. Check the installed agy path.' : copilot ? 'Could not start Copilot. Check the installed copilot path.' : 'Could not start the Grok executable. Check grokPath and the existing Grok installation.')));
     child.stdin.on('error', () => this.fail(new Error(`${provider} ACP input pipe closed before the request completed.`)));
     // Drain a bounded tail for process hygiene; native stderr is never emitted because it may contain login metadata.
     let stderr = '';
@@ -427,7 +439,7 @@ class ClaudeEvents {
   update(params) {
     if (params?.update?.sessionUpdate === 'available_commands_update') {
       this.compactSessionId = params.sessionId;
-      this.compactAvailable = params.update.availableCommands?.some((command) => command.name === 'compact');
+      this.compactAvailable = params.update.availableCommands?.some((command) => command.name === (agent ? agent.compact : 'compact'));
       this.commandsReady?.(params.sessionId);
       return;
     }
@@ -436,6 +448,12 @@ class ClaudeEvents {
     if (['agent_message_chunk', 'agent_thought_chunk'].includes(update.sessionUpdate)) {
       if (update.content?.type !== 'text' || typeof update.content.text !== 'string') throw new Error(`${provider} returned unsupported non-text assistant content.`);
       this.chunk(update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking', update.content.text);
+    } else if (agent && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+      if (typeof update.toolCallId !== 'string' || !update.toolCallId) return;
+      const tool = this.options.agentCalls.update(update);
+      if (!tool) return;
+      this.retainedBytes += update.toolCallId.length * 2 + 512;
+      this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: update.toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       const { toolCallId } = update;
       const hasEnded = ['completed', 'failed'].includes(update.status);
@@ -462,7 +480,8 @@ class ClaudeEvents {
       if (codexTool && !hasEnded) this.options.codexCalls.set(toolCallId, codexTool.slice('mcp__codex__'.length));
       this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
-      if (copilot) { this.context = copilotContext(update) ?? this.context; return; }
+      // Codex compacts by this size, so it learns it only from a CLI that has a command to compact.
+      if (reportsConversation) { if (copilot || agent.compact) this.context = copilotContext(update) ?? this.context; return; }
       const usage = observedUsage(update.usage || update);
       if (usage) this.usage = { ...this.usage, ...usage };
     }
@@ -470,7 +489,7 @@ class ClaudeEvents {
 
   finish(result) {
     if (this.index >= 0) this.stream({ type: 'content_block_stop', index: this.index });
-    const reported = copilot ? this.copilotUsage(observedUsage(result?.usage)) : { ...this.usage, ...observedUsage(result?._meta), ...observedUsage(result?.usage) };
+    const reported = reportsConversation ? this.conversationUsage(observedUsage(result?.usage)) : { ...this.usage, ...observedUsage(result?._meta), ...observedUsage(result?.usage) };
     const usage = Object.keys(reported).length ? reported : undefined;
     if (this.messageId) {
       this.stream({ type: 'message_stop' });
@@ -480,7 +499,7 @@ class ClaudeEvents {
   }
 
   /** Tells the conversation's size from what the whole turn used, whose input includes the cached tokens. */
-  copilotUsage(turn) {
+  conversationUsage(turn) {
     // A total alone does not say what was sent and what was written, so the turn stays without usage.
     if (turn?.input_tokens !== undefined && turn.output_tokens !== undefined) {
       const { input_tokens: input, output_tokens, cache_read_input_tokens = 0, cache_creation_input_tokens = 0 } = turn;
@@ -499,6 +518,11 @@ class ClaudeEvents {
 }
 
 function launchOptions(options, servers) {
+  if (agent) {
+    const { command } = providerRegistry[agentId];
+    const launch = agentLaunch(agentId, { home: process.env.CODEX_BRIDGE_AGENT_HOME, servers });
+    return { ...launch, command: providerCommand(process.env[`CODEX_BRIDGE_${command.toUpperCase()}_PATH`] || command, launch.args), env: launch.environment(process.env) };
+  }
   if (antigravity) {
     const args = ['acp', '--disable-telemetry', '--include-default-customizations=false'];
     return { command: providerCommand(process.env.CODEX_BRIDGE_AGY_PATH || 'agy', args), env: antigravityEnvironment(process.env) };
@@ -547,6 +571,7 @@ async function run() {
   let child;
   let stopper;
   let rpc;
+  let launch;
   let interrupted = null;
   const interrupt = (signal) => {
     interrupted = signal;
@@ -562,13 +587,16 @@ async function run() {
     const servers = mcpServers(options);
     if (interrupted) throw new Error(`${provider} turn interrupted by ${interrupted}.`);
     if (codexToolsOnly) { options.tools = offeredCodexTools(servers, provider); options.codexCalls = new Map(); }
-    const { command, env } = launchOptions(options, servers);
+    if (agent) options.agentCalls = new AgentToolCalls(agentId, options.tools);
+    if (options.compact && agent && !agent.compact) throw new Error(`${provider} shortens long conversations by itself and has no command for it.`);
+    launch = launchOptions(options, servers);
+    const { command, env } = launch;
     child = spawn(...command, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
     stopper = createProcessStopper(child, { graceMs: 500, killGraceMs: 500 });
     rpc = new AcpConnection(child, events, (message) => message.method === 'session/request_permission'
       ? { result: permissionOutcome(message.params, options, events.active ? events.sessionId : null) }
       : { error: { code: -32601, message: `Codex ${provider} bridge does not provide this ACP client method.` } });
-    const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: copilot ? { _meta: { 'github.com/copilot': { interactive: true } } } : {}, clientInfo: { name: `codex-${provider.toLowerCase()}-bridge`, version: '1' } });
+    const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: copilot ? { _meta: { 'github.com/copilot': { interactive: true } } } : {}, clientInfo: { name: `codex-${agentId ?? provider.toLowerCase()}-bridge`, version: '1' } });
     if (init?.protocolVersion !== 1) throw new Error(`${provider} returned an unsupported ACP protocol version.`);
     if (!codexToolsOnly) {
       if (!init.authMethods?.some((method) => method.id === 'cached_token')) throw new Error('Grok has no cached-token authentication method. Sign in with the Grok CLI separately, then retry.');
@@ -578,13 +606,13 @@ async function run() {
     if (options.resume && !init.agentCapabilities?.loadSession) throw new Error(`Installed ${provider} does not support ACP session/load.`);
     if (prompt.some((block) => block.type === 'image') && !init.agentCapabilities?.promptCapabilities?.image) throw new Error(`Installed ${provider} does not support ACP image prompts.`);
     const method = options.fork ? 'session/fork' : options.resume ? 'session/load' : 'session/new';
-    const session = await rpc.request(method, { ...(options.resume ? { sessionId: options.resume } : {}), cwd: process.cwd(), mcpServers: copilot ? [] : servers });
+    const session = await rpc.request(method, { ...(options.resume ? { sessionId: options.resume } : {}), cwd: process.cwd(), mcpServers: agent ? launch.servers : copilot ? [] : servers, ...(options.resume ? {} : agent?.newSession) });
     const sessionId = options.fork ? session?.sessionId : options.resume || session?.sessionId;
     if (options.fork && sessionId === options.resume) throw new Error('Antigravity did not create a separate fork.');
     if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${provider} ${method} returned no session ID.`);
     if (!options.fork && options.resume && session?.sessionId && session.sessionId !== options.resume) throw new Error(`${provider} session/load returned a different session ID.`);
     // agy and Copilot publish commands asynchronously, after session/load or session/fork.
-    if (codexToolsOnly && options.compact && events.compactSessionId !== sessionId) {
+    if (codexToolsOnly && options.compact && !agent?.hidesCompact && events.compactSessionId !== sessionId) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 3000);
         events.commandsReady = id => {
@@ -593,10 +621,13 @@ async function run() {
       });
       if (events.compactSessionId !== sessionId) throw new Error(`${provider} did not publish session commands. Retry compaction.`);
     }
-    if (options.compact && !events.compactAvailable) throw new Error(`Installed ${provider} did not advertise the native /compact command; compaction cannot be confirmed.`);
-    if (antigravity) await configureAntigravity(rpc, sessionId, session, options);
+    if (options.compact && !events.compactAvailable && !agent?.hidesCompact) throw new Error(`Installed ${provider} did not advertise the native /compact command; compaction cannot be confirmed.`);
+    if (agent) await configureAgent(agentId, rpc, sessionId, session, options);
+    else if (antigravity) await configureAntigravity(rpc, sessionId, session, options);
     else if (copilot) await configureCopilot(rpc, sessionId, session, options);
     else await configureGrok(rpc, sessionId, session, options);
+    // `/compact` is what Codex asks for, and each agent has its own name for it.
+    if (options.compact && agent) prompt[0].text = prompt[0].text.replace(/^\/compact/, `/${agent.compact}`);
     // Only publish session ownership once all pre-prompt checks have passed.
     events.sessionId = sessionId;
     events.emit({ type: 'system', subtype: 'init', session_id: events.sessionId, model: options.model });
@@ -622,6 +653,7 @@ async function run() {
       child.stdout?.destroy();
       child.stderr?.destroy();
     }
+    launch?.close?.();
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
   }

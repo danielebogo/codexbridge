@@ -39,7 +39,7 @@ struct AddProviderToolCard: View {
                 HStack(spacing: 4) {
                     if tool.path == nil { Link("Install it", destination: Self.installationGuide) }
                     Text(tool.path == nil ? "or" : "Installed elsewhere?").foregroundStyle(.secondary)
-                    Button("choose a binary…", action: chooseBinary).buttonStyle(.link).disabled(flow.isBusy)
+                    Button("choose a binary…") { chooseBinary(tool) }.buttonStyle(.link).disabled(flow.isBusy)
                 }
                 .font(.callout)
             }
@@ -71,9 +71,9 @@ struct AddProviderToolCard: View {
     }
 
     /// Asks for a tool installed in an unusual place.
-    private func chooseBinary() {
+    private func chooseBinary(_ tool: ProviderTool) {
         let panel = NSOpenPanel()
-        panel.message = "Choose the claude, grok, agy or copilot command."
+        panel.message = "Choose the \(tool.command) command."
         panel.prompt = "Choose"
         panel.showsHiddenFiles = true
         panel.canChooseDirectories = false

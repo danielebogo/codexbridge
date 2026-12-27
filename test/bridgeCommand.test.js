@@ -17,7 +17,7 @@ function fixture(t) {
   for (const folder of [scripts, source, bin]) fs.mkdirSync(folder);
   fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
   for (const name of ['codexbridge.js', 'node-runtime.js', 'discover-models.js', 'config-lock.js', 'accounts.js']) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(scripts, name));
-  for (const name of ['apiAddress.js', 'apiModels.js', 'apiProviders.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
+  for (const name of ['acpAgents.js', 'acpSession.js', 'apiAddress.js', 'apiModels.js', 'apiProviders.js', 'connections.js', 'credentials.js', 'modelConfig.js', 'models.json', 'providerPrivacy.js', 'providerRegistry.js', 'providerStatus.js']) fs.copyFileSync(new URL(`../src/${name}`, import.meta.url), path.join(source, name));
   for (const name of ['install.sh', 'restart.sh', 'uninstall.sh']) fs.writeFileSync(path.join(scripts, name), 'printf "%s\\n" "$0" > "$CLI_SCRIPT_RECORD"\nexit "${CLI_SCRIPT_STATUS:-0}"\n');
   fs.writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}\n${fs.readFileSync(new URL('./fixtures/discovery-cli.js', import.meta.url), 'utf8')}`, { mode: 0o755 });
   const configFile = path.join(bridgeHome, 'config.json');
@@ -595,7 +595,7 @@ test('test_command_locate_savesOnlyASupportedExecutable', async (t) => {
   fs.writeFileSync(other, '', { mode: 0o755 });
   fs.writeFileSync(plain, '', { mode: 0o644 });
 
-  for (const [file, message] of [[other, /named claude, grok, agy, or copilot/], [plain, /cannot be run/], ['grok', /complete path/]]) {
+  for (const [file, message] of [[other, /named claude, grok, agy, copilot, .*droid.*, or devin/], [plain, /cannot be run/], ['grok', /complete path/]]) {
     const refused = await f.run(['locate', file]);
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, message);

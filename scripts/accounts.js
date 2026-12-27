@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, loginEnvironment, usesApiKey, withConnectionState } from '../src/connections.js';
 import { removeCredential, saveCredential } from '../src/credentials.js';
 import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
+import { agentEnvironment, agentHome, agentLaunch, isAcpAgent } from '../src/acpAgents.js';
 import { providerRegistry } from '../src/providerRegistry.js';
 import { findOnPath } from '../src/providerStatus.js';
 import { findExecutable, writeModelConfig } from './discover-models.js';
@@ -259,17 +260,25 @@ export function signIn(configFile, id, host) {
   const account = findAccount(connections, id, { removedLogin: true });
   const { provider, configDir, name } = account;
   if (usesApiKey(account)) throw new Error(`${name} uses an API key, not a sign-in. Replace its key in Codex Bridge, or with codexbridge account key ${id}.`);
-  const { label, signIn: args, accountVariable, host: hostField } = providerRegistry[provider];
+  const { label, signIn: args, signInHint, accountVariable, host: hostField } = providerRegistry[provider];
   if (host !== undefined && !hostField) throw new Error(`${label} does not take a host.`);
   const executable = findExecutable(provider, config);
   if (!executable) throw new Error(`${label} CLI not found. Install it, then sign in again.`);
   const hostArgs = hostField ? boundHost(path.dirname(path.resolve(configFile)), account, hostField, host) : [];
-  const env = { ...process.env };
+  let env = { ...process.env };
+  let cwd;
+  if (isAcpAgent(provider)) {
+    // Its own folder, so that it neither loads the settings of the folder Terminal opened in nor asks to trust it.
+    cwd = agentHome(path.dirname(path.resolve(configFile)), provider);
+    agentLaunch(provider, { home: cwd }).close();
+    env = agentEnvironment(provider, cwd, env);
+  }
   // The service does not inherit these from a shell, so a login made with them would not be found.
   for (const key of ['XAI_API_KEY', accountVariable]) if (key) delete env[key];
   Object.assign(env, loginEnvironment({ provider, configDir }));
+  if (signInHint) console.log(`\n${signInHint}\n`);
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, [...args, ...hostArgs], { stdio: 'inherit', env });
+    const child = spawn(executable, [...args, ...hostArgs], { stdio: 'inherit', env, cwd });
     child.on('error', () => reject(new Error(`Could not start the ${label} sign-in.`)));
     child.on('close', (code) => resolve(code ?? 1));
   });

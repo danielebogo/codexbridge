@@ -11,6 +11,9 @@ struct ProviderTool: Decodable, Equatable, Identifiable {
     /// The provider the tool signs in to.
     let provider: String
 
+    /// The name of its command, such as `agy`.
+    let command: String
+
     /// Where the tool is, or nil when it was not found.
     var path: String?
 

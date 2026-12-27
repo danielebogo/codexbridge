@@ -1,5 +1,6 @@
 // Provider dispatch reuses native process/tool lifecycle while keeping CLI protocols and durable sessions separate.
 import { acpAdapterPath, runClaudeTurn, compactSession, countActiveClaudeTurns, hasActiveClaudeTurns } from './claudeRunner.js';
+import { agentHome, isAcpAgent } from './acpAgents.js';
 import { BRIDGE_HOME } from './config.js';
 import { connectionForModel, connectionProblem, keyEnvironment, loginEnvironment, usesApiKey } from './connections.js';
 import { readCredential } from './credentials.js';
@@ -63,7 +64,7 @@ export function nativeRuntime(config, modelCfg, serviceTier, { credentialsDirect
       ...(connection.configDir ? { nativeEnvironment: { ...config.nativeEnvironment, ...account } } : {}),
       ...(provider !== 'claude' ? {
         claudePath: acpAdapterPath,
-        nativeEnvironment: { CODEX_BRIDGE_PROVIDER: provider, [`CODEX_BRIDGE_${command.toUpperCase()}_PATH`]: config[`${command}Path`] || command, ...account },
+        nativeEnvironment: { CODEX_BRIDGE_PROVIDER: provider, [`CODEX_BRIDGE_${command.toUpperCase()}_PATH`]: config[`${command}Path`] || command, ...(isAcpAgent(provider) ? { CODEX_BRIDGE_AGENT_HOME: agentHome(credentialsDirectory, provider) } : {}), ...account },
       } : {}),
     },
     modelCfg: { ...modelCfg, claudeModel: fast ? fastModel : model, speedArgs },

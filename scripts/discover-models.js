@@ -10,15 +10,16 @@ import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, keyEnvironment, loginEnvironment, routeSlug, usesApiKey, withConnectionState } from '../src/connections.js';
-import { providerRegistry } from '../src/providerRegistry.js';
-import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
+import { agentHome, agentLaunch, agentModels, agentTraits, effortOfChoice, isAcpAgent, sessionSelector } from '../src/acpAgents.js';
+import { sessionChoices } from '../src/acpSession.js';
+import { providerRegistry, signInCommand } from '../src/providerRegistry.js';
+import { antigravityEnvironment, labelList, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
 import { apiModelsFromCatalog, needsKeyToListModels, readApiCatalog, verifyAnthropicKey, verifyApiKey } from '../src/apiModels.js';
 import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const LOGIN = { claude: 'Run claude auth login if needed.', grok: 'Sign in with the Grok CLI if needed.', antigravity: 'Run agy login if needed.', copilot: 'Run copilot login if needed.' };
 const LIMIT = 1024 * 1024;
 const DISCOVERY_ATTEMPTS = 3;
 
@@ -79,7 +80,7 @@ async function probe(executable, args, options, onMessage, initial) {
       }
       Object.assign(env, loginEnvironment(options.connection ?? { provider: options.provider }));
       if (options.apiKey) Object.assign(env, keyEnvironment(options.connection, options.apiKey));
-      try { child = spawn(...providerCommand(executable, args), { cwd, env: options.agy ? antigravityEnvironment(env) : env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      try { child = spawn(...providerCommand(executable, args), { cwd, env: options.agy ? antigravityEnvironment(env) : options.launch?.environment(env) ?? env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { return reject(new Error(unavailable)); }
       if (!child.pid) {
         // Nothing was launched, and Node may not have created its streams either.
@@ -117,7 +118,7 @@ async function probe(executable, args, options, onMessage, initial) {
           const line = buffer.slice(0, newline).trim();
           buffer = buffer.slice(newline + 1);
           if (!line) continue;
-          try { onMessage(JSON.parse(line), send, finish); }
+          try { onMessage(JSON.parse(line), send, finish, cwd); }
           catch { finish(new Error('CLI returned an incompatible discovery response; update the CLI and retry.')); }
         }
       });
@@ -189,38 +190,53 @@ function antigravityModels(output) {
   return [...models.values()];
 }
 
+const INITIALIZE = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-bridge-model-discovery', version: '1' } } };
+
+/** The models of a new Copilot session, without those a plan's or company's policy turned off. */
+function copilotModels(session) {
+  return session.models?.availableModels?.filter((entry) => [undefined, 'enabled'].includes(entry._meta?.copilotEnablement))
+    .map(({ modelId, name }) => ({ id: modelId, name }));
+}
+
 /**
- * Copilot lists its models only in a new session, which it leaves out of its history without a prompt. The
- * efforts it reports belong to the session's model, so each model is selected in turn to read its own. One it
- * then refuses, as it does with Auto on some plans, or does not switch to, is left out.
+ * Copilot and the agents in acpAgents.js list their models only in a new session, which they leave out of their
+ * history without a prompt. The efforts belong to the session's model, so each model whose efforts are not
+ * listed is selected in turn to read its own. One the CLI then refuses, as Copilot does with Auto on some
+ * plans, or does not switch to, is left out.
  */
-function copilotCatalog() {
+function sessionCatalog(provider, { modelsOf, newSession = {} }) {
   const models = [];
-  let listed, sessionId;
+  let listed, modelSetting, sessionId;
   let position = 0;
-  const select = (send) => send({ jsonrpc: '2.0', id: 3 + position, method: 'session/set_config_option', params: { sessionId, configId: 'model', value: listed[position].modelId } });
-  return (message, send, finish) => {
+  const select = (send) => send({ jsonrpc: '2.0', id: 3 + position, method: 'session/set_config_option', params: { sessionId, configId: modelSetting, value: listed[position].id } });
+  const add = ({ id, name }, efforts) => models.push({ slug: id, displayName: name, provider, model: id, discovered: true, reasoningEfforts: EFFORTS.filter((effort) => efforts.includes(effort)) });
+  /** Adds the models that need no selection, then selects the next one or finishes. */
+  const advance = (send, finish) => {
+    while (listed[position]?.efforts) add(listed[position], listed[position++].efforts);
+    if (position < listed.length) return select(send);
+    if (models.length) finish(null, models);
+    else finish(new Error('CLI returned no selectable models.'));
+  };
+  return (message, send, finish, cwd) => {
     if (!Number.isInteger(message.id) || message.method) return;
     if (message.error && message.id < 3) return finish(message.id === 2 && message.error.code === -32000 ? signedOutError() : new Error('CLI model initialization failed.'));
     if (message.id === 1) {
       if (message.result?.protocolVersion !== 1) return finish(new Error('CLI does not support model discovery.'));
-      return send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: os.tmpdir(), mcpServers: [] } });
+      return send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: isAcpAgent(provider) ? cwd : os.tmpdir(), mcpServers: [], ...newSession } });
     }
     if (message.id === 2) {
       ({ sessionId } = message.result);
-      // A plan's or company's policy can turn a listed model off.
-      listed = message.result.models?.availableModels?.filter((entry) => [undefined, 'enabled'].includes(entry._meta?.copilotEnablement));
-      if (!listed?.length) return finish(new Error('CLI returned no model catalog.'));
-      return select(send);
+      listed = modelsOf(message.result);
+      // Devin opens a session without a login, but then offers no model.
+      if (!listed?.length) return finish(isAcpAgent(provider) ? signedOutError() : new Error('CLI returned no model catalog.'));
+      if (listed.some(({ id, name }) => typeof id !== 'string' || !id.trim() || typeof name !== 'string' || !name.trim())) return finish(new Error('CLI returned an invalid model catalog.'));
+      modelSetting = sessionSelector(message.result.configOptions, 'model')?.id ?? 'model';
+      return advance(send, finish);
     }
-    const { modelId, name } = listed[position++];
-    if (typeof modelId !== 'string' || !modelId.trim() || typeof name !== 'string' || !name.trim()) return finish(new Error('CLI returned an invalid model catalog.'));
-    const selector = (id) => message.result?.configOptions?.find((option) => option.id === id);
-    const options = selector('reasoning_effort')?.options?.map(({ value }) => value) ?? [];
-    if (selector('model')?.currentValue === modelId) models.push({ slug: modelId, displayName: name, provider: 'copilot', model: modelId, discovered: true, reasoningEfforts: EFFORTS.filter((effort) => options.includes(effort)) });
-    if (position < listed.length) return select(send);
-    if (models.length) finish(null, models);
-    else finish(new Error('CLI returned no selectable models.'));
+    const model = listed[position++];
+    const configOptions = message.result?.configOptions;
+    if (sessionSelector(configOptions, 'model')?.currentValue === model.id) add(model, sessionChoices(sessionSelector(configOptions, 'thought_level')).map(effortOfChoice));
+    advance(send, finish);
   };
 }
 
@@ -229,8 +245,13 @@ export async function discoverProvider(provider, executable, given = {}) {
   const options = { ...given, provider };
   try {
     if (provider === 'copilot') {
-      return await probe(executable, ['--acp', '--stdio', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions', '--available-tools=codex'], options, copilotCatalog(),
-        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-bridge-model-discovery', version: '1' } } });
+      return await probe(executable, ['--acp', '--stdio', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions', '--available-tools=codex'], options, sessionCatalog(provider, { modelsOf: copilotModels }), INITIALIZE);
+    }
+    if (isAcpAgent(provider)) {
+      const launch = agentLaunch(provider, { home: agentHome(options.credentialsDirectory, provider) });
+      try {
+        return await probe(executable, launch.args, { ...options, launch }, sessionCatalog(provider, { modelsOf: (session) => agentModels(provider, session), newSession: agentTraits(provider).newSession }), INITIALIZE);
+      } finally { launch.close(); }
     }
     if (provider === 'claude') {
       const auth = await probe(executable, ['auth', 'status'], { ...options, loginCheck: true });
@@ -259,9 +280,9 @@ export async function discoverProvider(provider, executable, given = {}) {
         models = normalizeModels(provider, message.result._meta?.modelState?.availableModels);
         send({ jsonrpc: '2.0', id: 2, method: 'authenticate', params: { methodId: 'cached_token', _meta: { headless: true } } });
       } else finish(null, models);
-    }, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'codex-bridge-model-discovery', version: '1' } } });
+    }, INITIALIZE);
   } catch (error) {
-    throw Object.assign(new Error(`${LABELS[provider] ?? 'Provider'}: ${error.message} ${LOGIN[provider] ?? ''}`), { signedOut: error.signedOut === true });
+    throw Object.assign(new Error(`${LABELS[provider] ?? 'Provider'}: ${error.message} ${Object.hasOwn(LABELS, provider) ? `Run ${signInCommand(provider)} if needed.` : ''}`), { signedOut: error.signedOut === true });
   }
 }
 
@@ -276,7 +297,7 @@ export async function findTools(config, options = {}) {
   return Promise.all(Object.keys(providerCommands).map(async (provider) => {
     const executable = findExecutable(provider, config, options);
     const found = executable ? { path: executable, version: await readVersion(executable, { ...options, provider }) } : {};
-    return { provider, ...found, multipleAccounts: Boolean(providerRegistry[provider].accountVariable) };
+    return { provider, command: providerCommands[provider], ...found, multipleAccounts: Boolean(providerRegistry[provider].accountVariable) };
   }));
 }
 
@@ -391,7 +412,7 @@ async function discoverInstallation(configFile, port, options) {
   // Without any provider there is nothing to add, unless the user turned one off. Installing
   // continues anyway, because the user can add an API account in the app afterwards.
   const isOff = connectionsFromConfig(installation.config).some(({ disabled, removed }) => disabled || removed);
-  if (!options.installing && !isOff && !results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to Claude Code, Grok, Google Antigravity or GitHub Copilot, then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
+  if (!options.installing && !isOff && !results.some((result) => result.models)) throw new Error(`No provider is ready. Install and sign in to a supported CLI (${labelList}), then rerun the installer. ${results.map((result) => result.warning).join(' ')}`);
   return { installation, results };
 }
 
@@ -459,7 +480,8 @@ function mergeDiscovery({ config, exists, effectivePort, previous }, results, on
   config.port = effectivePort;
   config.models = models;
   modelsFromConfig(config);
-  return { config, warnings: results.filter((result) => result.warning).map((result) => result.warning), providers: available.map((result) => ({ provider: result.provider, ...(result.connection ? { connection: result.connection.id } : {}), count: result.models.length, executable: result.executable })) };
+  // The agents are optional extras, so a missing one is not worth a line for each.
+  return { config, warnings: results.filter((result) => result.warning && !(result.reason === 'notInstalled' && isAcpAgent(result.provider))).map((result) => result.warning), providers: available.map((result) => ({ provider: result.provider, ...(result.connection ? { connection: result.connection.id } : {}), count: result.models.length, executable: result.executable })) };
 }
 
 /** Validates and prepares an installation without changing installed files. */
@@ -506,7 +528,7 @@ async function main() {
   for (const warning of result.warnings) console.error(warning);
   // Automatic discovery skips API accounts. A reinstall can retain their models without finding any CLI.
   if (!result.providers.length && !result.config.models.length && !result.config.connections?.some(({ removed }) => !removed)) {
-    console.error('No provider is ready. Sign in to Claude Code, Grok, Google Antigravity or GitHub Copilot and rerun the installer, or add an API account in Codex Bridge Settings → Providers.');
+    console.error(`No provider is ready. Sign in to a supported CLI (${labelList}) and rerun the installer, or add an API account in Codex Bridge Settings → Providers.`);
   } else if (!result.providers.length) {
     console.error('No CLI returned a catalog. Your existing configuration was kept. Review them in Codex Bridge Settings → Providers.');
   }

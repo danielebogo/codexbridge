@@ -20,6 +20,15 @@ struct AddProviderToolStep: View {
                 listing: listing,
                 flow: flow
             )
+            if let warning = listing.warning {
+                GridRow {
+                    ProviderWarning(
+                        title: "\(listing.name) can act without asking",
+                        detail: warning
+                    )
+                    .gridCellColumns(2)
+                }
+            }
             AddProviderFormRow(label: "Runs through", hint: "Your credentials stay with the tool. Codex Bridge never reads or stores them.") {
                 AddProviderToolCard(
                     flow: flow,
@@ -68,7 +77,7 @@ struct AddProviderToolStep: View {
             } else if monitor.accountStates[account] == .signedOut || signIn.waiting.contains(account) {
                 card(
                     "Sign in to \(flow.accountName.isEmpty || account == tool.provider ? tool.name : flow.accountName)",
-                    detail: "\(tool.name)’s own sign-in opens in Terminal and your browser. Your credentials stay with the CLI. Codex Bridge never reads or stores them."
+                    detail: listing.signInExplanation
                 ) {
                     Button { flow.openSignIn() } label: { Label("Open Sign-In in Terminal", systemImage: "terminal") }
                         .buttonStyle(.borderedProminent)

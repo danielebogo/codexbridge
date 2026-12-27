@@ -10,7 +10,7 @@ import { withConfigLock } from './config-lock.js';
 import { publishInstallation, writeModelConfig } from './discover-models.js';
 import { ACCOUNT_ACTIONS, locateTool, manageAccounts, signIn, takesApiKey } from './accounts.js';
 import { connectionForModel, connectionProblem, connectionsFromConfig } from '../src/connections.js';
-import { isModelSelectable, modelsFromConfig, providerCommands } from '../src/modelConfig.js';
+import { isModelSelectable, labelList, modelsFromConfig, providerCommands, providerList } from '../src/modelConfig.js';
 import { providerRegistry } from '../src/providerRegistry.js';
 import { nodeRuntime } from './node-runtime.js';
 
@@ -19,9 +19,9 @@ const MARKER = '# Managed by codexbridge.';
 const HELP = `Usage:
   codexbridge install     Install or reinstall the bridge service
   codexbridge add         Discover newly installed providers and refresh models
-  codexbridge add <account> <model>...  Add only these models of a provider (claude, grok, antigravity, copilot) or named account
+  codexbridge add <account> <model>...  Add only these models of a provider (${providerList}) or named account
   codexbridge list        List bridge model IDs and picker visibility
-  codexbridge remove <name>  Hide a model ID or provider (claude, grok, antigravity or copilot) from the picker
+  codexbridge remove <name>  Hide a model ID or every model of a provider from the picker
   codexbridge hide <id>   Hide one model ID from the picker
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
@@ -49,7 +49,7 @@ const HELP = `Usage:
   codexbridge uninstall   Remove the bridge service and restore the Codex route
   codexbridge --help      Show this help
 
-Run add after installing and signing in to a supported CLI (Claude Code, Grok, Google Antigravity or GitHub Copilot).
+Run add after installing and signing in to a supported CLI (${labelList}).
 It restores hidden models it rediscovers without restarting the service.
 `;
 

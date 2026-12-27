@@ -52,7 +52,7 @@ struct AddProviderFlowTests {
     @Test func test_load_nothingChosenYet_onlyListsProvidersAndTools() async {
         await flow.load()
 
-        #expect(flow.providers?.count == 10)
+        #expect(flow.providers?.count == 12)
         #expect(flow.tools?.count == 4)
         #expect(flow.choice == nil)
         #expect(flow.account == nil)

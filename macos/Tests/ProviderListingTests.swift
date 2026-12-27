@@ -4,6 +4,7 @@ import Testing
 // Failure modes:
 // - A provider whose form misses a field it needs, or whose cost is described as another plan's
 // - A server of the user's own described as a company's
+// - A sign-in that says too little to complete it, or lets the user think an existing login is used
 // - A search that finds nothing for the name the user knows
 struct ProviderListingTests {
     @Test(arguments: [
@@ -46,6 +47,20 @@ struct ProviderListingTests {
     func test_keyRefusal_copilotToken_isOnlyForAClassicOne(token: String, isRefused: Bool) {
         #expect((ProviderListing.fixture("copilot").apiKey?.refusal(of: token) != nil) == isRefused)
         #expect(ProviderListing.fixture("claude").apiKey?.refusal(of: token) == nil)
+    }
+
+    @Test(arguments: [
+        ("copilot", "GitHub Copilot’s own sign-in opens in Terminal and your browser. Your credentials"),
+        ("qoder", "Qoder’s own sign-in opens in Terminal and your browser. This login is only for Codex Bridge, so sign in here even if you already use Qoder in Terminal. Your credentials"),
+        ("droid", "Droid opens in Terminal. Type /login to sign in, then close the window. This login is only for Codex Bridge"),
+    ])
+    func test_signInExplanation_eachKind_saysWhatToDo(id: String, expected: String) {
+        #expect(ProviderListing.fixture(id).signInExplanation.hasPrefix(expected))
+    }
+
+    @Test func test_warning_onlyAToolThatCanActAlone_hasOne() {
+        #expect(ProviderListing.fixture("droid").warning != nil)
+        #expect(ProviderListing.fixture("copilot").warning == nil)
     }
 
     @Test(arguments: [("", true), (" azure ", true), ("microsoft", true), ("groq", false)])

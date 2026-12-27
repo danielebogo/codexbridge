@@ -67,4 +67,6 @@
 - Treat "the request without the key failed" as inconclusive unless it was refused with 401 or 403. An outage proves nothing about a key, and a check that was skipped must stay visible on every later screen.
 - One permission answers one announced call. Consume it on the first decision and compare the tool it names.
 - A test that saves a credential must set the bridge home before it imports any module that reads it, or it writes to the real one.
+- An agent CLI has three doors besides its own tools: hooks, MCP servers and rules in the user's or the project's folder. Give it a settings folder and a working folder of the bridge's own, then watch each tool call it reports, because a flag that turns tools off can be ignored in ACP mode.
+- Run the real CLI with the exact launch arguments before trusting a stand-in, even signed out. It showed that Qoder writes to the global git ignore list and that Droid ignores its tool flags.
 - A sign-in open in Terminal outlives the app's wait, the window and the app itself. Save what it was opened for with the account, and never give its identifier or folder to another one.

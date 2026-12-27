@@ -5,6 +5,12 @@ enum BridgeProvider {
         "claude": "Claude Code",
         "grok": "Grok",
         "antigravity": "Google Antigravity",
-        "copilot": "GitHub Copilot"
+        "copilot": "GitHub Copilot",
+        "qoder": "Qoder",
+        "junie": "JetBrains Junie",
+        "bob": "IBM Bob",
+        "droid": "Factory Droid",
+        "augment": "Augment Code",
+        "devin": "Devin"
     ]
 }

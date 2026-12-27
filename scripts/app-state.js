@@ -58,8 +58,8 @@ function describeConnections(saved, models, problems) {
  * the fields its form needs. It holds no state, so it never depends on the configuration.
  */
 function describeProviders() {
-  return Object.entries(providerRegistry).map(([id, { label, method, billing, company = label, keyUrl, note, address, endpoints, modelNames, listsModels, apiKey, host }]) => ({
-    id, name: label, method, billing, company: company ?? undefined, keyUrl, note, endpoints, modelNames,
+  return Object.entries(providerRegistry).map(([id, { label, method, billing, company = label, keyUrl, note, warning, signInHint, bridgeLogin, address, endpoints, modelNames, listsModels, apiKey, host }]) => ({
+    id, name: label, method, billing, company: company ?? undefined, keyUrl, note, warning, signInHint, bridgeLogin, endpoints, modelNames,
     ...(address ? { address: { label: address.label, example: address.example, hint: address.hint } } : {}),
     ...(listsModels === false ? { listsModels } : {}),
     ...(apiKey ? { apiKey: Object.fromEntries(['accountName', 'billing', 'keyUrl', 'label', 'choice', 'signInChoice', 'hint', 'refusedPrefix', 'refusal'].map((key) => [key, apiKey[key]])) } : {}), // It can take a key instead of its sign-in.

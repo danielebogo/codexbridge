@@ -869,7 +869,7 @@ test('test_catalogs_accountsThatDoNotAnswer_sayWhetherSigningInHelps', async (t)
     { provider: 'claude', reason: 'signedOut' },
     { provider: 'grok', reason: 'signedOut' },
     { provider: 'antigravity', reason: 'notInstalled' },
-    { provider: 'copilot', reason: 'notInstalled' },
+    ...['copilot', 'qoder', 'junie', 'bob', 'droid', 'augment', 'devin'].map((provider) => ({ provider, reason: 'notInstalled' })),
     { provider: 'claude', connection: 'claude-work', reason: 'failed' },
   ]);
   assert.deepEqual((await read('claude-work')).problems, [{ provider: 'claude', connection: 'claude-work', reason: 'failed' }]);
@@ -892,9 +892,10 @@ test('test_tools_installedCommands_haveTheirPathAndVersion', async (t) => {
   const { stdout } = await run(process.execPath, [fileURLToPath(new URL('../scripts/app-state.js', import.meta.url)), 'tools'], { env: { ...f.options.env, HOME: f.directory } });
 
   assert.deepEqual(JSON.parse(stdout).tools, [
-    { provider: 'claude', path: path.join(f.bin, 'claude'), version: '2.1.348', multipleAccounts: true },
-    { provider: 'grok', path: path.join(f.bin, 'grok'), multipleAccounts: true },
-    { provider: 'antigravity', multipleAccounts: false },
-    { provider: 'copilot', multipleAccounts: true },
+    { provider: 'claude', command: 'claude', path: path.join(f.bin, 'claude'), version: '2.1.348', multipleAccounts: true },
+    { provider: 'grok', command: 'grok', path: path.join(f.bin, 'grok'), multipleAccounts: true },
+    { provider: 'antigravity', command: 'agy', multipleAccounts: false },
+    { provider: 'copilot', command: 'copilot', multipleAccounts: true },
+    ...Object.entries({ qoder: 'qodercli', junie: 'junie', bob: 'bob', droid: 'droid', augment: 'auggie', devin: 'devin' }).map(([provider, command]) => ({ provider, command, multipleAccounts: false })),
   ]);
 });

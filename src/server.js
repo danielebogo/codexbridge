@@ -161,7 +161,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
   const debugDump = config.debugDumpDir ? createDebugDumper(config.debugDumpDir) : null;
   const claudeSlugs = new Map(config.models.map((m) => [m.slug, m]));
   const routeIdentities = new Map(config.models.map((model) => [model.slug, routeIdentity(config, model)]));
-  let modelSnapshot = JSON.stringify({ models: config.models, claudePath: config.claudePath, grokPath: config.grokPath, agyPath: config.agyPath, copilotPath: config.copilotPath, connections: config.connections });
+  let modelSnapshot = JSON.stringify({ models: config.models, ...Object.fromEntries(Object.values(providerCommands).map((command) => [`${command}Path`, config[`${command}Path`]])), connections: config.connections });
   let warnedInvalidModels = false;
   function refreshModels() {
     if (initialConfig) return; // An explicitly supplied embedded/test configuration stays owned by its caller.
@@ -399,7 +399,7 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
     const threadId = requestThreadId(req.headers, body);
     const owner = parsed.marker ? nativeState.ownerThread(parsed.marker.sid) : null;
     const differentSessionOwner = Boolean(owner && threadId && owner !== threadId); // Compaction also uses inherited markers that are no longer the parent's latest turn.
-    if (!nativeFork && differentSessionOwner && !parsed.hasCompactionTrigger) parsed = parse(() => false); // Grok and Copilot have no fork operation: replay this fork into a new native session without mutating its parent.
+    if (!nativeFork && differentSessionOwner && !parsed.hasCompactionTrigger) parsed = parse(() => false); // These have no fork operation: replay this fork into a new native session without mutating its parent.
     parsed.threadId = threadId;
     const turnId = codexTurnId(req.headers, body);
     parsed.codexTurnId = typeof turnId === 'string' ? turnId : crypto.randomUUID();

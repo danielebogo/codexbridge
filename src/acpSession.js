@@ -21,16 +21,21 @@ export function offeredCodexTools(servers, label) {
   return new Set(names);
 }
 
+/** The choices of a session setting, which a CLI can present in groups. */
+export function sessionChoices(selector) {
+  return selector?.options?.flatMap((option) => option.options ?? [option]) ?? [];
+}
+
 /**
  * Chooses session settings in order and confirms them all, so a turn never runs on another model or effort.
- * The whole set is read again after each change, because the efforts depend on the model.
+ * The whole set is read again after each change, because the efforts depend on the model. Returns the last one.
  */
 export async function selectSessionOptions(rpc, sessionId, session, wanted, { label, advice }) {
   let selectors = session?.configOptions;
   const get = id => selectors?.find(option => option.id === id);
   for (const [id, value] of wanted) {
     const current = get(id);
-    if (!current?.options?.some(option => option.value === value)) {
+    if (!sessionChoices(current).some(option => option.value === value)) {
       throw new Error(`${label} does not offer ${id} "${value}". ${advice}`);
     }
     if (current.currentValue === value) continue;
@@ -40,4 +45,5 @@ export async function selectSessionOptions(rpc, sessionId, session, wanted, { la
   if (wanted.some(([id, value]) => get(id)?.currentValue !== value)) {
     throw new Error(`${label} did not confirm the requested ${wanted.map(([id]) => id.replaceAll('_', ' ')).join(', ')}. Update its CLI and retry.`);
   }
+  return selectors;
 }

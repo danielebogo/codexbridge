@@ -12,7 +12,8 @@ import { ResourceBudget } from './resourceBudget.js';
 import { nativeSearchDenials } from './searchScope.js';
 import { providerWorkspace, providerCommand } from './providerPrivacy.js';
 import { antigravityEnvironment, providerCommands, providerLabels } from './modelConfig.js';
-import { providerRegistry } from './providerRegistry.js';
+import { providerRegistry, signInCommand } from './providerRegistry.js';
+import { isAcpAgent } from './acpAgents.js';
 import { folderAccess } from './folderAccess.js';
 import { redactKey, redactSecrets } from './redact.js';
 import { consumedFromResponses } from './usageStore.js';
@@ -176,11 +177,10 @@ export async function runClaudeTurn({
   const label = provider === 'grok' ? 'Grok Build' : providerLabels[provider];
   const apiKey = accountKey(config);
   stream.key = apiKey;
-  const { codexToolsOnly } = providerRegistry[provider];
-  const assistant = { grok: 'Grok', antigravity: 'Gemini', copilot: 'Copilot' }[provider];
+  const { codexToolsOnly, assistant } = providerRegistry[provider];
   const providerNote = (text) => provider === 'claude' ? text
     : text.replaceAll('Claude Code', label).replaceAll('Claude', assistant);
-  const workspace = providerWorkspace(parsed.cwd);
+  const workspace = providerWorkspace(parsed.cwd, { isolate: isAcpAgent(provider) });
   if (workspace.error) {
     stream.fail(workspace.error);
     return;
@@ -188,9 +188,8 @@ export async function runClaudeTurn({
   const caps = await claudeCapabilities(config.claudePath);
   if (!caps.ok) {
     const key = `${providerCommands[provider]}Path`;
-    const login = { claude: 'claude auth login', grok: 'grok login', antigravity: 'agy login', copilot: 'copilot login' }[provider];
     stream.textDelta(
-      `Couldn't start ${label} (\`${config[key]}\`). Check it's installed and logged in (\`${login}\`), then set \`${key}\` in ~/.codex-claude-bridge/config.json if it isn't on PATH.`,
+      `Couldn't start ${label} (\`${config[key]}\`). Check it's installed and logged in (\`${signInCommand(provider)}\`), then set \`${key}\` in ~/.codex-claude-bridge/config.json if it isn't on PATH.`,
     );
     stream.closeOpen('final_answer');
     stream.complete(usageObject(), { outcome: 'failed' });
@@ -292,7 +291,7 @@ export async function runClaudeTurn({
     const searchNote = process.platform === 'darwin'
       ? [
           workspace.isolated
-            ? 'The Codex project is in a protected folder. Your native working directory is an empty directory, unrelated to the project. Answer from the conversation whenever possible. Never inspect or modify the native working directory. For approved project operations use only the offered Codex tools with their original workspace, or ask for an attachment if unavailable.'
+            ? `${workspace.protectedProject ? 'The Codex project is in a protected folder. ' : ''}Your native working directory is an empty directory, unrelated to the project. Answer from the conversation whenever possible. Never inspect or modify the native working directory. For approved project operations use only the offered Codex tools with their original workspace, or ask for an attachment if unavailable.`
             : '',
           'Limit searches to the project. Never scan the whole disk, home directory, user profiles, or mounted volumes. Locate dependencies using project manifests and package resolution.',
           'For Desktop, Documents, Downloads, Pictures, Music, Movies, cloud storage or mounted volumes, name the exact file and operation first. Use Codex workspace tools, never native tools. Omit workdir for the current project and use explicit paths elsewhere. The bridge requests folder confirmation for protected workspace operations. If no confirmation is available, ask the user for the file and wait for their reply.',
@@ -312,7 +311,7 @@ export async function runClaudeTurn({
     // Calls Claude makes to Codex's tools; each waits here until Codex returns its result.
     const queuedCodexCalls = [];
     const nextCalls = process.platform === 'darwin'
-      ? folderAccess(workspace.isolated ? parsed.cwd : null, provider, parsed.threadId ? questionTool : null, {
+      ? folderAccess(workspace.protectedProject ? parsed.cwd : null, provider, parsed.threadId ? questionTool : null, {
           threadId: parsed.threadId, home: state.file && path.dirname(state.file), connection,
         })
       : queue => queue.splice(0);
@@ -726,14 +725,14 @@ function usageSoFar(ctx, outputTokens) {
 
 /** Whether the CLI's result says what the whole turn used, cache writes included. The others say only what they sent back. */
 function reportsWholeTurn(ctx) {
-  return ctx.provider === 'claude' || ctx.provider === 'copilot';
+  return ctx.provider === 'claude' || Boolean(providerRegistry[ctx.provider]?.reportsConversation);
 }
 
 /** The tokens a turn used, or null when they are unknown. `usage` is what Codex is told, which some CLIs report nothing beyond. */
 function turnConsumption(ctx, usage) {
   const u = ctx.provider === 'claude' ? ctx.result?.usage : ctx.result?.turnUsage;
-  // Copilot tells Codex the size of the conversation, which is not what the turn used.
-  if (!u) return ctx.provider === 'copilot' ? null : consumedFromResponses(usage);
+  // What these tell Codex is the size of the conversation, not what the turn used.
+  if (!u) return providerRegistry[ctx.provider]?.reportsConversation ? null : consumedFromResponses(usage);
   return { input: u.input_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 };
 }
 
@@ -865,7 +864,7 @@ export function handleEvent(ev, ctx, stream) {
 
 /** Runs Claude Code's /compact on a session (used when Codex asks to compact a Claude thread). */
 export async function compactSession({ config, sid, cwd, log, threadId, modelCfg, toolOutputs = [], fork = false }) {
-  const workspace = providerWorkspace(cwd);
+  const workspace = providerWorkspace(cwd, { isolate: isAcpAgent(config.nativeProvider) });
   if (workspace.error) return { ok: false, sessionId: null, error: workspace.error };
   const args = ['-p', '--resume', sid, ...(fork ? ['--fork-session'] : []), '--model', modelCfg.claudeModel, ...(modelCfg.speedArgs ?? []), '--output-format', 'json', ...(toolOutputs.length ? [] : ['/compact'])]; // Side chats can compact before their first ordinary turn; fork here too or the parent session is changed and reassigned.
   return new Promise((resolve) => {

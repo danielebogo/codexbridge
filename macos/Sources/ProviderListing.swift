@@ -105,6 +105,15 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
     /// What to know before sending prompts.
     var note: String?
 
+    /// What its tool could still do without Codex asking first, or nil when it acts only through Codex.
+    var warning: String?
+
+    /// What to type when the sign-in is a command inside the tool, or nil when it starts by itself.
+    var signInHint: String?
+
+    /// Whether the bridge keeps a login of its own for the tool, or nil when it uses the one the tool has.
+    var bridgeLogin: Bool?
+
     /// The addresses to choose from, or nil when there is only one.
     var endpoints: [Endpoint]?
 
@@ -153,6 +162,15 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
     /// Who pays for an account that uses an API key through the provider's tool, in words.
     var keyBillingSummary: String {
         apiKey?.billing == billing ? billingSummary(at: "") : "Per token, to your \(company ?? name) API account. Your plan is not used."
+    }
+
+    /// How to sign in to its tool, in words.
+    var signInExplanation: String {
+        [
+            signInHint ?? "\(name)’s own sign-in opens in Terminal and your browser.",
+            bridgeLogin == true ? "This login is only for Codex Bridge, so sign in here even if you already use \(name) in Terminal." : nil,
+            "Your credentials stay with the CLI. Codex Bridge never reads or stores them.",
+        ].compactMap { $0 }.joined(separator: " ")
     }
 
     /// Whether a search finds it, by name, company or identifier.
