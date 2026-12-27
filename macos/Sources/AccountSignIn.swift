@@ -8,13 +8,22 @@ final class AccountSignIn: ObservableObject {
     /// Accounts whose sign-in was opened and has not succeeded yet.
     @Published private(set) var waiting: Set<String> = []
 
-    /// The hosts each account's sign-in was opened for since the app started, with an empty one for the provider's own.
+    /// The host each account's sign-in was first opened for, or an empty one for the provider's own.
     ///
-    /// A Terminal window can finish long after the app stops waiting for it, so its host is kept until the app quits.
-    @Published private(set) var openedHosts: [String: Set<String>] = [:]
+    /// It never changes, even after the app quits: a Terminal window can finish at any later time, and an account
+    /// that signs out must sign in to the same server again.
+    @Published private(set) var hosts: [String: String] {
+        didSet { defaults.set(hosts, forKey: Self.hostsKey) }
+    }
 
     /// Why the last sign-in could not be opened.
     @Published private(set) var issue: String?
+
+    /// Where the hosts are saved.
+    private static let hostsKey = "signInHosts"
+
+    /// Keeps the hosts between launches.
+    private let defaults: UserDefaults
 
     /// Knows the command that signs in.
     private let bridge: BridgeController
@@ -40,6 +49,7 @@ final class AccountSignIn: ObservableObject {
         monitor: BridgeMonitor,
         interval: TimeInterval = 4,
         attempts: Int = 150,
+        defaults: UserDefaults = .standard,
         open: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) {
         self.bridge = bridge
@@ -47,13 +57,16 @@ final class AccountSignIn: ObservableObject {
         self.interval = interval
         self.attempts = attempts
         self.open = open
+        self.defaults = defaults
+        hosts = defaults.object(forKey: Self.hostsKey) as? [String: String] ?? [:]
     }
 
     /// Opens the sign-in and checks the account until it succeeds. Opening it again restarts the wait.
     ///
     /// An API account has no sign-in: nothing opens, and `issue` points to its key instead.
     ///
-    /// - Parameter host: Another server of the provider, for a tool that can sign in to one.
+    /// - Parameter host: Another server of the provider, for a tool that can sign in to one. An account that was
+    ///   opened before keeps its first one.
     func start(
         _ account: String,
         host: String? = nil
@@ -64,10 +77,11 @@ final class AccountSignIn: ObservableObject {
             issue = "\(connection.name) uses an API key, not a sign-in. Replace its key in Providers."
             return
         }
+        let server = hosts[account] ?? host ?? ""
         do {
             let command = bridge.signInCommand(
                 for: account,
-                host: host
+                host: server.isEmpty ? nil : server
             )
             let script = try TerminalCommand.write(
                 command.executable,
@@ -82,7 +96,7 @@ final class AccountSignIn: ObservableObject {
             issue = "Could not prepare the sign-in: \(error.localizedDescription)"
             return
         }
-        openedHosts[account, default: []].insert(host ?? "")
+        if hosts[account] == nil { hosts[account] = server }
         waiting.insert(account)
         checks[account] = Task { await wait(for: account) }
     }

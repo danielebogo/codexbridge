@@ -34,6 +34,7 @@ extension AppServices {
                 bridge: bridge,
                 monitor: monitor,
                 interval: 0.01,
+                defaults: defaults,
                 open: openTerminal
             ),
             usage: UsageMonitor(

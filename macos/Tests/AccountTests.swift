@@ -9,6 +9,7 @@ import Testing
 // - A check of one account that postpones the regular discovery, or runs beside it
 // - A failed check, or one that does not mention the account, that leaves it shown as connected
 // - An API account sent to a Terminal sign-in
+// - An account of another server that signs in again to the provider's own one, or after a restart to a third
 // - A balance read that ends after its account was removed, in Terminal or by a cancelled Add Provider
 // - A removal that closes another account the user opened meanwhile
 // - A removed account left selected in the Models filter
@@ -172,6 +173,34 @@ struct AccountTests {
 
         #expect(state == nil)
         #expect(bridge.receivedAccounts == [nil])
+    }
+
+    @Test func test_signIn_accountOfAnotherHost_keepsItAcrossSignInsAndLaunches() throws {
+        let defaults = MockUserDefaults()
+        var scripts: [String] = []
+        func signIn() -> AccountSignIn {
+            AccountSignIn(
+                bridge: services.bridge,
+                monitor: services.monitor,
+                defaults: defaults,
+                open: {
+                    scripts.append((try? String(contentsOf: $0, encoding: .utf8)) ?? "")
+                    try? FileManager.default.removeItem(at: $0)
+                    return true
+                }
+            )
+        }
+
+        let first = signIn()
+        first.start("copilot-acme", host: "acme.ghe.com")
+        first.start("copilot-acme")
+        first.stop("copilot-acme")
+        let relaunched = signIn()
+        relaunched.start("copilot-acme", host: "other.ghe.com")
+        relaunched.stop("copilot-acme")
+
+        #expect(scripts.count == 3)
+        #expect(scripts.allSatisfy { $0.contains("acme.ghe.com") && !$0.contains("other.ghe.com") })
     }
 
     @Test func test_summary_eachState_saysWhatToDo() throws {

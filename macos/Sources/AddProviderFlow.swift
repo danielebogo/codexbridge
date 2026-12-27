@@ -142,17 +142,16 @@ final class AddProviderFlow: ObservableObject {
     var canAddSeparateLogin: Bool { tool.map { $0.path != nil && $0.multipleAccounts } ?? false }
 
     /// Whether the account answered, so its models can be listed, and its login is for the host on screen.
-    var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false && !isLoginForAnotherHost }
+    var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false && !isLoginForAnotherHost && hostRefusal == nil }
 
     /// Whether the user typed a host that the account's login is not known to belong to.
     ///
     /// The tool does not say where its own login is signed in, so only an empty host uses that one. A login whose
     /// sign-in the app opened belongs to that host, even before it succeeds: its Terminal window can still finish.
     var isLoginForAnotherHost: Bool {
-        guard let host = choice?.host, !isUsingKey, let account else { return false }
-        let opened = signIn.openedHosts[account] ?? []
-        if opened.isEmpty { return signInHost != nil && monitor.accountStates[account] == .signedIn }
-        return Set(opened.map { Self.origin(of: $0.isEmpty ? host.example : $0) }) != [Self.origin(of: signInHost ?? host.example)]
+        guard choice?.host != nil, !isUsingKey, let account else { return false }
+        guard let opened = signIn.hosts[account] else { return !isBlank(apiBaseUrl) && monitor.accountStates[account] == .signedIn }
+        return opened != signInHost ?? ""
     }
 
     /// The models the connected account offers, with what API routes report about them.
@@ -236,7 +235,7 @@ final class AddProviderFlow: ObservableObject {
         guard !isUsingKey, let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
         account = tool.provider
         // A sign-in opened earlier, perhaps before the user changed the method, still binds this login to its host.
-        if let opened = signIn.openedHosts[tool.provider], opened.count == 1, let host = opened.first, choice?.host != nil { apiBaseUrl = host }
+        if let host = signIn.hosts[tool.provider], choice?.host != nil { apiBaseUrl = host }
         await checkAccount()
     }
 
@@ -342,10 +341,10 @@ final class AddProviderFlow: ObservableObject {
         )
     }
 
-    /// The server to sign in to, or nil for the provider's own.
+    /// The name of the server to sign in to, however it was typed, or nil for the provider's own.
     private var signInHost: String? {
-        guard choice?.host != nil, !isBlank(apiBaseUrl) else { return nil }
-        return apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let own = choice?.host?.example, let origin = Self.origin(of: apiBaseUrl) else { return nil }
+        return URLComponents(string: origin)?.host.flatMap { $0 == own ? nil : $0 }
     }
 
     /// Uses a tool installed in an unusual place.
