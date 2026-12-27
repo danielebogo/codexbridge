@@ -20,6 +20,7 @@ import Testing
 // - A key typed before the address, then sent to another server than the one confirmed
 // - A key called proved although the provider lists its models to anyone
 // - Deployments or an address chosen on screen that do not reach the bridge
+// - A key typed for Claude that signs in to a plan, or an account created for one that stays after choosing the other
 // - A login checked here and never added, whose models stay offered after a cancel
 @MainActor
 struct AddProviderFlowTests {
@@ -304,6 +305,65 @@ struct AddProviderFlowTests {
 
         #expect(fixture.accountCommands == [["add", "custom", "Lab", "https://api.example.com/v1"]])
         #expect(flow.account == "custom-lab")
+    }
+
+    @Test func test_connect_claudeWithAKey_addsAnAccountApartFromItsLogin() async {
+        await flow.load()
+        await flow.choose(.fixture("claude"))
+
+        await flow.connect(withKey: true)
+        #expect(flow.accountName == "Claude API")
+        #expect(flow.missingDetail == "Enter the API key first.")
+        flow.apiKey = "sk-ant-test-key"
+        await flow.connectApi()
+
+        #expect(fixture.accountCommands == [["add", "claude", "Claude API", "--api-key"]])
+        #expect(fixture.inputs == ["sk-ant-test-key"])
+        #expect(flow.isConnected)
+    }
+
+    @Test func test_connect_backToTheSubscription_removesTheKeyedAccount() async {
+        await flow.load()
+        await flow.choose(.fixture("claude"))
+        await flow.connect(withKey: true)
+        flow.accountName = "Paid"
+        flow.apiKey = "sk-ant-test-key"
+        await flow.connectApi()
+
+        await flow.connect(withKey: false)
+
+        #expect(fixture.accountCommands.last == ["remove", "claude-paid"])
+        #expect(flow.apiKey.isEmpty)
+        #expect(!flow.isUsingKey)
+        #expect(!flow.canConnectApi)
+    }
+
+    @Test func test_connect_providerWithoutAKey_staysWithItsLogin() async {
+        await flow.load()
+        await flow.choose(.fixture("antigravity"))
+
+        await flow.connect(withKey: true)
+
+        #expect(!flow.isUsingKey)
+    }
+
+    @Test func test_connect_beforeTheToolIsFound_waitsForIt() async {
+        await flow.choose(.fixture("claude"))
+
+        await flow.connect(withKey: true)
+
+        #expect(flow.missingDetail == "Looking for Claude Code…")
+    }
+
+    @Test func test_choose_anotherProviderAfterAKey_startsWithItsOwnWay() async {
+        await flow.load()
+        await flow.choose(.fixture("claude"))
+        await flow.connect(withKey: true)
+
+        await flow.choose(.fixture("antigravity"))
+
+        #expect(!flow.isUsingKey)
+        #expect(flow.accountName.isEmpty)
     }
 
     @Test func test_connectApi_testedAgain_replacesTheAccountItCreated() async {

@@ -10,7 +10,8 @@ struct ProviderListingTests {
         ("deepseek", "API key"),
         ("azure", "API key, endpoint, and deployments"),
         ("custom", "API key and address"),
-        ("claude", "Subscription, through its command-line tool"),
+        ("grok", "Subscription, through its command-line tool"),
+        ("claude", "Subscription or API key, through its command-line tool"),
     ])
     func test_requirement_eachKind_namesWhatTheFormAsks(id: String, expected: String) {
         #expect(ProviderListing.fixture(id).requirement == expected)
@@ -26,6 +27,14 @@ struct ProviderListingTests {
     ])
     func test_billingSummary_chosenAddress_saysWhoIsPaid(id: String, address: String, expected: String) {
         #expect(ProviderListing.fixture(id).billingSummary(at: address) == expected)
+    }
+
+    @Test func test_keyBillingSummary_claude_saysThePlanIsNotUsed() {
+        let claude = ProviderListing.fixture("claude")
+
+        #expect(claude.keyBillingSummary == "Per token, to your Anthropic API account. Your plan is not used.")
+        #expect(claude.billingSummary(at: "") == "Included in your Claude Code plan, within its limits")
+        #expect(claude.keyPage?.host == "platform.claude.com")
     }
 
     @Test(arguments: [("", true), (" azure ", true), ("microsoft", true), ("groq", false)])

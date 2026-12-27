@@ -32,6 +32,18 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
         var billing: String?
     }
 
+    /// The API key a command-line tool takes instead of a sign-in.
+    struct KeyOffer: Decodable, Equatable {
+        /// The name to suggest for an account that uses it.
+        let accountName: String
+
+        /// Who pays for it, such as `metered`.
+        let billing: String
+
+        /// Where the user gets a key.
+        let keyUrl: String
+    }
+
     /// The identifier of the provider reached at an address the user gives.
     static let customID = "custom"
 
@@ -65,6 +77,9 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
     /// The field for the models the user names, or nil when the provider lists them.
     var modelNames: Field?
 
+    /// The API key its tool also takes, or nil when it only signs in.
+    var apiKey: KeyOffer?
+
     /// Whether it runs through a signed-in command-line tool.
     var usesCommandLineTool: Bool { method == BridgeConnection.Method.cli.rawValue }
 
@@ -72,11 +87,11 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
     var isCustom: Bool { id == Self.customID }
 
     /// The page where the user gets a key.
-    var keyPage: URL? { keyUrl.flatMap(URL.init(string:)) }
+    var keyPage: URL? { (keyUrl ?? apiKey?.keyUrl).flatMap(URL.init(string:)) }
 
     /// What an account needs, in one line.
     var requirement: String {
-        if usesCommandLineTool { return "Subscription, through its command-line tool" }
+        if usesCommandLineTool { return "\(apiKey == nil ? "Subscription" : "Subscription or API key"), through its command-line tool" }
         // "Base URL" reads better as the address it is.
         let extra = [address?.label, modelNames?.label].compactMap { $0 == "Base URL" ? "address" : $0?.lowercased() }
         return (["API key"] + extra).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
@@ -94,6 +109,9 @@ struct ProviderListing: Decodable, Equatable, Identifiable {
         default: return "Per token, by \(company)"
         }
     }
+
+    /// Who pays for an account that uses an API key through the provider's tool, in words.
+    var keyBillingSummary: String { "Per token, to your \(company ?? name) API account. Your plan is not used." }
 
     /// Whether a search finds it, by name, company or identifier.
     func matches(_ search: String) -> Bool {

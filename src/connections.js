@@ -7,12 +7,17 @@ import path from 'node:path';
 import { BILLING_TYPES, providerForModel, providerRegistry } from './providerRegistry.js';
 
 const CONNECTION_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'baseUrl', 'models', 'billing', 'disabled', 'paused', 'removed']);
+const SETTINGS = new Set(['id', 'provider', 'name', 'configDir', 'auth', 'baseUrl', 'models', 'billing', 'disabled', 'paused', 'removed']);
 const LOGIN_SETTINGS = new Set(['id', 'provider', 'disabled', 'paused', 'removed']);
 
 /** Whether a connection is a provider's own login, which every CLI provider has without listing it. */
 export function isProviderLogin({ id, provider }) {
   return id === provider;
+}
+
+/** Whether a connection reaches its provider with an API key, over HTTP or through a CLI. */
+export function usesApiKey({ baseUrl }) {
+  return Boolean(baseUrl); // A key is always bound to an address, and a sign-in never has one.
 }
 
 export function isConnectionId(value) {
@@ -27,6 +32,14 @@ function accountDirectory(entry, provider, fail) {
   if (!provider.accountVariable) fail(`${provider.label} does not support more than one account`);
   if (typeof entry.configDir !== 'string' || !path.isAbsolute(entry.configDir)) fail('configDir must be an absolute path to a separate CLI login directory');
   return path.resolve(entry.configDir);
+}
+
+/** How a CLI account signs in: `apiKey`, or undefined for the CLI's own sign-in. */
+function authentication(entry, provider, fail) {
+  if (entry.auth === undefined) return undefined;
+  if (provider.method !== 'cli' || !provider.apiKey) fail(`auth cannot be set for ${provider.label}`);
+  if (entry.auth !== 'apiKey') fail('auth must be apiKey, or left out for the CLI sign-in');
+  return entry.auth;
 }
 
 function endpoint(entry, provider, fail) {
@@ -64,13 +77,15 @@ function parseConnection(entry) {
   if (entry.billing !== undefined && !BILLING_TYPES.includes(entry.billing)) fail(`billing must be one of ${BILLING_TYPES.join(', ')}`);
   for (const key of ['disabled', 'paused', 'removed']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') fail(`${key} must be a boolean`);
   const provider = providerRegistry[entry.provider];
-  const baseUrl = endpoint(entry, provider, fail);
+  const auth = authentication(entry, provider, fail);
+  const baseUrl = endpoint(entry, provider, fail) ?? (auth && provider.apiKey.baseUrl);
   return Object.freeze({
     id: entry.id,
     provider: entry.provider,
     name: isLogin ? provider.label : entry.name,
     method: provider.method,
-    billing: entry.billing ?? provider.endpoints?.find((choice) => choice.baseUrl === baseUrl)?.billing ?? provider.billing,
+    auth,
+    billing: entry.billing ?? (auth && provider.apiKey.billing) ?? provider.endpoints?.find((choice) => choice.baseUrl === baseUrl)?.billing ?? provider.billing,
     configDir: isLogin ? undefined : accountDirectory(entry, provider, fail),
     baseUrl,
     models: modelNames(entry, provider, fail),

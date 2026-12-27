@@ -35,6 +35,9 @@ final class AddProviderFlow: ObservableObject {
     /// The chosen provider, or nil until the user chooses one.
     @Published private(set) var choice: ProviderListing?
 
+    /// Whether a provider with a command-line tool connects with an API key instead of its subscription.
+    @Published private(set) var isUsingKey = false
+
     /// The address the user gives, or the one chosen among the provider's own. A change needs another test of the connection, and a key typed or sent for
     /// another server must be typed again: it is never sent to another server unasked.
     @Published var apiBaseUrl = "" {
@@ -122,7 +125,7 @@ final class AddProviderFlow: ObservableObject {
     var tool: ProviderTool? { tools?.first { $0.provider == provider } }
 
     /// Whether the chosen provider needs a test with an API key.
-    private var usesApi: Bool { choice.map { !$0.usesCommandLineTool } ?? false }
+    private var usesApi: Bool { choice.map { !$0.usesCommandLineTool || isUsingKey } ?? false }
 
     /// Whether the bridge already uses a provider's default login.
     func isAdded(_ provider: String) -> Bool {
@@ -149,6 +152,7 @@ final class AddProviderFlow: ObservableObject {
     /// What a test of the connection still needs, or nil when nothing is missing.
     var missingDetail: String? {
         guard let choice else { return nil }
+        if isUsingKey, tool?.path == nil { return tools == nil ? "Looking for \(choice.name)…" : "Install \(choice.name) first." }
         if isBlank(accountName) { return "Enter a name first." }
         if let address = choice.address, isBlank(apiBaseUrl) { return "Enter the \(address.label == "Base URL" ? address.label : address.label.lowercased()) first." }
         if apiKey.isEmpty { return "Enter the API key first." }
@@ -161,7 +165,22 @@ final class AddProviderFlow: ObservableObject {
     /// The key, the address and the model names belong to the provider they were typed for, so they are cleared. The
     /// choice stays when the account created for it could not be removed, and `issue` explains.
     func choose(_ listing: ProviderListing) async {
-        if isBusy || listing.id == choice?.id { return }
+        if listing.id != choice?.id { await start(with: listing, usingKey: false) }
+    }
+
+    /// Chooses between the subscription and the API key of a provider that takes both, and removes an account created
+    /// for the other one. The key on screen is cleared.
+    func connect(withKey isKey: Bool) async {
+        guard let choice, choice.apiKey != nil, isKey != isUsingKey else { return }
+        await start(with: choice, usingKey: isKey)
+    }
+
+    /// Clears what was typed for the previous choice and starts again with this one.
+    private func start(
+        with listing: ProviderListing,
+        usingKey isKey: Bool
+    ) async {
+        if isBusy { return }
         if let account { signIn.stop(account) }
         isBusy = true
         let discarded = await discardCreatedAccount()
@@ -172,6 +191,7 @@ final class AddProviderFlow: ObservableObject {
         if accountName.isEmpty || accountName == suggestedName { accountName = "" }
         account = nil
         choice = listing
+        isUsingKey = isKey
         suggestedName = suggestion(for: listing)
         if accountName.isEmpty { accountName = suggestedName ?? "" }
         apiKey = ""
@@ -184,16 +204,17 @@ final class AddProviderFlow: ObservableObject {
 
     /// The name offered for a new account: the provider's, numbered when an account already has it.
     ///
-    /// A custom API and a separate login of a tool get none, because only the user can tell them apart.
+    /// A custom API and a separate login of a tool get none, because only the user can tell them apart. A tool's key
+    /// gets the name its provider suggests.
     private func suggestion(for listing: ProviderListing) -> String? {
-        if listing.usesCommandLineTool || listing.isCustom { return nil }
+        guard let name = isUsingKey ? listing.apiKey?.accountName : listing.usesCommandLineTool || listing.isCustom ? nil : listing.name else { return nil }
         let used = Set(bridge.connections.map { $0.name.lowercased() })
-        return ([listing.name] + (2...99).map { "\(listing.name) \($0)" }).first { !used.contains($0.lowercased()) }
+        return ([name] + (2...99).map { "\(name) \($0)" }).first { !used.contains($0.lowercased()) }
     }
 
     /// Uses the login the chosen tool already has, unless the bridge has it or the tool is missing.
     private func useDefaultLogin() async {
-        guard let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
+        guard !isUsingKey, let tool, tool.path != nil, account == nil, createdAccount == nil, !isAdded(tool.provider) else { return }
         account = tool.provider
         await checkAccount()
     }
@@ -229,6 +250,7 @@ final class AddProviderFlow: ObservableObject {
                 name: accountName,
                 baseUrl: address.isEmpty ? nil : address,
                 modelNames: choice.modelNames == nil ? nil : modelNames,
+                isThroughTool: isUsingKey,
                 apiKey: apiKey
             )
         else {

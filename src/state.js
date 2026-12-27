@@ -7,6 +7,7 @@ import { BRIDGE_HOME } from './config.js';
 // - state.json, rewritten after Claude turns, so it stays small:
 //   - sessions[sid].lastTurnId: newest completed bridged turn, used to spot rollbacks/forks
 //   - sessions[sid].threadId / agentMessageIds: owning Codex chat and delivered agent messages
+//   - sessions[sid].spend: dollars Claude Code had counted for the session at its last turn
 //   - contextWindows[model]: real context window reported by Claude Code
 // - state.catalogs.json (beside state.json), rewritten only when a catalog actually changes:
 //   - keys[requestContextHash]: which catalog a client/account last received, for upstream outages
@@ -121,8 +122,21 @@ export class State {
       threadId: threadId || prev.threadId || null,
       agentMessageIds, // Only delivered IDs are retained; replayed cross-chat messages must not consume context again after a process or service restart.
       updatedAt: new Date().toISOString(),
+      ...(prev.spend === undefined ? {} : { spend: prev.spend }),
     };
     this.prune();
+    this.save();
+  }
+
+  /** What a session had spent in total at its last turn, or null when that is unknown. */
+  sessionSpend(sid) {
+    return this.data.sessions[sid]?.spend ?? null;
+  }
+
+  /** Records a session's total so far. The session must already have a recorded turn. */
+  recordSessionSpend(sid, total) {
+    if (!this.data.sessions[sid]) return;
+    this.data.sessions[sid].spend = total;
     this.save();
   }
 

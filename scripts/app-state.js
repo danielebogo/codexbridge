@@ -5,7 +5,7 @@ import path from 'node:path';
 import { discoverProviders, findTools } from './discover-models.js';
 import { configuredRoutePort, serviceStatus } from './doctor.js';
 import { readLocalAuth } from '../src/localAuth.js';
-import { connectionForModel, connectionsFromConfig, isProviderLogin } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig, isProviderLogin, usesApiKey } from '../src/connections.js';
 import { readCredential } from '../src/credentials.js';
 import { isModelSelectable, modelsFromConfig } from '../src/modelConfig.js';
 import { providerForModel, providerRegistry } from '../src/providerRegistry.js';
@@ -35,7 +35,7 @@ function readConfig() {
 
 /**
  * Lists the provider logins some model uses, then every saved connection. Login directories stay
- * out, and an API connection reports only whether its key is saved. A credentials file the bridge
+ * out, and one that uses an API key reports only whether it is saved. A credentials file the bridge
  * refuses to read is reported once, through `problems`.
  */
 function describeConnections(saved, models, problems) {
@@ -47,9 +47,9 @@ function describeConnections(saved, models, problems) {
   };
   return [...all.values()].filter((connection) => !connection.removed)
     .map((connection) => {
-      const { id, provider, name, method, billing, disabled, paused, models: modelNames } = connection;
+      const { id, provider, name, method, auth, billing, disabled, paused, models: modelNames } = connection;
       const { label, company = label } = providerRegistry[provider];
-      return { id, provider, providerName: label, company: company ?? undefined, name, method, billing, enabled: !disabled, paused, modelNames, ...(method === 'cli' ? {} : { hasKey: hasKey(connection) }) };
+      return { id, provider, providerName: label, company: company ?? undefined, name, method, auth, billing, enabled: !disabled, paused, modelNames, ...(usesApiKey(connection) ? { hasKey: hasKey(connection) } : {}) };
     });
 }
 
@@ -58,10 +58,11 @@ function describeConnections(saved, models, problems) {
  * the fields its form needs. It holds no state, so it never depends on the configuration.
  */
 function describeProviders() {
-  return Object.entries(providerRegistry).map(([id, { label, method, billing, company = label, keyUrl, note, address, endpoints, modelNames, listsModels }]) => ({
+  return Object.entries(providerRegistry).map(([id, { label, method, billing, company = label, keyUrl, note, address, endpoints, modelNames, listsModels, apiKey }]) => ({
     id, name: label, method, billing, company: company ?? undefined, keyUrl, note, endpoints, modelNames,
     ...(address ? { address: { label: address.label, example: address.example, hint: address.hint } } : {}),
     ...(listsModels === false ? { listsModels } : {}),
+    ...(apiKey ? { apiKey: { accountName: apiKey.accountName, billing: apiKey.billing, keyUrl: apiKey.keyUrl } } : {}), // It can take a key instead of its sign-in.
   }));
 }
 
@@ -173,7 +174,7 @@ try {
     const saved = connectionsFromConfig(config);
     const problems = {};
     const connections = describeConnections(saved, modelsFromConfig(config), problems)
-      .map(({ id, provider, method, billing, enabled, hasKey }) => ({ id, provider, method, billing, enabled, hasKey }));
+      .map(({ id, provider, method, auth, billing, enabled, hasKey }) => ({ id, provider, method, auth, billing, enabled, hasKey }));
     const models = modelsFromConfig(config).map((model) => ({ slug: model.slug, provider: providerForModel(model), connection: model.connection, visible: isModelSelectable({ connections: saved }, model) }));
     let diagnostics;
     try { diagnostics = await readDiagnostics(); } catch (error) { diagnostics = { running: null, error: redactLog(error.message, { home }) }; }

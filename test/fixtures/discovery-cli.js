@@ -26,7 +26,8 @@ let data = fixture[account] || fixture[process.argv[1]] || fixture[provider] || 
 // A launch after the release can answer differently from the one that was held.
 if (data.release && fs.existsSync(data.release)) data = { ...data, ...data.released };
 const hasClaudeOverrides = Object.keys(process.env).some((key) => key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_') || key === 'CLAUDE_CONFIG_DIR');
-const loggedIn = data.loggedIn !== false && (!data.shellOnly || hasClaudeOverrides);
+// An account that signs in with a key answers only when it receives that very key.
+const loggedIn = data.loggedIn !== false && (!data.shellOnly || hasClaudeOverrides) && (!data.needsApiKey || process.env.ANTHROPIC_API_KEY === data.needsApiKey);
 if (fixture.record) fs.appendFileSync(fixture.record, JSON.stringify({ provider, executable: process.argv[1], pid: process.pid, args: process.argv.slice(2), cwd: process.cwd(), apiKey: !!process.env.XAI_API_KEY, hasClaudeOverrides, ...(account ? { account } : {}) }) + '\n');
 if (data.fail) { process.stderr.write('private-token-do-not-print'); process.exit(1); }
 // Holds the answer until the test creates this file, to change the configuration during discovery.

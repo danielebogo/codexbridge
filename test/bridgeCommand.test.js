@@ -660,7 +660,57 @@ test('test_command_providers_listsWhatEachOneNeeds', async (t) => {
 
   const { stdout } = await f.run(['providers']);
 
-  assert.match(stdout, /^claude\tClaude Code\tits own sign-in$/m);
+  assert.match(stdout, /^claude\tClaude Code\tits own sign-in, or an API key$/m);
   assert.match(stdout, /^azure\tAzure OpenAI\tAPI key, endpoint, deployments$/m);
   assert.match(stdout, /^\tChina\thttps:\/\/api\.moonshot\.cn\/v1$/m);
+});
+
+test('test_command_accountAdd_claudeWithAnApiKey_keepsItsOwnDirectoryAndKey', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const added = await f.run(['account', 'add', 'claude', 'Claude API', '--api-key'], {}, undefined, apiKey);
+  const replaced = await f.run(['account', 'key', 'claude-claude-api'], {}, undefined, 'sk-test-replacement');
+  const signIn = await f.run(['sign-in', 'claude-claude-api']);
+
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(added.stdout, /^Account ID: claude-claude-api$/m);
+  assert.doesNotMatch(added.stdout, /sign-in/);
+  const [entry] = readConfig(f).connections;
+  assert.deepEqual(entry, { id: 'claude-claude-api', provider: 'claude', name: 'Claude API', auth: 'apiKey', configDir: path.join(f.bridgeHome, 'accounts', 'claude-claude-api') });
+  assert.equal(fs.statSync(entry.configDir).mode & 0o777, 0o700);
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.equal(savedKey(f, entry.id), 'sk-test-replacement');
+  assert.match(signIn.stderr, /Claude API uses an API key, not a sign-in/);
+  assert.doesNotMatch(fs.readFileSync(f.configFile, 'utf8') + added.stdout + added.stderr, new RegExp(apiKey));
+});
+
+test('test_command_accountRemove_claudeWithAnApiKey_deletesTheKeyAndKeepsItsId', async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+  await f.run(['account', 'add', 'claude', 'Claude API', '--api-key'], {}, undefined, apiKey);
+
+  const removed = await f.run(['account', 'remove', 'claude-claude-api']);
+  const again = await f.run(['account', 'remove', 'claude-claude-api']);
+
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.match(removed.stdout, /API key was deleted/);
+  assert.match(again.stdout, /already removed/);
+  assert.deepEqual(readConfig(f).connections.map(({ id, removed: isRemoved }) => [id, isRemoved]), [['claude-claude-api', true]]);
+  assert.doesNotMatch(fs.readFileSync(path.join(f.bridgeHome, 'credentials.json'), 'utf8'), new RegExp(apiKey));
+});
+
+for (const [name, args, message] of [
+  ['toolWithoutKeys', ['grok', 'Work', '--api-key'], /Grok does not take an API key/],
+  ['apiProvider', ['openrouter', 'Router', '--api-key'], /Leave out --api-key/],
+]) test(`test_command_accountAdd_apiKeyFlagFor_${name}_explainsAndSavesNothing`, async (t) => {
+  const f = fixture(t);
+  f.configure({ port: 18888, models: [] });
+
+  const result = await f.run(['account', 'add', ...args], {}, undefined, apiKey);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, message);
+  assert.equal(readConfig(f).connections, undefined);
+  assert.equal(fs.existsSync(path.join(f.bridgeHome, 'credentials.json')), false);
 });

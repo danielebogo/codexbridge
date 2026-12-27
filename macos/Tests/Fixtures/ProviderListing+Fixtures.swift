@@ -4,7 +4,8 @@ extension ProviderListing {
     /// The document `app-state.js providers` prints, cut down to one provider of each kind.
     static let reportFixture = #"""
     {"providers":[
-      {"id":"claude","name":"Claude Code","method":"cli","billing":"subscription","company":"Anthropic"},
+      {"id":"claude","name":"Claude Code","method":"cli","billing":"subscription","company":"Anthropic",
+       "apiKey":{"accountName":"Claude API","billing":"metered","keyUrl":"https://platform.claude.com/docs/en/get-api-key"}},
       {"id":"grok","name":"Grok","method":"cli","billing":"subscription","company":"xAI"},
       {"id":"antigravity","name":"Google Antigravity","method":"cli","billing":"subscription","company":"Google"},
       {"id":"azure","name":"Azure OpenAI","method":"api","billing":"metered","company":"Microsoft Azure","keyUrl":"https://ai.azure.com",

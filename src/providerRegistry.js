@@ -18,6 +18,8 @@ export const BILLING_TYPES = Object.freeze(['subscription', 'metered', 'credits'
  * - note: what the user should know before sending prompts.
  * - modelNames: the field for models each account names itself.
  * - listsModels: false when the API cannot list its models, so a chat proves the key.
+ * - apiKey: how a CLI provider also takes a key instead of a sign-in: the `accountName` to suggest, the
+ *   `variable` that passes the key, the `baseUrl` it is bound to, its `billing` and its `keyUrl`.
  * - signIn: arguments that open the CLI's own interactive sign-in.
  * - accountVariable: environment variable that points the CLI at a separate login directory.
  * - defaultEfforts: levels offered when the model's own list is unknown.
@@ -35,6 +37,10 @@ export const providerRegistry = Object.freeze({
       'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
       'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
     ]),
+    apiKey: Object.freeze({
+      accountName: 'Claude API', variable: 'ANTHROPIC_API_KEY', baseUrl: 'https://api.anthropic.com', billing: 'metered',
+      keyUrl: 'https://platform.claude.com/docs/en/get-api-key',
+    }),
     defaultEfforts: EFFORTS, nativeFork: true, inputModalities: Object.freeze(['text', 'image']),
   }),
   grok: Object.freeze({

@@ -684,7 +684,9 @@ export async function runClaudeTurn({
     for (const mu of Object.values(r?.modelUsage || {})) {
       if (mu?.contextWindow) state.setContextWindow(modelCfg.slug, mu.contextWindow);
     }
-    stream.complete(usageSoFar(ctx, r?.usage?.output_tokens), { consumed: turnConsumption(ctx) });
+    const consumed = turnConsumption(ctx);
+    if (consumed) consumed.cost = turnSpend(ctx, state, parsed.resume);
+    stream.complete(usageSoFar(ctx, r?.usage?.output_tokens), { consumed });
   });
 }
 
@@ -712,6 +714,20 @@ function turnConsumption(ctx) {
   const u = ctx.provider === 'claude' ? ctx.result?.usage : null;
   if (!u) return undefined;
   return { input: u.input_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 };
+}
+
+/**
+ * Dollars this turn added to its session, or undefined when they cannot be told. Claude Code reports a
+ * session's whole spending, so each turn is the difference from the last one. That includes any
+ * compaction or stopped turn in between, whose own total never reached the bridge.
+ */
+function turnSpend(ctx, state, resumed) {
+  const total = ctx.result?.total_cost_usd;
+  if (!ctx.sid || !Number.isFinite(total) || total < 0) return undefined;
+  // A fork has a new session ID, so what its parent had spent before it is unknown here.
+  const before = resumed ? state.sessionSpend(ctx.sid) : 0;
+  state.recordSessionSpend(ctx.sid, total);
+  return before === null || total < before ? undefined : total - before;
 }
 
 // Web search cards belong to the response that opened them, so close them before that response ends.

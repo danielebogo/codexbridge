@@ -1,4 +1,4 @@
-// API keys of HTTP connections, kept apart from config.json in a file only this user can read.
+// API keys of connections, kept apart from config.json in a file only this user can read.
 // Failure modes: a key other users can read, a half-written file, a key sent to an endpoint it
 // was not saved for, a key in a Time Machine backup, and a key quoted in an error message.
 //
@@ -18,7 +18,7 @@ function excludeFromBackup(file) {
 }
 
 function origin(connection) {
-  if (connection.method === 'cli' || !connection.baseUrl) throw new Error(`${connection.name ?? connection.id} does not use an API key.`);
+  if (!connection.baseUrl) throw new Error(`${connection.name ?? connection.id} does not use an API key.`);
   return new URL(connection.baseUrl).origin;
 }
 

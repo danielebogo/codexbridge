@@ -162,6 +162,7 @@ process.stdin.on('end', () => {
     session_id: sid,
     usage: { output_tokens: 55 },
     modelUsage: { 'claude-opus-5-5': { contextWindow: 1000000 } },
+    ...(process.env.FAKE_CLAUDE_TOTAL_COST ? { total_cost_usd: Number(process.env.FAKE_CLAUDE_TOTAL_COST) } : {}),
   });
 });
 

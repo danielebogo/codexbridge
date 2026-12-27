@@ -1,6 +1,8 @@
 // Provider dispatch reuses native process/tool lifecycle while keeping CLI protocols and durable sessions separate.
 import { acpAdapterPath, runClaudeTurn, compactSession, countActiveClaudeTurns, hasActiveClaudeTurns } from './claudeRunner.js';
-import { connectionForModel, connectionProblem } from './connections.js';
+import { BRIDGE_HOME } from './config.js';
+import { connectionForModel, connectionProblem, usesApiKey } from './connections.js';
+import { readCredential } from './credentials.js';
 import { fastModelForRoute } from './modelConfig.js';
 import { providerForModel, providerRegistry } from './providerRegistry.js';
 
@@ -21,24 +23,34 @@ export function connectionState(state, connection) {
     recordTurn: (sid, turnId, threadId, ids) => state.recordTurn(key(sid), turnId, threadId, ids),
     setContextWindow: (model, size) => state.setContextWindow(model, size),
     contextWindow: (model) => state.contextWindow(model),
+    sessionSpend: (sid) => state.sessionSpend(key(sid)),
+    recordSessionSpend: (sid, total) => state.recordSessionSpend(key(sid), total),
   };
 }
 
-/** Points a named account at its own login, without ambient credentials that would bill another one. */
-function accountEnvironment({ provider, configDir }) {
+/**
+ * Points a named account at its own login or key, without ambient credentials that would bill another
+ * one. Claude Code keeps the key from the commands, hooks and MCP servers it starts.
+ */
+function accountEnvironment(connection, credentialsDirectory) {
+  const { provider, configDir } = connection;
   if (!configDir) return {};
-  const { accountVariable, accountOverrides } = providerRegistry[provider];
-  return { ...Object.fromEntries(accountOverrides.map((key) => [key, undefined])), [accountVariable]: configDir };
+  const { accountVariable, accountOverrides, apiKey } = providerRegistry[provider];
+  const environment = { ...Object.fromEntries(accountOverrides.map((key) => [key, undefined])), [accountVariable]: configDir };
+  if (!usesApiKey(connection)) return environment;
+  const key = readCredential(credentialsDirectory, connection);
+  if (!key) throw new Error(`${connection.name} has no API key. Add it in Codex Bridge, then try again.`);
+  return { ...environment, [apiKey.variable]: key, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' };
 }
 
 /** Adapts only the executable, environment and model; auth, streaming and bounded admission remain shared. */
-export function nativeRuntime(config, modelCfg, serviceTier) {
+export function nativeRuntime(config, modelCfg, serviceTier, { credentialsDirectory = BRIDGE_HOME } = {}) {
   const connection = connectionForModel(config, modelCfg);
   const problem = connectionProblem(connection);
   if (problem) throw new Error(problem);
   if (connection.method !== 'cli') throw new Error(`${connection.name} runs on its API, not on a CLI.`);
   const { provider } = connection;
-  const account = accountEnvironment(connection);
+  const account = accountEnvironment(connection, credentialsDirectory);
   const model = modelCfg.model ?? modelCfg.claudeModel;
   if (typeof model !== 'string' || !model.trim()) throw new Error(`Missing native model for ${provider} route ${modelCfg.slug}.`);
   const fastModel = fastModelForRoute(config.models, modelCfg);
@@ -64,7 +76,9 @@ export function nativeRuntime(config, modelCfg, serviceTier) {
 }
 
 export function runNativeTurn({ nativeSlots, ...args }) {
-  const runtime = nativeRuntime(args.config, args.modelCfg, args.serviceTier);
+  let runtime;
+  // An account that cannot run, such as one without its key, must tell the chat instead of dropping its request.
+  try { runtime = nativeRuntime(args.config, args.modelCfg, args.serviceTier); } catch (error) { args.stream.fail(error.message); return Promise.resolve(); }
   const state = connectionState(args.state, runtime.config.nativeConnection);
   return nativeSlots.run(
     (nativeDone) => runClaudeTurn({ ...args, ...runtime, state, nativeDone }),
@@ -76,8 +90,10 @@ export function compactNativeSession({ nativeSlots, ...args }) {
   if (providerForModel(args.modelCfg) === 'grok' && args.fork) {
     return Promise.resolve({ ok: false, sessionId: null, error: 'Grok cannot compact a fork before its first message. Send a normal Grok message to create its separate session first.' });
   }
+  let runtime;
+  try { runtime = nativeRuntime(args.config, args.modelCfg, args.serviceTier); } catch (error) { return Promise.resolve({ ok: false, sessionId: null, error: error.message }); }
   return nativeSlots.run(
-    () => compactSession({ ...args, ...nativeRuntime(args.config, args.modelCfg, args.serviceTier) }),
+    () => compactSession({ ...args, ...runtime }),
     (error) => ({ ok: false, sessionId: null, error, code: 'server_error' }),
   );
 }

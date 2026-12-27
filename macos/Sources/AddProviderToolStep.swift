@@ -1,11 +1,7 @@
-import AppKit
 import SwiftUI
 
 /// Connects a provider through its command-line tool, with the login the tool has or a separate one.
 struct AddProviderToolStep: View {
-    /// Where the supported tools explain their installation.
-    private static let installationGuide = URL(string: "https://github.com/danielebogo/codexbridge#provider-discovery-and-optional-configuration")!
-
     /// The provider to connect.
     let listing: ProviderListing
 
@@ -20,8 +16,15 @@ struct AddProviderToolStep: View {
 
     var body: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 14) {
+            AddProviderKeyChoice(
+                listing: listing,
+                flow: flow
+            )
             AddProviderFormRow(label: "Runs through", hint: "Your credentials stay with the tool. Codex Bridge never reads or stores them.") {
-                runner
+                AddProviderToolCard(
+                    flow: flow,
+                    monitor: monitor
+                )
             }
             if let tool = flow.tool, tool.path != nil {
                 GridRow {
@@ -39,63 +42,6 @@ struct AddProviderToolStep: View {
                         .buttonStyle(.link)
                         .disabled(flow.isBusy)
                 }
-            }
-        }
-    }
-
-    /// The tool, or how to get it.
-    @ViewBuilder private var runner: some View {
-        if let tool = flow.tool {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 11) {
-                    ProviderLogo(
-                        provider: tool.provider,
-                        size: 28
-                    )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tool.name)
-                        if let location = tool.location {
-                            Text(location)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-                    Spacer()
-                    chip(tool)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 52)
-                .modifier(CardBackground())
-                HStack(spacing: 4) {
-                    if tool.path == nil { Link("Install it", destination: Self.installationGuide) }
-                    Text(tool.path == nil ? "or" : "Installed elsewhere?").foregroundStyle(.secondary)
-                    Button("choose a binary…", action: chooseBinary).buttonStyle(.link).disabled(flow.isBusy)
-                }
-                .font(.callout)
-            }
-        } else if flow.tools == nil {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Looking for its command-line tool…").foregroundStyle(.secondary)
-            }
-        } else {
-            Button("Look Again") { Task { await flow.loadTools() } }
-        }
-    }
-
-    /// The state of a tool's default login.
-    @ViewBuilder private func chip(_ tool: ProviderTool) -> some View {
-        if tool.path == nil {
-            StatusChip(text: "Not installed")
-        } else if flow.isAdded(tool.provider) {
-            StatusChip(text: "Added")
-        } else {
-            switch monitor.accountStates[tool.provider] {
-            case .signedIn: StatusChip(text: "Signed in", tint: .green)
-            case .signedOut: StatusChip(text: "Not signed in", tint: .orange)
-            default: EmptyView()
             }
         }
     }
@@ -171,17 +117,5 @@ struct AddProviderToolStep: View {
         }
         .padding(14)
         .modifier(CardBackground())
-    }
-
-    /// Asks for a tool installed in an unusual place.
-    private func chooseBinary() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose the claude, grok or agy command."
-        panel.prompt = "Choose"
-        panel.showsHiddenFiles = true
-        panel.canChooseDirectories = false
-        // The command's name tells which tool it is, and a link can have another one.
-        panel.resolvesAliases = false
-        if panel.runModal() == .OK, let file = panel.url { Task { await flow.locateTool(at: file) } }
     }
 }

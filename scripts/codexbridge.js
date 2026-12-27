@@ -26,6 +26,7 @@ const HELP = `Usage:
   codexbridge show <id>   Show one hidden model ID in the picker again
   codexbridge rename <id> <name>  Change a model's name in the picker, or restore it with ""
   codexbridge account add <claude|grok> <name>  Add a separate account with its own login
+  codexbridge account add claude <name> --api-key  Add a Claude account that pays per token, with its key on standard input
   codexbridge providers   List the providers an account can use, with what each one needs
   codexbridge account add <provider> <name> [address] [--models <id,id>]  Add an API account, with its key on standard input
   codexbridge account add custom <name> <url>  Add any OpenAI-compatible API, with its key on standard input
@@ -81,8 +82,8 @@ function readApiKey() {
 /** Lists every provider an account can be added for, and what its account needs. */
 function listProviders() {
   console.log('PROVIDER\tNAME\tNEEDS');
-  for (const [id, { label, method, address, endpoints, modelNames }] of Object.entries(providerRegistry)) {
-    const needs = method === 'cli' ? ['its own sign-in'] : ['API key', address?.label.toLowerCase(), modelNames?.label.toLowerCase()].filter(Boolean);
+  for (const [id, { label, method, apiKey, address, endpoints, modelNames }] of Object.entries(providerRegistry)) {
+    const needs = method === 'cli' ? ['its own sign-in', apiKey && 'or an API key'].filter(Boolean) : ['API key', address?.label.toLowerCase(), modelNames?.label.toLowerCase()].filter(Boolean);
     console.log([id, label, needs.join(', ')].join('\t'));
     for (const { name, baseUrl } of endpoints ?? []) console.log(`\t${name}\t${baseUrl}`);
   }
@@ -191,7 +192,7 @@ async function main() {
   if (command === 'sign-in') { process.exitCode = await signIn(configFile, args[0]); return; }
   if (command === 'locate') { await withConfigLock(configFile, () => locateTool(configFile, args[0])); return; }
   if (command === 'account') {
-    const apiKey = takesApiKey(args[0], args[1]) ? readApiKey() : undefined;
+    const apiKey = takesApiKey(args) ? readApiKey() : undefined;
     await withConfigLock(configFile, () => manageAccounts(configFile, args, apiKey));
     return;
   }

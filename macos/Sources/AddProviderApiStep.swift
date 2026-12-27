@@ -16,6 +16,10 @@ struct AddProviderApiStep: View {
 
     var body: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 14) {
+            AddProviderKeyChoice(
+                listing: listing,
+                flow: flow
+            )
             AddProviderFormRow(label: "Name", hint: "Shown in Settings and after this provider’s model names in Codex.") {
                 TextField("Name", text: $flow.accountName, prompt: Text(flow.suggestedName ?? "Studio vLLM"))
             }
@@ -63,8 +67,16 @@ struct AddProviderApiStep: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if flow.isUsingKey {
+                AddProviderFormRow(label: "Runs through") {
+                    AddProviderToolCard(
+                        flow: flow,
+                        monitor: monitor
+                    )
+                }
+            }
             AddProviderFormRow(label: "Billing", hint: listing.note) {
-                Text(listing.billingSummary(at: flow.apiBaseUrl))
+                Text(flow.isUsingKey ? listing.keyBillingSummary : listing.billingSummary(at: flow.apiBaseUrl))
             }
         }
         .textFieldStyle(.roundedBorder)

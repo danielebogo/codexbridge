@@ -47,6 +47,27 @@ export async function listsModelsToAnyone({ connection, timeoutMs = 15_000 }) {
   } catch { return false; }
 }
 
+/**
+ * Proves an Anthropic key by reading the first page of its model list, which starts no message. Claude
+ * Code lists its models without asking Anthropic, so its answer says nothing about the key. A refused
+ * key is marked `signedOut`.
+ */
+export async function verifyAnthropicKey({ connection, apiKey, timeoutMs = 15_000 }) {
+  const { name } = connection;
+  let response;
+  try {
+    response = await fetch(`${connection.baseUrl}/v1/models`, { headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+  } catch {
+    throw new Error(`Could not reach Anthropic for ${name}. Check the connection.`);
+  }
+  if (!response.ok) response.body?.cancel().catch(() => {});
+  if (response.status === 401 || response.status === 403) throw Object.assign(new Error(`${name} refused its API key. Replace the key in Codex Bridge.`), { signedOut: true });
+  if (!response.ok) throw new Error(`${name} could not check its API key (HTTP ${response.status}). Try again later.`);
+  let reply;
+  try { reply = await response.json(); } catch { reply = null; }
+  if (!Array.isArray(reply?.data)) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
+}
+
 /** The catalog entries that can work in Codex, as bridge models. */
 export function apiModelsFromCatalog(connection, entries) {
   const { name } = connection;

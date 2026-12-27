@@ -551,17 +551,19 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     ///
     /// - Parameter baseUrl: The address the user gave or chose, or nil for a provider with a single one.
     /// - Parameter modelNames: The models the user named, separated by commas, or nil when the provider lists them.
+    /// - Parameter isThroughTool: Whether the key is for the provider's command-line tool, which would otherwise sign in.
     /// - Returns: The new account's identifier, or nil when it was not created.
     func addApiAccount(
         provider: String,
         name: String,
         baseUrl: String?,
         modelNames: String? = nil,
+        isThroughTool: Bool = false,
         apiKey: String
     ) async -> String? {
         await runAccountAdd(
             title: "Adding provider",
-            arguments: [provider, name] + [baseUrl].compactMap { $0 } + (modelNames.map { ["--models", $0] } ?? []),
+            arguments: [provider, name] + [baseUrl].compactMap { $0 } + (modelNames.map { ["--models", $0] } ?? []) + (isThroughTool ? ["--api-key"] : []),
             input: Data(apiKey.utf8)
         )
     }

@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { connectionForModel, connectionsFromConfig, isProviderLogin, withConnectionState } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig, isProviderLogin, usesApiKey, withConnectionState } from '../src/connections.js';
 import { removeCredential, saveCredential } from '../src/credentials.js';
 import { modelsFromConfig, providerCommands } from '../src/modelConfig.js';
 import { providerRegistry } from '../src/providerRegistry.js';
@@ -22,9 +22,12 @@ export const ACCOUNT_ACTIONS = Object.freeze({ add: [2, 3, 4, 5], key: [1], mode
 /** Billing types whose turns cost money, which the monthly budget pauses. */
 const PAID_BILLING = new Set(['metered', 'credits']);
 
+/** Given after a CLI account's name, it makes the account use an API key instead of the CLI's sign-in. */
+const API_KEY_FLAG = '--api-key';
+
 /** Whether an account action needs an API key on standard input. */
-export function takesApiKey(action, provider) {
-  return action === 'key' || (action === 'add' && Object.hasOwn(providerRegistry, provider) && providerRegistry[provider].method !== 'cli');
+export function takesApiKey([action, provider, , ...options]) {
+  return action === 'key' || (action === 'add' && Object.hasOwn(providerRegistry, provider) && (providerRegistry[provider].method !== 'cli' || options.includes(API_KEY_FLAG)));
 }
 
 function readConfig(configFile) {
@@ -71,10 +74,13 @@ function addOptions(args) {
 }
 
 function addAccount(configFile, provider, givenName, options, apiKey) {
-  const { baseUrl, modelNames } = addOptions(options);
+  const isKeyed = options.includes(API_KEY_FLAG);
+  const { baseUrl, modelNames } = addOptions(options.filter((option) => option !== API_KEY_FLAG));
   const { config, connections, models } = readConfig(configFile);
   if (!Object.hasOwn(providerRegistry, provider)) throw new Error(`Codex Bridge does not know the provider ${JSON.stringify(provider)}. Run codexbridge providers for the list, or add it as custom with its address.`);
-  const { label, method, accountVariable, address, endpoints, modelNames: modelField } = providerRegistry[provider];
+  const { label, method, accountVariable, address, endpoints, modelNames: modelField, apiKey: keyOffer } = providerRegistry[provider];
+  if (isKeyed && method !== 'cli') throw new Error(`${label} always uses an API key. Leave out ${API_KEY_FLAG}.`);
+  if (isKeyed && !keyOffer) throw new Error(`${label} does not take an API key. It signs in with its CLI.`);
   if (method === 'cli' && !accountVariable) throw new Error(`${label} does not support more than one account.`);
   if (method === 'cli' && baseUrl !== undefined) throw new Error(`${label} signs in with its CLI and does not take an address.`);
   if (method !== 'cli' && !address && !endpoints && baseUrl !== undefined) throw new Error(`${label} uses its own address. Leave it out.`);
@@ -103,11 +109,12 @@ function addAccount(configFile, provider, givenName, options, apiKey) {
     console.log(`Account ID: ${id}`); // The app reads the new account from this line.
     return;
   }
-  const updated = { ...config, models, connections: [...config.connections ?? [], { id, provider, name, configDir }] };
-  connectionsFromConfig(updated);
+  const updated = { ...config, models, connections: [...config.connections ?? [], { id, provider, name, configDir, ...(isKeyed ? { auth: 'apiKey' } : {}) }] };
+  const connection = connectionsFromConfig(updated).at(-1);
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  writeModelConfig(configFile, updated);
-  console.log(`Added ${name}. Run codexbridge sign-in ${id}, then codexbridge add.`);
+  if (isKeyed) saveCredential(directory, connection, apiKey);
+  try { writeModelConfig(configFile, updated); } catch (error) { if (isKeyed) removeCredential(directory, id); throw error; }
+  console.log(isKeyed ? `Added ${name}. Run codexbridge add to discover its models.` : `Added ${name}. Run codexbridge sign-in ${id}, then codexbridge add.`);
   console.log(`Account ID: ${id}`);
 }
 
@@ -139,8 +146,8 @@ function deleteApiKey(configFile, account, done) {
 
 function removeAccount(configFile, id) {
   const { config, connections, models } = readConfig(configFile);
-  // Removing a removed API account again deletes a key that an earlier removal could not.
-  const retired = connections.find((connection) => connection.id === id && connection.removed && connection.method !== 'cli');
+  // Removing a removed account with a key again deletes a key that an earlier removal could not.
+  const retired = connections.find((connection) => connection.id === id && connection.removed && usesApiKey(connection));
   if (retired) {
     deleteApiKey(configFile, retired, `${retired.name} was already removed`);
     console.log(`${retired.name} was already removed. Its API key is deleted.`);
@@ -149,9 +156,9 @@ function removeAccount(configFile, id) {
   const account = findAccount(connections, id);
   const routes = models.filter((model) => connectionForModel({ connections }, model).id === id);
   let entries;
-  // An API account stays listed as removed, so its id never names another endpoint: the running
+  // An account with a key stays listed as removed, so its id never names another endpoint: the running
   // bridge, the usage record and old chats all know an account by its id.
-  if (account.method === 'cli' && !isProviderLogin(account) && !routes.length) {
+  if (!usesApiKey(account) && !isProviderLogin(account) && !routes.length) {
     // No chat can refer to it, so nothing has to explain where it went.
     entries = config.connections.filter((entry) => entry.id !== id);
     // An empty directory was never signed in to. Any other stays, because its login is the user's.
@@ -164,8 +171,8 @@ function removeAccount(configFile, id) {
   writeModelConfig(configFile, { ...config, models, connections: entries });
   // A removed account cannot be turned on again, so its key has no further use. It goes after
   // the account, so that a failed write never leaves an account without its key.
-  if (account.method !== 'cli') deleteApiKey(configFile, account, `Removed ${account.name}`);
-  const kept = account.method === 'cli' ? 'Its login stays in the CLI.' : 'Its API key was deleted.';
+  if (usesApiKey(account)) deleteApiKey(configFile, account, `Removed ${account.name}`);
+  const kept = usesApiKey(account) ? 'Its API key was deleted.' : 'Its login stays in the CLI.';
   console.log(`Removed ${account.name}. ${kept} Changes apply when Codex refreshes its model list.`);
 }
 
@@ -223,8 +230,9 @@ export function locateTool(configFile, file) {
  */
 export function signIn(configFile, id) {
   const { config, connections } = readConfig(configFile);
-  const { provider, configDir, method, name } = findAccount(connections, id, { removedLogin: true });
-  if (method !== 'cli') throw new Error(`${name} uses an API key, not a sign-in. Replace its key in Codex Bridge, or with codexbridge account key ${id}.`);
+  const account = findAccount(connections, id, { removedLogin: true });
+  const { provider, configDir, name } = account;
+  if (usesApiKey(account)) throw new Error(`${name} uses an API key, not a sign-in. Replace its key in Codex Bridge, or with codexbridge account key ${id}.`);
   const { label, signIn: args, accountVariable, accountOverrides = [] } = providerRegistry[provider];
   const executable = findExecutable(provider, config);
   if (!executable) throw new Error(`${label} CLI not found. Install it, then sign in again.`);

@@ -9,11 +9,11 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, withConnectionState } from '../src/connections.js';
+import { connectionForModel, connectionsFromConfig, isProviderLogin, routeSlug, usesApiKey, withConnectionState } from '../src/connections.js';
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
-import { apiModelsFromCatalog, listsModelsToAnyone, readApiCatalog, verifyApiKey } from '../src/apiModels.js';
+import { apiModelsFromCatalog, listsModelsToAnyone, readApiCatalog, verifyAnthropicKey, verifyApiKey } from '../src/apiModels.js';
 import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
@@ -79,6 +79,7 @@ async function probe(executable, args, options, onMessage, initial) {
       }
       const { provider, configDir } = options.connection ?? {};
       if (configDir) env[providerRegistry[provider].accountVariable] = configDir;
+      if (options.apiKey) Object.assign(env, { [providerRegistry[provider].apiKey.variable]: options.apiKey, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' });
       try { child = spawn(...providerCommand(executable, args), { cwd, env: options.agy ? antigravityEnvironment(env) : env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { return reject(new Error(unavailable)); }
       if (!child.pid) {
@@ -263,6 +264,15 @@ function modelsForConnection({ id, name }, models) {
   return models.map((model) => ({ ...model, slug: routeSlug(id, model.model), displayName: `${model.displayName} (${name})`, connection: id }));
 }
 
+/** The key saved for an account, or the warning and reason to report instead. */
+function savedKey(connection, options) {
+  try {
+    const apiKey = readCredential(options.credentialsDirectory, connection);
+    if (apiKey) return { apiKey };
+  } catch (error) { return { problem: { warning: error.message, reason: 'failed' } }; }
+  return { problem: { warning: `${connection.name} has no API key. Add it with codexbridge account key ${connection.id}.`, reason: 'signedOut' } };
+}
+
 /**
  * Reads an API account's catalog with the key saved in `options.credentialsDirectory`. With
  * `options.verifyKey`, an explicit check from the app, it also proves the key where the catalog
@@ -271,10 +281,8 @@ function modelsForConnection({ id, name }, models) {
  */
 async function discoverApiAccount(connection, options) {
   const source = { provider: connection.provider, connection };
-  let apiKey;
-  try { apiKey = readCredential(options.credentialsDirectory, connection); }
-  catch (error) { return { ...source, warning: error.message, reason: 'failed' }; }
-  if (!apiKey) return { ...source, warning: `${connection.name} has no API key. Add it with codexbridge account key ${connection.id}.`, reason: 'signedOut' };
+  const { apiKey, problem } = savedKey(connection, options);
+  if (problem) return { ...source, ...problem };
   const timeout = options.timeoutMs ? { timeoutMs: options.timeoutMs } : {};
   try {
     const named = connection.models?.map((id) => ({ id }));
@@ -310,8 +318,13 @@ export async function discoverProviders(config, options = {}) {
     const account = connection ? ` (${connection.name})` : '';
     const executable = findExecutable(provider, config, options);
     if (!executable) return { ...source, warning: `${LABELS[provider]}${account} CLI not found; skipped.`, reason: 'notInstalled' };
-    try { return { ...source, executable, models: await discoverProvider(provider, executable, { ...options, connection }) }; }
-    catch (error) { return { ...source, warning: `${error.message}${account}`, reason: error.signedOut ? 'signedOut' : 'failed' }; }
+    const { apiKey, problem } = connection && usesApiKey(connection) ? savedKey(connection, options) : {};
+    if (problem) return { ...source, ...problem };
+    try {
+      const models = await discoverProvider(provider, executable, { ...options, connection, apiKey });
+      if (apiKey && options.verifyKey) await verifyAnthropicKey({ connection, apiKey, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+      return { ...source, executable, models };
+    } catch (error) { return { ...source, warning: `${error.message}${account}`, reason: error.signedOut ? 'signedOut' : 'failed' }; }
   })]);
 }
 

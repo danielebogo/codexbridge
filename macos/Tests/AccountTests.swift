@@ -240,6 +240,24 @@ struct AccountTests {
         #expect(router.methodName == "API key")
     }
 
+    @Test func test_summary_toolWithAnApiKey_talksAboutItsKeyAndItsTool() {
+        let claude = BridgeConnection(
+            id: "claude-claude-api",
+            provider: "claude",
+            name: "Claude API",
+            method: "cli",
+            billing: "metered",
+            enabled: true,
+            hasKey: true,
+            auth: "apiKey"
+        )
+
+        #expect(claude.usesApiKey)
+        #expect(claude.knownMethod == .api)
+        #expect(claude.methodName == "API key, through Claude Code")
+        #expect(AccountSummary.login(of: claude) == "API key saved")
+    }
+
     @Test func test_checkAccount_failedAfterASuccessfulOne_isNoLongerSignedIn() async {
         #expect(await services.monitor.checkAccount("claude-work") == .signedIn)
         fixture.failingChecks = ["claude-work"]

@@ -1,11 +1,14 @@
 /// An account or endpoint the bridge can use, as printed by `app-state.js`.
 struct BridgeConnection: Decodable, Equatable, Identifiable {
-    /// How the bridge reaches a provider.
+    /// The value of `auth` for a command-line tool that uses an API key.
+    private static let apiKeyAuth = "apiKey"
+
+    /// How an account identifies itself to its provider.
     enum Method: String {
         /// A signed-in command-line tool.
         case cli
 
-        /// An HTTP endpoint, with an API key.
+        /// An API key, over HTTP or through a command-line tool.
         case api
     }
 
@@ -42,6 +45,9 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     /// The models the user named, where the provider does not list them.
     var modelNames: [String]?
 
+    /// How a command-line tool identifies itself when it does not sign in, or nil when it does and for older services.
+    var auth: String?
+
     /// Whether the user left it turned on.
     var isEnabled: Bool { enabled ?? true }
 
@@ -66,7 +72,7 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     }
 
     /// The method, or nil when this app does not know it.
-    var knownMethod: Method? { Method(rawValue: method) }
+    var knownMethod: Method? { auth == Self.apiKeyAuth ? .api : Method(rawValue: method) }
 
     /// Whether it reaches its provider with an API key rather than a signed-in tool.
     var usesApiKey: Bool { knownMethod == .api }
@@ -75,6 +81,7 @@ struct BridgeConnection: Decodable, Equatable, Identifiable {
     var methodName: String {
         switch knownMethod {
         case .cli: return "Command-line tool"
+        case .api where method == Method.cli.rawValue: return "API key, through \(BridgeProvider.names[provider] ?? provider)"
         case .api: return "API key"
         case nil: return method
         }

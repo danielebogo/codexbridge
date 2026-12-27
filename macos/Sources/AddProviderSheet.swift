@@ -91,7 +91,7 @@ struct AddProviderSheet: View {
         switch flow.step {
         case .provider: EmptyView()
         case .connect:
-            if let listing = flow.choice, listing.usesCommandLineTool {
+            if let listing = flow.choice, listing.usesCommandLineTool, !flow.isUsingKey {
                 AddProviderToolStep(
                     listing: listing,
                     flow: flow,
