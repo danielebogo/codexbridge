@@ -21,6 +21,7 @@ import Testing
 // - A key called proved although the provider lists its models to anyone
 // - Deployments or an address chosen on screen that do not reach the bridge
 // - A key typed for Claude that signs in to a plan, or an account created for one that stays after choosing the other
+// - A login of one host used for another one typed on screen
 // - A login checked here and never added, whose models stay offered after a cancel
 @MainActor
 struct AddProviderFlowTests {
@@ -577,6 +578,53 @@ struct AddProviderFlowTests {
         flow.apiBaseUrl = "https://api.other.example/v1"
 
         #expect(flow.apiKey.isEmpty)
+    }
+
+    @Test func test_host_typedForALoginThatAlreadyExists_needsASeparateLogin() async {
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        #expect(flow.isConnected)
+
+        flow.apiBaseUrl = "acme.ghe.com"
+
+        #expect(!flow.isConnected)
+        #expect(flow.isLoginForAnotherHost)
+        flow.apiBaseUrl = ""
+        #expect(flow.isConnected, "an empty host uses the login the tool has")
+    }
+
+    @Test func test_host_signedInHereAndThenChanged_needsAnotherLogin() async {
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        flow.apiBaseUrl = "acme.ghe.com"
+        flow.startSeparateLogin()
+        flow.accountName = "Acme"
+        await flow.createAccount()
+        await flow.checkAccount()
+        #expect(flow.isConnected)
+
+        flow.apiBaseUrl = "other.ghe.com"
+
+        #expect(!flow.isConnected)
+        flow.startSeparateLogin()
+        #expect(flow.account == nil)
+        await flow.createAccount()
+        await flow.checkAccount()
+        #expect(flow.isConnected)
+        #expect(fixture.accountCommands.map(\.first) == ["add", "remove", "add"])
+    }
+
+    @Test func test_host_signedInWithAnEmptyOne_isTheProvidersOwn() async {
+        await flow.load()
+        await flow.choose(.fixture("copilot"))
+        flow.startSeparateLogin()
+        flow.accountName = "Work"
+        await flow.createAccount()
+        await flow.checkAccount()
+
+        flow.apiBaseUrl = "github.com"
+
+        #expect(flow.isConnected)
     }
 
     @Test func test_cancel_loginCheckedButNotAdded_isForgotten() async {

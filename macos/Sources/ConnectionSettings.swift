@@ -142,7 +142,8 @@ struct ConnectionSettings: View {
                 Text(AccountSummary.text(
                     for: connection,
                     state: state,
-                    pausedModels: visible.count
+                    pausedModels: visible.count,
+                    isKeyUnproved: monitor.isKeyUnproved(of: connection.id)
                 ))
                 .font(.callout)
                 .foregroundStyle(connection.isEnabled && state == .signedOut ? .orange : .secondary)
@@ -190,8 +191,12 @@ struct ConnectionSettings: View {
                 Text("The bridge was busy. Try again.").foregroundStyle(.secondary)
             } else {
                 switch state {
+                case .signedIn where monitor.isKeyUnproved(of: connection.id):
+                    Label("Key not verified", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .help("The models are listed, but the key could not be checked. A wrong key would show only at your next message.")
                 case .signedIn: Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                case .signedOut: Label(connection.usesApiKey ? AccountSummary.text(for: connection, state: state, pausedModels: 0) : "Not signed in", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                case .signedOut: Label(connection.usesApiKey ? AccountSummary.text(for: connection, state: state, pausedModels: 0, isKeyUnproved: false) : "Not signed in", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 case .notInstalled: Label("Tool not found", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                 case .failed: Label("No answer. Check your connection and try again.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 case nil: EmptyView()

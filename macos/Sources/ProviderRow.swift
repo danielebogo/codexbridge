@@ -98,7 +98,8 @@ struct ProviderRow: View {
         let summary = AccountSummary.text(
             for: connection,
             state: state,
-            pausedModels: visible
+            pausedModels: visible,
+            isKeyUnproved: monitor.isKeyUnproved(of: connection.id)
         )
         guard let credit else { return summary }
         var parts = [summary]

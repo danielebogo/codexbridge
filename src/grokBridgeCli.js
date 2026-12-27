@@ -10,7 +10,7 @@ import { createProcessStopper, hasPendingProcessCleanup } from './processControl
 import { defaultBufferBudget } from './resourceBudget.js';
 import { offeredCodexTools } from './acpSession.js';
 import { antigravityToolName, configureAntigravity } from './antigravityAcp.js';
-import { configureCopilot, copilotArguments, copilotContext, copilotToolName } from './copilotAcp.js';
+import { configureCopilot, copilotArguments, copilotContext, copilotToolName, takeCopilotPermission } from './copilotAcp.js';
 import { GROK_STANDARD_MODEL, GROK_FAST_MODEL, antigravityEnvironment } from './modelConfig.js';
 
 // Leave room for UTF-8 decoding and the parsed JSON object in the adapter.
@@ -134,8 +134,7 @@ function permissionOutcome(params, options, sessionId) {
   if (antigravity) {
     allowed = allowed && Boolean(antigravityToolName(call, options.tools));
   } else if (copilot) {
-    // The request leaves out the server's name, so it must belong to a call already announced with it.
-    allowed = allowed && options.codexCalls.has(call.toolCallId);
+    allowed = allowed && takeCopilotPermission(call, options.codexCalls);
   } else if (allowed) {
     const codex = /^mcp__codex__[A-Za-z0-9_-]+$/.test(name);
     const readable = ['read', 'search'].includes(call.kind);
@@ -457,7 +456,8 @@ class ClaudeEvents {
       this.tools.add(toolCallId);
       this.retainedBytes += idBytes;
       const tool = toolDetails(antigravity ? update : { title, rawInput }, this.options);
-      if (copilot && copilotToolName({ title }, this.options.tools)) this.options.codexCalls.add(toolCallId);
+      const codexTool = copilot && copilotToolName({ title }, this.options.tools);
+      if (codexTool) this.options.codexCalls.set(toolCallId, codexTool.slice('mcp__codex__'.length));
       this.emit({ type: 'assistant', session_id: this.sessionId, message: { id: randomUUID(), role: 'assistant', content: [{ type: 'tool_use', id: toolCallId, ...tool }] } });
     } else if (update.sessionUpdate === 'usage_update') {
       if (copilot) { this.context = copilotContext(update) ?? this.context; return; }
@@ -558,7 +558,7 @@ async function run() {
     const prompt = await readPrompt(options);
     const servers = mcpServers(options);
     if (interrupted) throw new Error(`${provider} turn interrupted by ${interrupted}.`);
-    if (codexToolsOnly) { options.tools = offeredCodexTools(servers, provider); options.codexCalls = new Set(); }
+    if (codexToolsOnly) { options.tools = offeredCodexTools(servers, provider); options.codexCalls = new Map(); }
     const { command, env } = launchOptions(options, servers);
     child = spawn(...command, { cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'] });
     stopper = createProcessStopper(child, { graceMs: 500, killGraceMs: 500 });

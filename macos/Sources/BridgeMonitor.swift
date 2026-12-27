@@ -181,6 +181,11 @@ final class BridgeMonitor: ObservableObject {
         ) == nil ? nil : accountStates[account]
     }
 
+    /// Whether the last check listed an account's models without proving its key.
+    func isKeyUnproved(of account: String) -> Bool {
+        catalogs.first { $0.account == account }?.keyUnproved ?? false
+    }
+
     /// Drops what is known about an account the user removed.
     func forget(_ account: String) {
         if isDiscovering { forgottenDuringDiscovery.insert(account) }

@@ -37,6 +37,18 @@ process.stdin.on('end', () => {
   }
   if (log) fs.appendFileSync(log, JSON.stringify({ args, stdin, sid, cwd: process.cwd(), threadId: process.env.CODEX_THREAD_ID ?? null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasForbiddenValue: hasForbiddenValue(), pid: process.pid, grandchildPid }) + '\n');
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  // FAKE_CLAUDE_FAILURE ends any run with this message, where $KEY stands for the API key it was given.
+  if (process.env.FAKE_CLAUDE_FAILURE) {
+    const message = process.env.FAKE_CLAUDE_FAILURE.replaceAll('$KEY', process.env.ANTHROPIC_API_KEY);
+    if (process.env.FAKE_CLAUDE_SCENARIO === 'crash') {
+      process.stderr.write(`${message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    if (!args.includes('/compact')) out({ type: 'assistant', session_id: sid, message: { id: 'failure', content: [{ type: 'text', text: message }] } });
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: message, session_id: sid });
+    return;
+  }
 
   if (args.includes('/compact') || stdin.startsWith('/compact ')) {
     if (process.env.FAKE_CLAUDE_SCENARIO === 'hold-compact') {
@@ -160,7 +172,7 @@ process.stdin.on('end', () => {
     is_error: false,
     result: 'Done.',
     session_id: sid,
-    usage: { output_tokens: 55 },
+    ...(process.env.FAKE_CLAUDE_SCENARIO === 'no-usage' ? {} : { usage: { output_tokens: 55 } }),
     modelUsage: { 'claude-opus-5-5': { contextWindow: 1000000 } },
     ...(process.env.FAKE_CLAUDE_TOTAL_COST ? { total_cost_usd: Number(process.env.FAKE_CLAUDE_TOTAL_COST) } : {}),
   });

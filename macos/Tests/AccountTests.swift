@@ -180,7 +180,8 @@ struct AccountTests {
             AccountSummary.text(
                 for: work,
                 state: state,
-                pausedModels: paused
+                pausedModels: paused,
+                isKeyUnproved: false
             )
         }
 
@@ -206,7 +207,8 @@ struct AccountTests {
         let text = AccountSummary.text(
             for: router,
             state: .signedIn,
-            pausedModels: 0
+            pausedModels: 0,
+            isKeyUnproved: true
         )
 
         #expect(text == "Paused by the monthly budget · API key saved")
@@ -226,7 +228,8 @@ struct AccountTests {
             AccountSummary.text(
                 for: router,
                 state: state,
-                pausedModels: paused
+                pausedModels: paused,
+                isKeyUnproved: false
             )
         }
 
@@ -238,6 +241,40 @@ struct AccountTests {
         router.hasKey = false
         #expect(text(.signedOut) == "No API key")
         #expect(router.methodName == "API key")
+    }
+
+    @Test func test_summary_keyThatCouldNotBeProved_neverSaysConnected() {
+        let groq = BridgeConnection(
+            id: "groq-work",
+            provider: "groq",
+            name: "Work",
+            method: "api",
+            billing: "metered",
+            enabled: true,
+            hasKey: true
+        )
+
+        let text = AccountSummary.text(
+            for: groq,
+            state: .signedIn,
+            pausedModels: 0,
+            isKeyUnproved: true
+        )
+
+        #expect(text == "API key saved, not verified")
+    }
+
+    @Test func test_isKeyUnproved_afterACheck_followsTheLastAnswer() async throws {
+        fixture.connections = ["claude", "deepseek-deepseek"]
+        fixture.unprovedKeys = ["deepseek-deepseek"]
+        await services.bridge.refresh()
+
+        _ = await services.monitor.checkAccount("deepseek-deepseek")
+        #expect(services.monitor.isKeyUnproved(of: "deepseek-deepseek"))
+
+        fixture.unprovedKeys = []
+        _ = await services.monitor.checkAccount("deepseek-deepseek")
+        #expect(!services.monitor.isKeyUnproved(of: "deepseek-deepseek"))
     }
 
     @Test func test_summary_toolWithAnApiKey_talksAboutItsKeyAndItsTool() {

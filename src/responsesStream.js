@@ -262,14 +262,15 @@ export class ResponsesStream {
   }
 
   // endTurn=false tells Codex to run this response's tool calls and send their results back.
-  // consumed overrides the tokens counted from `usage`; null means the provider reports them with a later response.
-  complete(usage, { endTurn = true, consumed } = {}) {
+  // consumed overrides the tokens counted from `usage`; null means they are unknown. usageFollows leaves the
+  // counting to a later response of the same turn. outcome is 'failed' when the reply only explains a failure.
+  complete(usage, { endTurn = true, consumed = consumedFromResponses(usage), usageFollows = false, outcome = 'completed' } = {}) {
     this.closeOpen('final_answer');
     this.send('response.completed', {
       response: this.responseObject('completed', { usage, end_turn: endTurn }),
     });
-    if (consumed === null) this.usageReported = true;
-    else this.reportUsage('completed', consumed ?? consumedFromResponses(usage));
+    if (usageFollows) this.usageReported = true;
+    else this.reportUsage(outcome, consumed);
     this.end();
   }
 

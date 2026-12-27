@@ -70,9 +70,13 @@ test('test_responsesStream_endOfAResponse_reportsItsUsageOnce', () => {
   completed.complete(usageObject({ input: 120, cached: 20, output: 7 }));
   completed.end();
   const handedOver = new ResponsesStream(sink(), { model: 'test', onUsage });
-  handedOver.complete(usageObject(), { endTurn: false, consumed: null });
+  handedOver.complete(usageObject(), { endTurn: false, usageFollows: true });
   const reported = new ResponsesStream(sink(), { model: 'test', onUsage });
   reported.complete(usageObject({ input: 9 }), { consumed: { input: 5, cacheRead: 1, cacheWrite: 3, output: 2 } });
+  const unknown = new ResponsesStream(sink(), { model: 'test', onUsage });
+  unknown.complete(usageObject({ input: 3024 }), { consumed: null });
+  const explained = new ResponsesStream(sink(), { model: 'test', onUsage });
+  explained.complete(usageObject(), { outcome: 'failed' });
   const failed = new ResponsesStream(sink(), { model: 'test', onUsage });
   failed.fail('test error');
   const abandoned = new ResponsesStream(sink(), { model: 'test', onUsage });
@@ -81,6 +85,8 @@ test('test_responsesStream_endOfAResponse_reportsItsUsageOnce', () => {
   assert.deepEqual(reports, [
     ['completed', { input: 100, cacheRead: 20, cacheWrite: 0, output: 7 }],
     ['completed', { input: 5, cacheRead: 1, cacheWrite: 3, output: 2 }],
+    ['completed', null],
+    ['failed', null],
     ['failed', null],
     ['incomplete', null],
   ]);

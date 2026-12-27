@@ -3,6 +3,8 @@
 // - A missing or refused key reported as an outage, or the key appearing in the output
 // - An endpoint that is down reported as a sign-in problem
 // - A key called proved although the endpoint lists its models to anyone
+// - A key called proved because the request without it met an outage or a rate limit
+// - An account paused by the budget that still pays for the check of its key
 // - A catalog without names or context sizes that cannot be added
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -151,6 +153,22 @@ test('test_catalogs_listOpenToAnyone_reportsTheKeyAsUnproved', async (t) => {
 
   assert.equal(result.catalogs[0].keyUnproved, true);
   assert.deepEqual(f.requests.map(({ headers }) => headers.authorization), [`Bearer ${apiKey}`, undefined]);
+});
+
+for (const status of [429, 503]) test(`test_catalogs_checkWithoutTheKeyAnswering${status}_reportsTheKeyAsUnproved`, async (t) => {
+  const f = await fixture(t, (res, req) => json(req.headers.authorization ? 200 : status, catalog)(res));
+
+  const result = await f.catalogs('custom-lab');
+
+  assert.equal(result.catalogs[0].keyUnproved, true);
+});
+
+test('test_catalogs_checkWithoutTheKeyCutOff_reportsTheKeyAsUnproved', async (t) => {
+  const f = await fixture(t, (res, req) => (req.headers.authorization ? json(200, catalog)(res) : res.destroy()));
+
+  const result = await f.catalogs('custom-lab');
+
+  assert.equal(result.catalogs[0].keyUnproved, true);
 });
 
 test('test_catalogs_listThatNeedsTheKey_isItsProof', async (t) => {

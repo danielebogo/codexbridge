@@ -14,9 +14,17 @@ struct AddProviderModelStep: View {
         let models = query.isEmpty ? offered : offered.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.model.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 12) {
             Label {
-                Text("Connected. \(offered.count) model\(offered.count == 1 ? "" : "s") found. Pick the ones Codex should see. You can change this later in Models.")
+                Text("\(flow.isKeyUnproved ? "" : "Connected. ")\(offered.count) model\(offered.count == 1 ? "" : "s") found. Pick the ones Codex should see. You can change this later in Models.")
             } icon: {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(flow.isKeyUnproved ? Color.secondary : .green)
+            }
+            if flow.isKeyUnproved {
+                Label {
+                    Text("The key could not be checked. A wrong key would show only at your first message.")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
             if let note = flow.choice?.note {
                 Label {

@@ -188,7 +188,7 @@ final class BridgeControllerFixture {
     /// How the bridge reaches an account, by its provider.
     private func method(of account: String) -> String {
         switch owner(of: account) {
-        case "claude", "grok", "antigravity": return "cli"
+        case "claude", "grok", "antigravity", "copilot": return "cli"
         default: return "api"
         }
     }
@@ -198,7 +198,7 @@ final class BridgeControllerFixture {
         switch owner(of: account) {
         case "openrouter": return "credits"
         case "nim": return "free"
-        case "claude", "grok", "antigravity": return "subscription"
+        case "claude", "grok", "antigravity", "copilot": return "subscription"
         default: return "metered"
         }
     }

@@ -41,7 +41,7 @@ struct AddProviderToolStep: View {
             AddProviderFormRow(label: "Billing", hint: listing.note) {
                 Text(listing.billingSummary(at: ""))
             }
-            if flow.canAddSeparateLogin, flow.account == listing.id {
+            if flow.canAddSeparateLogin, flow.account == listing.id, !flow.isLoginForAnotherHost {
                 GridRow {
                     Color.clear.frame(width: 0, height: 0)
                     Button("Add another \(listing.name) login…", action: flow.startSeparateLogin)
@@ -70,6 +70,14 @@ struct AddProviderToolStep: View {
                     }
                 }
                 if let issue = signIn.issue { Text(issue).foregroundStyle(.orange) }
+            } else if flow.isLoginForAnotherHost {
+                card(
+                    "Add a login for this host",
+                    detail: "\(tool.name) is already signed in, perhaps to another host. To use that login, put the host back as it was. To use the host above, add a login of its own."
+                ) {
+                    Button("Add a Separate Login…", action: flow.startSeparateLogin)
+                        .disabled(flow.isBusy)
+                }
             } else if monitor.isDiscovering {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

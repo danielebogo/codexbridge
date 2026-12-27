@@ -104,7 +104,7 @@ struct AddProviderApiStep: View {
     @ViewBuilder private var result: some View {
         switch flow.account.flatMap({ monitor.accountStates[$0] }) {
         case .signedIn where flow.isKeyUnproved:
-            Label("\(modelCount) found, but this provider lists them to anyone. A wrong key would show only at your first message.", systemImage: "exclamationmark.triangle.fill")
+            Label("\(modelCount) found, but the key could not be checked. A wrong key would show only at your first message.", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         case .signedIn:

@@ -27,6 +27,16 @@ export function copilotToolName(call, tools) {
   return tools.has(name) ? `mcp__codex__${name}` : undefined;
 }
 
+/**
+ * Whether a permission request belongs to a Codex tool call already announced, which it uses up: `calls` maps
+ * each announced call to its tool. The request names the tool without its server, so its name alone proves nothing.
+ */
+export function takeCopilotPermission(call, calls) {
+  const announced = calls.get(call.toolCallId);
+  calls.delete(call.toolCallId);
+  return announced !== undefined && [announced, `${PREFIX}${announced}`].includes(call.title);
+}
+
 export function configureCopilot(rpc, sessionId, session, options) {
   return selectSessionOptions(rpc, sessionId, session, [
     ['model', options.model],

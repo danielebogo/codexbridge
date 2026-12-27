@@ -4,16 +4,19 @@ enum AccountSummary {
     ///
     /// - Parameter state: What the last check found, or nil before the first one.
     /// - Parameter pausedModels: Models Codex shows that cannot answer while nobody is signed in.
+    /// - Parameter isKeyUnproved: Whether the last check could list the models but not prove the key.
     static func text(
         for connection: BridgeConnection,
         state: AccountState?,
-        pausedModels: Int
+        pausedModels: Int,
+        isKeyUnproved: Bool
     ) -> String {
         if connection.isPaused { return "Paused by the monthly budget · \(login(of: connection))" }
         if !connection.isEnabled { return "Turned off · \(login(of: connection))" }
         let paused = pausedModels > 0 ? " · \(pausedModels) model\(pausedModels == 1 ? "" : "s") paused" : ""
         if connection.usesApiKey {
             switch state {
+            case .signedIn where isKeyUnproved: return "\(login(of: connection)), not verified"
             case .signedIn: return "Connected · \(login(of: connection))"
             case .signedOut: return "\(connection.hasKey == false ? "No API key" : "API key refused")\(paused)"
             case .notInstalled, .failed: return "Could not reach it · \(login(of: connection))"

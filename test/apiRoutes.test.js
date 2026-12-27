@@ -7,6 +7,8 @@
 // - A provider problem the app cannot see, or one that stays after the provider answers again
 // - An account paused by the budget that still runs turns
 // - A Claude account with an API key whose turns cost nothing, or the whole session again
+// - A Claude turn whose cost is lost because the CLI reported no tokens, or that failed and counts as completed
+// - An API key repeated by the CLI in an error, which would reach the chat and the log
 // - A CLI turn and an API turn at the same time that wait for each other or mix their keys and messages
 import { localAuth, securePath } from './fixtures/local-auth.js';
 import { test, before, after } from 'node:test';
@@ -30,7 +32,9 @@ const { localDay, readUsage } = await import('../src/usageStore.js');
 
 const apiKey = 'sk-test-0123456789abcdef';
 const claudeKey = 'sk-ant-test-0123456789abcdef';
+const copilotToken = 'github_pat_test0123456789';
 const fakeClaude = fileURLToPath(new URL('./fixtures/fake-claude.js', import.meta.url));
+const fakeCopilot = fileURLToPath(new URL('./fixtures/fake-copilot.js', import.meta.url));
 const claudeLog = path.join(tmp, 'claude.log');
 const shellTool = { type: 'function', name: 'exec_command', description: 'Run a command.', parameters: { type: 'object', properties: { cmd: { type: 'string' } } } };
 const userTurn = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
@@ -66,6 +70,7 @@ before(async () => {
       { id: 'custom-paused', provider: 'custom', name: 'Paused Lab', baseUrl, disabled: true, paused: true },
       { id: 'claude-api', provider: 'claude', name: 'Claude API', configDir: path.join(tmp, 'accounts/claude-api'), auth: 'apiKey' },
       { id: 'claude-empty', provider: 'claude', name: 'Claude Empty', configDir: path.join(tmp, 'accounts/claude-empty'), auth: 'apiKey' },
+      { id: 'copilot-token', provider: 'copilot', name: 'Copilot token', configDir: path.join(tmp, 'accounts/copilot-token'), auth: 'apiKey' },
     ],
     models: [
       { slug: 'lab--model', displayName: 'Lab Model', provider: 'custom', connection: 'custom-lab', model: 'vendor/model' },
@@ -76,12 +81,15 @@ before(async () => {
       { slug: 'claude-test', displayName: 'Claude Test', model: 'claude-test' },
       { slug: 'claude-api--test', displayName: 'Claude API Test', provider: 'claude', connection: 'claude-api', model: 'claude-test' },
       { slug: 'claude-empty--test', displayName: 'Claude Empty Test', provider: 'claude', connection: 'claude-empty', model: 'claude-test' },
+      { slug: 'copilot-token--test', displayName: 'Copilot Test', provider: 'copilot', connection: 'copilot-token', model: 'gpt-5.4' },
     ],
     claudePath: fakeClaude,
+    copilotPath: fakeCopilot,
   };
   saveCredential(tmp, { id: 'custom-lab', method: 'api', baseUrl }, apiKey, { exclude: () => {} });
   saveCredential(tmp, { id: 'custom-paused', method: 'api', baseUrl }, apiKey, { exclude: () => {} });
   saveCredential(tmp, { id: 'claude-api', baseUrl: 'https://api.anthropic.com' }, claudeKey, { exclude: () => {} });
+  saveCredential(tmp, { id: 'copilot-token', baseUrl: 'https://github.com' }, copilotToken, { exclude: () => {} });
   const config = { ...DEFAULTS, ...user, ...modelRoutesFromConfig(user, {}), localAuth, port: 0, upstream: 'http://127.0.0.1:9/backend-api/codex', keepAliveSeconds: 60, logLevel: 'error' };
   bridge = createBridge(config, new State(path.join(tmp, 'state.json')));
   bridge.server.listen(0, '127.0.0.1');
@@ -309,6 +317,75 @@ test('test_claudeApiKey_turnsOfOneSession_countOnlyWhatEachOneSpent', async (t) 
   const launches = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(launches.map(({ args, hasApiKey, configDir }) => [args.includes('--resume'), hasApiKey, configDir]), [false, true, true].map((isResumed) => [isResumed, true, path.join(tmp, 'accounts/claude-api')]));
   assert.ok(launches.every(({ args, stdin }) => !`${args.join(' ')}${stdin}`.includes(claudeKey)));
+});
+
+/** What the usage record holds for the Claude account with an API key. */
+async function claudeUsage() {
+  await bridge.usage.flush();
+  return readUsage(path.join(tmp, 'usage.json')).days[localDay(new Date())]['claude-api--test'];
+}
+
+test('test_claudeApiKey_costWithoutTokens_isStillCounted', async (t) => {
+  const names = ['FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_TOTAL_COST'];
+  Object.assign(process.env, { FAKE_CLAUDE_SCENARIO: 'no-usage', FAKE_CLAUDE_TOTAL_COST: '0.4' });
+  t.after(() => { for (const name of names) delete process.env[name]; });
+  const before = await claudeUsage();
+  const input = [userTurn('No usage')];
+  const turn = async () => (await postTurn({ model: 'claude-api--test', input, tools: [shellTool], stream: true })).find((event) => event.type === 'response.completed').response.output;
+
+  input.push(...await turn(), userTurn('Again'));
+  process.env.FAKE_CLAUDE_TOTAL_COST = '0.5';
+  await turn();
+
+  const after = await claudeUsage();
+  assert.deepEqual(['turns', 'withoutUsage', 'unpriced', 'failed'].map((key) => after[key] - before[key]), [2, 2, 0, 0]);
+  assert.equal(Number((after.cost - before.cost).toFixed(6)), 0.5);
+});
+
+for (const [name, scenario] of [['reply', 'tools'], ['crash', 'crash']]) test(`test_claudeApiKey_${name}QuotingTheKey_isRedactedAndCountedAsFailed`, async (t) => {
+  Object.assign(process.env, { FAKE_CLAUDE_FAILURE: 'Invalid API key: $KEY', FAKE_CLAUDE_SCENARIO: scenario });
+  t.after(() => { delete process.env.FAKE_CLAUDE_FAILURE; delete process.env.FAKE_CLAUDE_SCENARIO; });
+  const logged = [];
+  for (const method of ['log', 'error', 'warn']) t.mock.method(console, method, (...values) => logged.push(values.join(' ')));
+  const before = await claudeUsage();
+
+  const events = await postTurn({ model: 'claude-api--test', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+
+  const after = await claudeUsage();
+  assert.ok(events.some((event) => event.type === 'response.completed'), 'Codex keeps the explanation and the session');
+  assert.match(JSON.stringify(events), /Invalid API key: \[redacted\]/);
+  assert.match(logged.join('\n'), /Invalid API key: \[redacted\]/);
+  assert.equal(`${JSON.stringify(events)}${logged.join('\n')}`.includes(claudeKey), false);
+  assert.deepEqual([after.turns - before.turns, after.failed - before.failed], [1, 1]);
+});
+
+test('test_compact_errorQuotingTheKey_isRedactedInTheReplyAndTheLog', async (t) => {
+  const input = [userTurn('Hi')];
+  const first = await postTurn({ model: 'claude-api--test', input, tools: [shellTool], stream: true });
+  input.push(...first.find((event) => event.type === 'response.completed').response.output, { type: 'compaction_trigger' });
+  process.env.FAKE_CLAUDE_FAILURE = 'Invalid API key: $KEY';
+  t.after(() => { delete process.env.FAKE_CLAUDE_FAILURE; });
+  const logged = [];
+  t.mock.method(console, 'error', (...values) => logged.push(values.join(' ')));
+
+  const events = await postTurn({ model: 'claude-api--test', input, stream: true });
+
+  assert.match(events.find((event) => event.type === 'response.failed').response.error.message, /Invalid API key: \[redacted\]/);
+  assert.match(logged.join('\n'), /Invalid API key: \[redacted\]/);
+  assert.equal(`${JSON.stringify(events)}${logged.join('\n')}`.includes(claudeKey), false);
+});
+
+test('test_copilotToken_errorQuotingTheToken_isRedactedInTheChatAndTheLog', async (t) => {
+  process.env.FAKE_COPILOT = JSON.stringify({ failure: 'Bad credentials: $KEY' });
+  t.after(() => { delete process.env.FAKE_COPILOT; });
+  const logged = [];
+  t.mock.method(console, 'error', (...values) => logged.push(values.join(' ')));
+
+  const events = await postTurn({ model: 'copilot-token--test', input: [userTurn('Hi')], tools: [shellTool], stream: true });
+
+  assert.match(JSON.stringify(events), /Bad credentials: \[redacted\]/);
+  assert.match(logged.join('\n'), /Bad credentials: \[redacted\]/);
+  assert.equal(`${JSON.stringify(events)}${logged.join('\n')}`.includes(copilotToken), false);
 });
 
 test('test_claudeApiKey_missingKey_failsTheTurnWithoutStartingClaudeCode', async (t) => {

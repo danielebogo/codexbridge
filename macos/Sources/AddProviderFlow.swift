@@ -98,6 +98,9 @@ final class AddProviderFlow: ObservableObject {
     /// The name the flow offered for the chosen provider, or nil when only the user can name the account.
     private(set) var suggestedName: String?
 
+    /// The server of the sign-in opened here, or nil while the account uses the login its tool already has.
+    private var signedInServer: String?
+
     /// The account created here, until its models are added.
     private var createdAccount: String?
 
@@ -138,16 +141,26 @@ final class AddProviderFlow: ObservableObject {
     /// Whether the chosen tool can add a login apart from its default one.
     var canAddSeparateLogin: Bool { tool.map { $0.path != nil && $0.multipleAccounts } ?? false }
 
-    /// Whether the account answered, so its models can be listed.
-    var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false }
+    /// Whether the account answered, so its models can be listed, and its login is for the host on screen.
+    var isConnected: Bool { account.map { monitor.accountStates[$0] == .signedIn } ?? false && !isLoginForAnotherHost }
+
+    /// Whether the user typed a host that the account's login is not known to belong to.
+    ///
+    /// The tool does not say where its own login is signed in, so only an empty host uses that one. A login opened
+    /// here belongs to the host it was opened for.
+    var isLoginForAnotherHost: Bool {
+        guard let host = choice?.host, !isUsingKey, account != nil else { return false }
+        guard let signedInServer else { return signInHost != nil }
+        return Self.origin(of: signInHost ?? host.example) != signedInServer
+    }
 
     /// The models the connected account offers, with what API routes report about them.
     var offeredModels: [ModelCatalog.Entry] {
         monitor.catalogs.first { $0.account == account }?.models ?? []
     }
 
-    /// Whether the key could not be proved, because the provider lists its models to anyone.
-    var isKeyUnproved: Bool { monitor.catalogs.first { $0.account == account }?.keyUnproved ?? false }
+    /// Whether the key could not be proved, for example because the provider lists its models to anyone.
+    var isKeyUnproved: Bool { account.map(monitor.isKeyUnproved) ?? false }
 
     /// Whether the API step has what a test of the connection needs.
     var canConnectApi: Bool { usesApi && missingDetail == nil }
@@ -194,6 +207,7 @@ final class AddProviderFlow: ObservableObject {
         // A name the user typed stays. One the flow suggested belongs to the provider it was suggested for.
         if accountName.isEmpty || accountName == suggestedName { accountName = "" }
         account = nil
+        signedInServer = nil
         choice = listing
         isUsingKey = isKey
         suggestedName = suggestion(for: listing)
@@ -224,11 +238,14 @@ final class AddProviderFlow: ObservableObject {
     }
 
     /// Leaves the tool's default login alone and asks for the name of a separate one.
+    ///
+    /// A login created here for another host is left too, and removed before the next one is created.
     func startSeparateLogin() {
-        guard canAddSeparateLogin, !isBusy, createdAccount == nil else { return }
+        guard canAddSeparateLogin, !isBusy, createdAccount == nil || isLoginForAnotherHost else { return }
         if let account { signIn.stop(account) }
         forgetCheckedLogin()
         account = nil
+        signedInServer = nil
         issue = nil
         chosenModels = []
     }
@@ -311,10 +328,7 @@ final class AddProviderFlow: ObservableObject {
         }
         createdAccount = created
         account = created
-        signIn.start(
-            created,
-            host: signInHost
-        )
+        openSignIn()
     }
 
     /// Opens the sign-in of the account being connected.
@@ -324,6 +338,7 @@ final class AddProviderFlow: ObservableObject {
             account,
             host: signInHost
         )
+        if let host = choice?.host, signIn.waiting.contains(account) { signedInServer = Self.origin(of: signInHost ?? host.example) }
     }
 
     /// The server to sign in to, or nil for the provider's own.

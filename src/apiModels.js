@@ -36,14 +36,14 @@ export async function readApiCatalog({ connection, apiKey, timeoutMs = 15_000 })
 }
 
 /**
- * Whether an API lists its models to anyone, so that listing them says nothing about the key. Asked
- * without the key. A failure counts as no: the list with the key was already read.
+ * Whether an API refuses to list its models without a key, so that a list read with one proves it.
+ * Only a refusal counts: an outage, a rate limit or no answer says nothing about the key.
  */
-export async function listsModelsToAnyone({ connection, timeoutMs = 15_000 }) {
+export async function needsKeyToListModels({ connection, timeoutMs = 15_000 }) {
   try {
     const response = await fetch(`${connection.baseUrl}/models`, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
     response.body?.cancel().catch(() => {});
-    return response.ok;
+    return response.status === 401 || response.status === 403;
   } catch { return false; }
 }
 
@@ -65,7 +65,9 @@ export async function verifyAnthropicKey({ connection, apiKey, timeoutMs = 15_00
   if (!response.ok) throw new Error(`${name} could not check its API key (HTTP ${response.status}). Try again later.`);
   let reply;
   try { reply = await response.json(); } catch { reply = null; }
-  if (!Array.isArray(reply?.data)) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
+  // Anthropic always lists some models; anything else did not come from that endpoint.
+  const isList = isObject(reply) && reply.error === undefined && Array.isArray(reply.data) && reply.data.length > 0 && reply.data.every((entry) => typeof entry?.id === 'string');
+  if (!isList) throw new Error(`${name} sent a reply the bridge could not read while checking its API key. Try again later.`);
 }
 
 /** The catalog entries that can work in Codex, as bridge models. */
@@ -100,7 +102,7 @@ function isObject(value) {
  * account lists in `listed`, its catalog's IDs before any filter: the trial bills nothing but counts
  * the request. Other endpoints already refused a wrong key while listing, so they are not asked
  * again. A provider that cannot list its models gets the one-token chat too, for the first model the
- * account names. A refused key is marked `signedOut`; a reply without the provider's own shape fails.
+ * account names. An account paused by the budget sends no chat. A refused key is marked `signedOut`; a reply without the provider's own shape fails.
  *
  * Returns whether the key was proved here.
  */
@@ -111,7 +113,7 @@ export async function verifyApiKey({ connection, apiKey, listed, timeoutMs = 15_
   if (keyCheckPath) {
     // OpenRouter describes the key it was given; anything else did not come from that endpoint.
     request = { method: 'GET', path: keyCheckPath, accepts: (reply) => isObject(reply?.data) && typeof reply.data.label === 'string' && typeof reply.data.usage === 'number' };
-  } else if (keyCheckModels || listsModels === false) {
+  } else if ((keyCheckModels || listsModels === false) && !connection.paused) {
     // An unknown model is refused before the key is, so only a listed one can prove it.
     const model = keyCheckModels ? keyCheckModels.find((candidate) => listed.includes(candidate)) : listed[0];
     if (!model) throw new Error(`Could not check ${name}'s API key: it lists none of the models used for the check. Update Codex Bridge.`);

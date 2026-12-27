@@ -101,6 +101,9 @@ for (const [name, status, body, isSignedOut, message] of [
   ['refusedKey', 401, { error: { type: 'authentication_error', message: `invalid ${apiKey}` } }, true, /Claude API refused its API key/],
   ['outage', 529, {}, undefined, /could not check its API key \(HTTP 529\)/],
   ['otherReply', 200, { ok: true }, undefined, /could not read/],
+  ['errorSentAsSuccess', 200, { error: { message: `refused ${apiKey}` }, data: [{ id: 'claude-opus-5-5' }] }, undefined, /could not read/],
+  ['emptyList', 200, { data: [] }, undefined, /could not read/],
+  ['listWithoutModels', 200, { data: [null] }, undefined, /could not read/],
 ]) test(`test_verifyAnthropicKey_${name}_failsWithoutQuotingTheKey`, async (t) => {
   const server = await endpoint(t, status, body);
 
@@ -161,6 +164,15 @@ test('test_catalogs_claudeRefusedKey_reportsTheAccountSignedOut', async (t) => {
 
   assert.deepEqual(result.catalogs, []);
   assert.deepEqual(result.problems, [{ provider: 'claude', connection: 'claude-api', reason: 'signedOut' }]);
+});
+
+test('test_catalogs_everyAccount_checksTheClaudeKeyToo', async (t) => {
+  const f = claudeHome(t, { status: 401 });
+
+  const { catalogs, problems } = await f.state('catalogs');
+
+  assert.deepEqual(catalogs, [], "Claude Code's own list would call the refused key valid again");
+  assert.deepEqual(problems.find(({ connection }) => connection), { provider: 'claude', connection: 'claude-api', reason: 'signedOut' });
 });
 
 test('test_catalogs_claudeWithoutItsKey_neverStartsClaudeCode', async (t) => {

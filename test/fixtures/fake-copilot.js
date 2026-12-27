@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Stands in for `copilot --acp`, answering in the shapes observed on Copilot CLI 1.0.129.
-// FAKE_COPILOT: `record` file, `signedOut`, `token` it requires, `host` it requires, `stuck` selector, `refused` models.
+// FAKE_COPILOT: `record` file, `signedOut`, `token` it requires, `host` it requires, `stuck` selector, `refused` models,
+// `failure` message of every prompt, where $KEY stands for the token, and `noUsage` for a turn that reports none.
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -31,6 +32,8 @@ const cases = () => [
   { id: 'native', title: 'Run a command', asked: 'bash' },
   { id: 'unannounced', asked: 'read_probe' },
   { id: 'foreign', title: 'codex-read_probe', asked: 'read_probe', target: 'another-session' },
+  { id: 'offered', asked: 'read_probe' }, // The first call again, after its one permission.
+  { id: 'renamed', title: 'codex-read_probe', asked: 'bash' },
 ];
 const configOptions = () => [
   { id: 'mode', category: 'mode', currentValue: 'agent', options: [{ value: 'agent' }, { value: 'plan' }] },
@@ -67,6 +70,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     reply({ configOptions: configOptions() });
   } else if (method === 'session/prompt') {
+    if (setup.failure) { refuse(-32603, setup.failure.replaceAll('$KEY', process.env.COPILOT_GITHUB_TOKEN)); continue; }
     if (params.prompt.at(-1).text === 'permissions') {
       promptId = id;
       for (const [index, { id: toolCallId, title, asked, target = sessionId }] of cases().entries()) {
@@ -82,6 +86,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'usage_update', used: 3024, size: 922000 });
     text('world.');
     // The whole turn, over every request it made, with the cached tokens inside the input.
-    reply({ stopReason: 'end_turn', usage: { inputTokens: 200, outputTokens: 14, totalTokens: 214, cachedReadTokens: 80, cachedWriteTokens: 20 } });
+    reply({ stopReason: 'end_turn', ...(setup.noUsage ? {} : { usage: { inputTokens: 200, outputTokens: 14, totalTokens: 214, cachedReadTokens: 80, cachedWriteTokens: 20 } }) });
   } else refuse(-32601, 'Unknown method');
 }

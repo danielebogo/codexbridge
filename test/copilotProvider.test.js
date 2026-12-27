@@ -5,6 +5,9 @@
 // - A route that takes the place of Codex's own GPT model with the same name
 // - A model the organization turned off, or efforts guessed from another model
 // - A token sent to a host it was not saved for, or a classic token Copilot never accepts
+// - One permission used for a second action, or for another tool than the one announced
+// - A model offered although the CLI stayed on another one
+// - The size of the conversation counted as what a turn used, when Copilot reports no usage
 // - The tokens of a whole turn mistaken for the size of the conversation, which would compact it too early
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -92,7 +95,7 @@ test('test_turn_copilotPermission_isGivenOnceOnlyToAnOfferedCodexTool', async (t
   const result = await turn(t, { text: 'permissions', args: ['--dangerously-skip-permissions'] });
 
   assert.equal(result.code, 0, result.result?.result);
-  assert.deepEqual(result.record.filter((entry) => entry.result?.outcome).map((entry) => entry.result.outcome.optionId), ['allow_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once']);
+  assert.deepEqual(result.record.filter((entry) => entry.result?.outcome).map((entry) => entry.result.outcome.optionId), ['allow_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once', 'reject_once']);
   const calls = result.events.filter((event) => event.type === 'assistant').flatMap((event) => event.message.content).filter((block) => block.type === 'tool_use');
   assert.deepEqual(calls[0], { type: 'tool_use', id: 'offered', name: 'mcp__codex__read_probe', input: { cmd: 'ls' } });
 });
@@ -260,6 +263,14 @@ for (const [name, refused, expected, reason] of [
   assert.equal(problems[0]?.reason, reason);
 });
 
+test('test_catalogs_copilotModelNotSelected_isLeftOut', async (t) => {
+  const f = copilotHome(t, { setup: { stuck: 'model' } });
+
+  const { catalogs } = await f.state('catalogs', 'copilot');
+
+  assert.deepEqual(catalogs[0].models.map(({ model }) => model), ['auto']);
+});
+
 test('test_catalogs_copilotSignedOut_asksForASignIn', async (t) => {
   const f = copilotHome(t, { setup: { signedOut: true } });
 
@@ -337,11 +348,12 @@ test('test_providers_copilot_describesItsTwoWaysToConnect', async (t) => {
   assert.equal(providerRegistry.copilot.nativeFork, false);
 });
 
-test('test_bridge_copilotRoute_resumesReportsUsageAndReplaysASideChat', async (t) => {
+/** A bridge whose only route runs the stand-in for Copilot. */
+async function copilotBridge(t, setup = {}) {
   const directory = temporary(t);
   const record = path.join(directory, 'record.jsonl');
   const previous = process.env.FAKE_COPILOT;
-  process.env.FAKE_COPILOT = JSON.stringify({ record });
+  process.env.FAKE_COPILOT = JSON.stringify({ ...setup, record });
   const upstream = http.createServer((req, res) => { req.resume(); res.end(JSON.stringify({ models: [] })); });
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const state = new State(path.join(directory, 'state.json'));
@@ -368,6 +380,26 @@ test('test_bridge_copilotRoute_resumesReportsUsageAndReplaysASideChat', async (t
     assert.ok(done, text);
     return done.response;
   };
+  const usage = async () => {
+    await bridge.usage.flush();
+    return Object.values(Object.values(JSON.parse(fs.readFileSync(path.join(directory, 'usage.json'), 'utf8')).days)[0])[0];
+  };
+  return { send, message, side, state, model, usage, record };
+}
+
+test('test_bridge_copilotWithoutUsage_countsNoTokensForTheConversationsSize', async (t) => {
+  const { send, message, usage } = await copilotBridge(t, { noUsage: true });
+
+  const first = await send([message('start')]);
+  await send([...first.output, message('continue')]);
+
+  const { turns, withoutUsage, input } = await usage();
+  assert.deepEqual([turns, withoutUsage, input], [2, 2, 0]);
+  assert.equal(first.usage.input_tokens, 3024, 'Codex still compacts by the size of the conversation');
+});
+
+test('test_bridge_copilotRoute_resumesReportsUsageAndReplaysASideChat', async (t) => {
+  const { send, message, side, state, model, usage, record } = await copilotBridge(t);
   const marker = (response) => parseMarker(response.output.find((item) => item.encrypted_content)?.encrypted_content);
 
   const first = await send([message('start')]);
@@ -383,7 +415,5 @@ test('test_bridge_copilotRoute_resumesReportsUsageAndReplaysASideChat', async (t
   const { mcpServers } = JSON.parse(calls[0].argv[calls[0].argv.indexOf('--additional-mcp-config') + 1]);
   assert.deepEqual(Object.keys(mcpServers), ['codex']);
   assert.doesNotMatch(calls.find(({ method }) => method === 'session/prompt').params.prompt[0].text, /Claude|Grok|Gemini/);
-  await bridge.usage.flush();
-  const usage = JSON.parse(fs.readFileSync(path.join(directory, 'usage.json'), 'utf8'));
-  assert.match(JSON.stringify(usage), /"cacheRead":240/);
+  assert.equal((await usage()).cacheRead, 240);
 });

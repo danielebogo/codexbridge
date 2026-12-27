@@ -14,6 +14,8 @@ import { providerWorkspace, providerCommand } from './providerPrivacy.js';
 import { antigravityEnvironment, providerCommands, providerLabels } from './modelConfig.js';
 import { providerRegistry } from './providerRegistry.js';
 import { folderAccess } from './folderAccess.js';
+import { redactKey, redactSecrets } from './redact.js';
+import { consumedFromResponses } from './usageStore.js';
 import { createProcessStopper, closeStdioAfterExit, hasPendingProcessCleanup } from './processControl.js';
 import {
   CODEX_TOOLS_SERVER,
@@ -149,6 +151,11 @@ export function permissionArgs(mode) {
   return ['--permission-mode', mode];
 }
 
+/** The API key or token this account's CLI was given, or undefined when it uses its own sign-in. */
+function accountKey({ nativeProvider = 'claude', nativeEnvironment }) {
+  return nativeEnvironment?.[providerRegistry[nativeProvider].apiKey?.variable];
+}
+
 function claudeEnvironment(threadId) {
   const env = { ...process.env, CODEX_CLAUDE_BRIDGE: '1' };
   delete env.CODEX_THREAD_ID; // An isolated bridge can inherit its launcher's chat ID; never give that unrelated identity to a request.
@@ -184,7 +191,7 @@ export async function runClaudeTurn({
       `Couldn't start ${label} (\`${config[key]}\`). Check it's installed and logged in (\`${login}\`), then set \`${key}\` in ~/.codex-claude-bridge/config.json if it isn't on PATH.`,
     );
     stream.closeOpen('final_answer');
-    stream.complete(usageObject());
+    stream.complete(usageObject(), { outcome: 'failed' });
     return;
   }
 
@@ -404,6 +411,7 @@ export async function runClaudeTurn({
     child.stdin.on('error', () => {});
     child.stdin.end(`${JSON.stringify(userMessage)}\n`);
 
+    const key = accountKey(config);
     let stderr = '';
     child.stderr.on('data', (d) => {
       stderr += d;
@@ -476,8 +484,9 @@ export async function runClaudeTurn({
     };
 
     const rl = readline.createInterface({ input: child.stdout });
-    rl.on('line', (line) => {
-      if (!line.trim()) return;
+    rl.on('line', (printed) => {
+      if (!printed.trim()) return;
+      const line = redactKey(printed, key); // A CLI can quote the key in an error, which would reach the chat and the log.
       if (stream) return handleLine(line);
       if (!currentWait) return; // The cancelled process can still flush stdout before it exits.
       try {
@@ -640,7 +649,7 @@ export async function runClaudeTurn({
       log.info(`handed ${calls.map((call) => call.entry.name).join(', ')} to codex`);
       logLifecycle(log, 'handoff', { turn: nativeTurnId, thread: parsed.threadId, tools: calls.map((call) => call.entry.name).join(','), calls: calls.length });
       // The CLI's final result adds up the whole turn, including the part before this handoff.
-      stream.complete(usageSoFar(ctx), { endTurn: false, consumed: reportsWholeTurn(ctx) ? null : undefined });
+      stream.complete(usageSoFar(ctx), { endTurn: false, usageFollows: reportsWholeTurn(ctx) });
       stream = null;
       if (waiting.size) startWait(calls);
     }
@@ -673,7 +682,7 @@ export async function runClaudeTurn({
       stream.textDelta(`<proposed_plan>\n${ctx.plan.trim()}\n</proposed_plan>`);
     }
     if (!r || r.is_error) {
-      const reason = r?.result || r?.errors?.join?.('\n') || lastLines(stderr) || `${label} exited with code ${exitCode}`;
+      const reason = redactSecrets(String(r?.result || r?.errors?.join?.('\n') || lastLines(stderr) || `${label} exited with code ${exitCode}`), key);
       if (stream.hasOpenMessage()) stream.closeOpen('commentary');
       stream.textDelta(`**${label} stopped:** ${reason}`);
       log.error(`${provider} failed (code ${exitCode}): ${reason}`);
@@ -686,9 +695,11 @@ export async function runClaudeTurn({
     for (const mu of Object.values(r?.modelUsage || {})) {
       if (mu?.contextWindow) state.setContextWindow(modelCfg.slug, mu.contextWindow);
     }
-    const consumed = turnConsumption(ctx);
-    if (consumed) consumed.cost = turnSpend(ctx, state, parsed.resume);
-    stream.complete(usageSoFar(ctx, r?.usage?.output_tokens), { consumed });
+    const usage = usageSoFar(ctx, r?.usage?.output_tokens);
+    const tokens = turnConsumption(ctx, usage);
+    const cost = turnSpend(ctx, state, parsed.resume); // Known even when the CLI leaves the tokens out.
+    // A failed turn still completes the response, so that Codex keeps the explanation and the session.
+    stream.complete(usage, { consumed: cost === undefined ? tokens : { ...tokens, cost }, outcome: !r || r.is_error ? 'failed' : 'completed' });
   });
 }
 
@@ -716,9 +727,11 @@ function reportsWholeTurn(ctx) {
   return ctx.provider === 'claude' || ctx.provider === 'copilot';
 }
 
-function turnConsumption(ctx) {
+/** The tokens a turn used, or null when they are unknown. `usage` is what Codex is told, which some CLIs report nothing beyond. */
+function turnConsumption(ctx, usage) {
   const u = ctx.provider === 'claude' ? ctx.result?.usage : ctx.result?.turnUsage;
-  if (!u) return undefined;
+  // Copilot tells Codex the size of the conversation, which is not what the turn used.
+  if (!u) return ctx.provider === 'copilot' ? null : consumedFromResponses(usage);
   return { input: u.input_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 };
 }
 
@@ -897,7 +910,7 @@ export async function compactSession({ config, sid, cwd, log, threadId, modelCfg
       }
       const sessionId = result?.session_id;
       const ok = code === 0 && !result?.is_error && typeof sessionId === 'string' && sessionId.length > 0 && (!fork || sessionId !== sid); // Never fall back to the parent ID after a failed fork; that would recreate the ownership bug.
-      const error = ok ? null : result?.result || result?.errors?.join?.('\n') || lastLines(stderr) || `claude exited with code ${code}`;
+      const error = ok ? null : redactSecrets(String(result?.result || result?.errors?.join?.('\n') || lastLines(stderr) || `claude exited with code ${code}`), accountKey(config));
       if (!ok) log.error(`compact failed for ${sid} (code ${code}): ${error}`);
       resolve({ ok, sessionId: ok ? sessionId : null, error });
     };

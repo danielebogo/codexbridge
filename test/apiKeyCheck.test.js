@@ -4,6 +4,7 @@
 // - A reply that only looks like success, such as an error object or a login page sent with 200
 // - A check that spends more than one tiny request, repeats when models are added, or asks a model
 //   the account does not list, or skips one the account lists without tools
+// - A paid check sent for an account the monthly budget paused
 // - An endpoint that is down or answers oddly reported as a refused key
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -182,13 +183,13 @@ test('test_verifyApiKey_providerWithoutAFreeCheck_saysTheKeyIsNotProved', async 
 });
 
 /** A bridge home with one NVIDIA account, whose commands meet the fetch stub instead of NVIDIA. */
-function nimHome(t, { catalog, chatStatus = 200 } = {}) {
+function nimHome(t, { catalog, chatStatus = 200, connection = { id: 'nim-live', provider: 'nim', name: 'NVIDIA Live' } } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-key-check-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const bridge = path.join(home, '.codex-claude-bridge');
   fs.mkdirSync(bridge, { mode: 0o700 });
-  fs.writeFileSync(path.join(bridge, 'config.json'), JSON.stringify({ port: 18787, models: [], connections: [{ id: 'nim-live', provider: 'nim', name: 'NVIDIA Live' }] }));
-  saveCredential(bridge, { id: 'nim-live', method: 'api', baseUrl: providerRegistry.nim.baseUrl }, apiKey, { exclude: () => {} });
+  fs.writeFileSync(path.join(bridge, 'config.json'), JSON.stringify({ port: 18787, models: [], connections: [connection] }));
+  saveCredential(bridge, { id: connection.id, method: 'api', baseUrl: providerRegistry[connection.provider].baseUrl }, apiKey, { exclude: () => {} });
   const record = path.join(home, 'requests.jsonl');
   const env = {
     HOME: home, PATH: '', CODEX_CLAUDE_BRIDGE_HOME: bridge, FETCH_STUB_RECORD: record,
@@ -198,7 +199,7 @@ function nimHome(t, { catalog, chatStatus = 200 } = {}) {
   const preload = fileURLToPath(new URL('./fixtures/fetch-stub.js', import.meta.url));
   const script = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
   return {
-    catalogs: async () => JSON.parse((await run(process.execPath, ['--import', preload, script('app-state.js'), 'catalogs', 'nim-live'], { env })).stdout),
+    catalogs: async () => JSON.parse((await run(process.execPath, ['--import', preload, script('app-state.js'), 'catalogs', connection.id], { env })).stdout),
     add: (model) => run(process.execPath, ['--import', preload, script('codexbridge.js'), 'add', 'nim-live', model], { env }),
     requests: () => (fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
   };
@@ -212,6 +213,19 @@ test('test_catalogs_nimAccount_provesTheKeyWithOneChat', async (t) => {
   assert.deepEqual(result.catalogs.map(({ connection, models }) => [connection, models.map(({ model }) => model)]), [['nim-live', ['vendor/coder', checkModel]]]);
   assert.deepEqual(f.requests().map(({ method, path: route, model }) => [method, route, model]), [['GET', '/v1/models', undefined], ['POST', '/v1/chat/completions', checkModel]]);
   assert.ok(f.requests().every(({ authorization }) => authorization === `Bearer ${apiKey}`));
+});
+
+test('test_catalogs_pausedByTheBudget_sendsNoChatAndSaysTheKeyIsUnproved', async (t) => {
+  const paused = { disabled: true, paused: true };
+  const nim = nimHome(t, { connection: { id: 'nim-live', provider: 'nim', name: 'NVIDIA Live', ...paused } });
+  // The stub refuses this provider, so a chat would report a problem instead of the named model.
+  const nous = nimHome(t, { connection: { id: 'nous-live', provider: 'nous', name: 'Nous', models: ['hermes'], ...paused } });
+
+  const results = [await nim.catalogs(), await nous.catalogs()];
+
+  assert.deepEqual(results.map(({ problems }) => problems), [[], []]);
+  assert.deepEqual(results.map(({ catalogs }) => catalogs[0].keyUnproved), [true, true]);
+  assert.equal(nim.requests().some(({ method }) => method === 'POST'), false);
 });
 
 test('test_catalogs_nimRefusedKey_reportsTheAccountSignedOut', async (t) => {

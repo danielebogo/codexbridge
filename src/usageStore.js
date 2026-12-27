@@ -122,7 +122,7 @@ export function createUsageStore(home, { log, now = () => new Date() } = {}) {
 
   /**
    * Counts one request that ended. `outcome` is `completed`, `failed` or `incomplete`, and
-   * `consumed` the tokens it used, or null when the provider did not say.
+   * `consumed` the tokens it used, or null when the provider did not say. It can hold only a cost.
    */
   function record({ model, connection, outcome, consumed }) {
     try {
@@ -137,7 +137,7 @@ export function createUsageStore(home, { log, now = () => new Date() } = {}) {
       route.turns += 1;
       if (outcome === 'failed') route.failed += 1;
       else if (outcome === 'incomplete') route.incomplete += 1;
-      else if (!consumed) route.withoutUsage += 1;
+      else if (consumed?.input === undefined) route.withoutUsage += 1;
       if (consumed) {
         const tokens = { cost: consumed.cost };
         for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {

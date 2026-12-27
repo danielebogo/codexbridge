@@ -63,3 +63,7 @@
 - Track the submitted name separately from the live draft. Test external renames during focus and a user reverting the text while the previous save is in flight.
 - Test a tool call longer than any plausible default timeout against the real CLI before trusting an ACP or MCP integration. Copilot drops an MCP call after about three minutes unless the server configuration sets its own timeout, and the ACP form has no field for it.
 - Usage reported for a turn can add up several requests. Use the reported conversation size for context limits, and the turn total only for consumption.
+- A provider's CLI can repeat its credential in an error. Remove the account's key from everything the CLI prints before parsing it, and test chat, compaction and log with a sentinel key.
+- Treat "the request without the key failed" as inconclusive unless it was refused with 401 or 403. An outage proves nothing about a key, and a check that was skipped must stay visible on every later screen.
+- One permission answers one announced call. Consume it on the first decision and compare the tool it names.
+- A test that saves a credential must set the bridge home before it imports any module that reads it, or it writes to the real one.

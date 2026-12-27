@@ -13,7 +13,7 @@ import { connectionForModel, connectionsFromConfig, isProviderLogin, keyEnvironm
 import { providerRegistry } from '../src/providerRegistry.js';
 import { antigravityEnvironment, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
 import { protectedPath, providerCommand } from '../src/providerPrivacy.js';
-import { apiModelsFromCatalog, listsModelsToAnyone, readApiCatalog, verifyAnthropicKey, verifyApiKey } from '../src/apiModels.js';
+import { apiModelsFromCatalog, needsKeyToListModels, readApiCatalog, verifyAnthropicKey, verifyApiKey } from '../src/apiModels.js';
 import { readCredential } from '../src/credentials.js';
 import { withConfigLock } from './config-lock.js';
 
@@ -192,7 +192,7 @@ function antigravityModels(output) {
 /**
  * Copilot lists its models only in a new session, which it leaves out of its history without a prompt. The
  * efforts it reports belong to the session's model, so each model is selected in turn to read its own. One it
- * then refuses, as it does with Auto on some plans, is left out.
+ * then refuses, as it does with Auto on some plans, or does not switch to, is left out.
  */
 function copilotCatalog() {
   const models = [];
@@ -215,8 +215,9 @@ function copilotCatalog() {
     }
     const { modelId, name } = listed[position++];
     if (typeof modelId !== 'string' || !modelId.trim() || typeof name !== 'string' || !name.trim()) return finish(new Error('CLI returned an invalid model catalog.'));
-    const options = message.result?.configOptions?.find(({ id }) => id === 'reasoning_effort')?.options?.map(({ value }) => value) ?? [];
-    if (!message.error) models.push({ slug: modelId, displayName: name, provider: 'copilot', model: modelId, discovered: true, reasoningEfforts: EFFORTS.filter((effort) => options.includes(effort)) });
+    const selector = (id) => message.result?.configOptions?.find((option) => option.id === id);
+    const options = selector('reasoning_effort')?.options?.map(({ value }) => value) ?? [];
+    if (selector('model')?.currentValue === modelId) models.push({ slug: modelId, displayName: name, provider: 'copilot', model: modelId, discovered: true, reasoningEfforts: EFFORTS.filter((effort) => options.includes(effort)) });
     if (position < listed.length) return select(send);
     if (models.length) finish(null, models);
     else finish(new Error('CLI returned no selectable models.'));
@@ -315,7 +316,7 @@ function savedKey(connection, options) {
  * Reads an API account's catalog with the key saved in `options.credentialsDirectory`. With
  * `options.verifyKey`, an explicit check from the app, it also proves the key where the catalog
  * answers anyone; adding a model only reads the catalog. `keyUnproved` marks a key that no free
- * request could prove, because the list answers anyone. An account that names its own models offers those.
+ * request could prove, because the list answers anyone or the monthly budget paused the account. An account that names its own models offers those.
  */
 async function discoverApiAccount(connection, options) {
   const source = { provider: connection.provider, connection };
@@ -328,7 +329,7 @@ async function discoverApiAccount(connection, options) {
     // Named models need no list, so only an explicit check reads one, to prove the key.
     const listed = canList && (options.verifyKey || !named) ? await readApiCatalog({ connection, apiKey, ...timeout }) : named;
     const isProved = options.verifyKey && await verifyApiKey({ connection, apiKey, listed: listed.map((entry) => entry?.id), ...timeout });
-    const keyUnproved = options.verifyKey && !isProved && await listsModelsToAnyone({ connection, ...timeout });
+    const keyUnproved = options.verifyKey && !isProved && !(canList && await needsKeyToListModels({ connection, ...timeout }));
     return { ...source, models: apiModelsFromCatalog(connection, named ?? listed), ...(keyUnproved ? { keyUnproved } : {}) };
   } catch (error) { return { ...source, warning: error.message, reason: error.signedOut ? 'signedOut' : 'failed' }; }
 }
