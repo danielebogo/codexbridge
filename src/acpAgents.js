@@ -24,6 +24,7 @@ const proxy = { command: process.execPath, args: [fileURLToPath(new URL('./codex
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+const hasEnded = (status) => ['completed', 'failed'].includes(status);
 const shown = (name) => String(name).slice(0, 200);
 const without = (prefix, name) => (typeof name === 'string' && name.startsWith(prefix) ? name.slice(prefix.length) : undefined);
 
@@ -59,6 +60,7 @@ const DEVIN_TOOLS = [
  * - tool: the Codex tool a call names, or undefined for anything else.
  * - ownName: the identifier of any tool, where it is not `name`.
  * - titleIsName: the title is the only identifier of a tool, and not just a text to show.
+ * - leavesMarkOut: whether a message says nothing about whose tool it is, so that its title only repeats the call's.
  * - asksFirst: it asks for permission before it announces the call.
  * - internal: tools of its own that only find Codex's.
  * - refusesItself: the CLI refuses its own tools only after announcing them, so only a finished one ran.
@@ -95,7 +97,7 @@ const agents = Object.freeze({
     ],
     settings: { brave_mode: 'off' }, // It asks before every tool.
     tool: (call) => (call._meta?.is_mcp_tool_call === true && typeof call.title === 'string' ? call.title.replace(/^(?:mcp_+)?codex_+/, '') : undefined),
-    titleIsName: true,
+    titleIsName: true, leavesMarkOut: (call) => call._meta?.is_mcp_tool_call === undefined,
     compact: 'compress',
   },
   bob: {
@@ -239,13 +241,19 @@ export function agentLaunch(provider, { home, servers = [] }) {
   for (const [file, text] of Object.entries(agent.files?.(home) ?? {})) writePrivately(file, text);
   if (agent.sharedSettings) keepSettings(...agent.sharedSettings(home));
   const turnFolder = agent.turnFiles && fs.mkdtempSync(path.join(os.tmpdir(), 'ccb-agent-turn-'));
-  for (const [name, text] of Object.entries(agent.turnFiles?.({ servers }) ?? {})) writePrivately(path.join(turnFolder, name), text);
+  const close = () => { if (turnFolder) fs.rmSync(turnFolder, { recursive: true, force: true }); };
+  try {
+    for (const [name, text] of Object.entries(agent.turnFiles?.({ servers }) ?? {})) writePrivately(path.join(turnFolder, name), text);
+  } catch (error) {
+    close();
+    throw error;
+  }
   const connection = Object.fromEntries(servers.flatMap(({ env }) => env.map(({ name, value }) => [name, value])));
   return {
     args: agent.args({ home, servers, turnFolder }),
     servers: agent.takesServers ? servers : [],
     environment: (base) => ({ ...agentEnvironment(provider, home, base), ...connection }),
-    close: () => { if (turnFolder) fs.rmSync(turnFolder, { recursive: true, force: true }); },
+    close,
   };
 }
 
@@ -257,8 +265,8 @@ export function agentShell(provider, home, base) {
 
 /** What the adapter needs to know about an agent during a turn. */
 export function agentTraits(provider) {
-  const { toolNote, compact, hidesCompact = false, newSession = {}, mode } = agents[provider];
-  return { toolNote, compact, hidesCompact, newSession, hasMode: mode !== undefined };
+  const { toolNote, compact, hidesCompact = false, newSession = {} } = agents[provider];
+  return { toolNote, compact, hidesCompact, newSession };
 }
 
 /** The command that signs in to the login the bridge uses for an agent. */
@@ -268,7 +276,7 @@ export function agentSignIn(provider) {
 
 /** Finds the session setting for a kind of choice, whose name depends on the CLI. */
 export function sessionSelector(configOptions, category) {
-  return configOptions?.find((option) => option.category === category) ?? configOptions?.find((option) => option.id === { model: 'model', thought_level: 'reasoning_effort' }[category]);
+  return configOptions?.find((option) => option.category === category) ?? configOptions?.find((option) => option.id === { model: 'model', thought_level: 'reasoning_effort', mode: 'mode' }[category]);
 }
 
 /** The effort a choice stands for. A default is called by its effort only in its name, as in "medium (default)". */
@@ -283,15 +291,38 @@ export function agentModels(provider, session) {
 }
 
 /** The session mode an update says the agent changed to, or undefined for other updates. */
-export function changedMode({ sessionUpdate, currentModeId, configOptions }) {
+function changedMode({ sessionUpdate, currentModeId, configOptions }) {
   if (sessionUpdate === 'current_mode_update') return currentModeId;
   return sessionUpdate === 'config_option_update' ? sessionSelector(configOptions, 'mode')?.currentValue : undefined;
 }
 
-/** Refuses a session whose mode gives the agent its own tools. */
-export function requireCodexMode(provider, mode, consequence) {
-  const { mode: required } = agents[provider];
-  if (required && mode !== required) throw new Error(`${providerRegistry[provider].label} is not in its Codex-only mode, so ${consequence}. Update its CLI and retry.`);
+/** Follows the mode of an agent's sessions, because another one than the Codex-only mode gives it its own tools. */
+export class SessionModes {
+  constructor(provider) {
+    this.required = agents[provider].mode;
+    this.label = providerRegistry[provider].label;
+    this.reported = new Map();
+  }
+
+  /** Reads one update of any session. Those of a new session can come before the answer that names it. */
+  update({ sessionId, update } = {}) {
+    const mode = this.required && changedMode(update ?? {});
+    if (mode === undefined) return;
+    this.reported.set(sessionId, mode);
+    if (sessionId === this.guarded) this.check([mode], 'Codex Bridge stopped this turn');
+  }
+
+  /** Refuses a session unless all it said about its mode agrees, then keeps refusing a change. */
+  guard(sessionId, session, consequence) {
+    this.guarded = sessionId;
+    const told = [this.reported.get(sessionId), session?.modes?.currentModeId, sessionSelector(session?.configOptions, 'mode')?.currentValue];
+    this.check(told.filter((mode) => mode !== undefined), consequence);
+  }
+
+  check(modes, consequence) {
+    if (!this.required || (modes.length && modes.every((mode) => mode === this.required))) return;
+    throw new Error(`${this.label} is not in its Codex-only mode, so ${consequence}. Update its CLI and retry.`);
+  }
 }
 
 /** Chooses and confirms the settings, the model and the effort of a session. */
@@ -333,19 +364,22 @@ export class AgentToolCalls {
   /** Whether a message names another tool than its call was announced with. */
   contradicts({ identity, title }, call) {
     const named = this.identify(call);
-    // Junie marks a Codex tool only in some messages, but always repeats its title.
-    if (!identity || !named || (this.agent.titleIsName && call.title === title)) return false;
+    if (!identity || !named || (call.title === title && this.agent.leavesMarkOut?.(call))) return false;
     return named.tool !== identity.tool || named.name !== identity.name;
+  }
+
+  /** What is known of a call, from its first message on. */
+  record(toolCallId) {
+    if (!this.calls.has(toolCallId)) {
+      this.calls.set(toolCallId, { canBePermitted: true });
+      this.retainedBytes += retainedToolBytes(toolCallId);
+    }
+    return this.calls.get(toolCallId);
   }
 
   /** Remembers what a call names. Later messages about it can leave that out. */
   announce(call) {
-    let announced = this.calls.get(call.toolCallId);
-    if (!announced) {
-      announced = { canBePermitted: true };
-      this.calls.set(call.toolCallId, announced);
-      this.retainedBytes += retainedToolBytes(call.toolCallId);
-    }
+    const announced = this.record(call.toolCallId);
     if (!announced.identity) {
       announced.identity = this.identify(call);
       if (announced.identity) this.retainedBytes += retainedToolBytes(announced.identity.name);
@@ -374,7 +408,7 @@ export class AgentToolCalls {
     if (this.contradicts(announced, call)) {
       throw new Error(`${label} changed a call of ${shown(announced.identity.name)} to ${shown(this.identify(call).name)}, so Codex Bridge stopped this turn. Check what it did before you continue.`);
     }
-    if (['completed', 'failed'].includes(status)) announced.canBePermitted = false; // Nothing is left to permit.
+    if (hasEnded(status)) announced.canBePermitted = false;
     const { tool, name = announced.title } = announced.identity ?? {};
     if (tool !== undefined) {
       if (announced.isShown || !this.tools.has(tool)) return undefined;
@@ -388,16 +422,18 @@ export class AgentToolCalls {
     throw new Error(`${label} used its own tool ${shown(name ?? '(unnamed)')}, outside Codex’s approvals, so Codex Bridge stopped this turn. Check what it did before you continue.`);
   }
 
-  /** Whether to permit a call: only at its first request, while it is open, and for the offered Codex tool it was announced with. */
+  /**
+   * Whether to permit a call: only at its first request, while it is open, and for the offered Codex tool it was
+   * announced with. The request itself is no announcement, except from an agent that asks first.
+   */
   permit(call) {
     if (typeof call.toolCallId !== 'string' || !call.toolCallId) return false;
-    if (!this.agent.asksFirst && !this.calls.has(call.toolCallId)) return false;
-    const announced = this.announce(call);
+    const announced = this.agent.asksFirst && !this.calls.has(call.toolCallId) ? this.announce(call) : this.record(call.toolCallId);
     const { canBePermitted, identity, title } = announced;
     announced.canBePermitted = false;
     // A request can leave the tool out, but then it repeats the title of the call it belongs to.
     const isSameCall = this.identify(call) ? !this.contradicts(announced, call) : typeof call.title === 'string' && call.title !== '' && call.title === title;
-    const isPermitted = canBePermitted && isSameCall && this.tools.has(identity?.tool);
+    const isPermitted = canBePermitted && !hasEnded(call.status) && isSameCall && this.tools.has(identity?.tool);
     if (isPermitted && !announced.isShown) this.keepInput(announced, call.rawInput);
     return isPermitted;
   }

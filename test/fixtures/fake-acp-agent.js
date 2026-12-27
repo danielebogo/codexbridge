@@ -131,6 +131,14 @@ const scenarios = {
     update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'agent' });
     await new Promise((resolve) => setTimeout(resolve, 5000));
   },
+  async leavesModeByOption(sessionId) {
+    update(sessionId, { sessionUpdate: 'config_option_update', configOptions: [{ id: 'mode', currentValue: 'agent' }] });
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  },
+  async failsAfterUsage(sessionId) {
+    update(sessionId, { sessionUpdate: 'usage_update', used: 3000, size: 200000 });
+    throw { code: -32603, message: 'The provider is down' };
+  },
   async internal(sessionId) {
     announce(sessionId, 'n1', { droid: 'ToolSearch', devin: 'mcp_list_tools' }[provider], { own: true });
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'n1', status: 'completed' });
@@ -163,6 +171,7 @@ async function answer({ method, params }) {
     if (setup.signedOut && provider !== 'devin') throw { code: -32000, message: 'Authentication required' };
     const sessionId = params.sessionId ?? 'agent-session';
     commands(sessionId);
+    if (setup.earlierMode) update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: setup.earlierMode });
     if (setup.laterMode) setTimeout(() => update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: setup.laterMode }), 0);
     if (setup.stalled) await new Promise(() => {});
     return { ...(method === 'session/new' ? { sessionId } : {}), ...session() };

@@ -330,21 +330,88 @@ describe('agents', { concurrency: 8 }, () => {
 
   test('test_turn_bobThatLeavesItsMode_stopsBeforeOrDuringThePrompt', async (t) => {
     const during = await turn(t, 'bob', { text: 'leavesMode' });
+    const byOption = await turn(t, 'bob', { text: 'leavesModeByOption' });
     const before = await turn(t, 'bob', { setup: { laterMode: 'agent' }, args: ['--resume', 'old-session', '/compact'], servers: {} });
 
-    for (const result of [during, before]) {
+    for (const result of [during, byOption, before]) {
       assert.equal(result.code, 1);
       assert.match(result.result.result, /not in its Codex-only mode/);
     }
     assert.deepEqual(requests(before, 'session/prompt'), []);
   });
 
+  const conflicts = [{ earlierMode: 'agent' }, { earlierMode: 'codex-bridge', mode: 'agent' }];
+
+  test('test_turn_bobThatSaysTwoModes_neverSendsThePrompt', async (t) => {
+    for (const setup of conflicts) {
+      const result = await turn(t, 'bob', { setup, args: ['--resume', 'old-session'] });
+
+      assert.match(result.result.result, /not in its Codex-only mode/, JSON.stringify(setup));
+      assert.deepEqual(requests(result, 'session/prompt'), []);
+    }
+  });
+
   test('test_catalogs_bobInAnotherMode_offersNoModel', async (t) => {
-    const f = agentHome(t, 'bob', { mode: 'agent' });
+    for (const setup of [{ mode: 'agent' }, ...conflicts]) {
+      const f = agentHome(t, 'bob', setup);
 
-    const { catalogs, problems } = await f.state('catalogs', 'bob');
+      const { catalogs, problems } = await f.state('catalogs', 'bob');
 
-    assert.deepEqual([catalogs, problems], [[], [{ provider: 'bob', reason: 'failed' }]]);
+      assert.deepEqual([catalogs, problems], [[], [{ provider: 'bob', reason: 'failed' }]], JSON.stringify(setup));
+    }
+  });
+
+  const probe = { toolCallId: 'c1', title: 'x', name: 'mcp__codex__read_probe' };
+  const calls = (provider) => new AgentToolCalls(provider, new Set(['read_probe']));
+
+  test('test_permit_callAnnouncedWithoutItsTool_isRefused', () => {
+    const bob = calls('bob');
+    bob.update({ toolCallId: 'c1', title: 'x' });
+
+    assert.equal(bob.permit(probe), false, 'a request cannot vouch for itself');
+  });
+
+  test('test_permit_requestBeforeTheAnnouncement_usesUpTheDecision', () => {
+    const bob = calls('bob');
+
+    assert.equal(bob.permit(probe), false);
+    bob.update(probe);
+    assert.equal(bob.permit(probe), false);
+  });
+
+  test('test_permit_requestOfAFinishedCall_isRefused', () => {
+    for (const status of ['completed', 'failed']) {
+      const bob = calls('bob');
+      bob.update(probe);
+
+      assert.equal(bob.permit({ ...probe, status }), false, status);
+    }
+  });
+
+  test('test_calls_junieToolMarkedAsItsOwn_isRefusedAndStopsTheTurn', () => {
+    const marked = (isMcp) => ({ toolCallId: 'c1', title: 'read_probe', _meta: { is_mcp_tool_call: isMcp } });
+    const junie = calls('junie');
+    junie.update(marked(true));
+
+    assert.equal(junie.permit(marked(false)), false);
+    assert.throws(() => junie.update({ ...marked(false), status: 'completed' }), /changed a call/);
+    const unmarked = calls('junie');
+    unmarked.update(marked(true));
+    assert.equal(unmarked.permit({ toolCallId: 'c1', title: 'read_probe' }), true, 'it can leave the mark out');
+  });
+
+  test('test_launch_turnFilesThatCannotBeWritten_leaveNoFolder', (t) => {
+    const home = path.join(temporary(t), 'junie');
+    const made = [];
+    const { mkdtempSync, writeFileSync } = fs;
+    t.mock.method(fs, 'mkdtempSync', (...args) => { made.push(mkdtempSync(...args)); return made.at(-1); });
+    t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+      if (String(file).startsWith(made[0])) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+      return writeFileSync(file, ...rest);
+    });
+
+    assert.throws(() => agentLaunch('junie', { home }), /no space left/);
+    assert.equal(fs.existsSync(made.at(-1)), false);
   });
 
   test('test_turn_bobPermissionWithTheSameTitle_isRefusedForAnotherOrNoTool', async (t) => {
@@ -354,7 +421,10 @@ describe('agents', { concurrency: 8 }, () => {
   test('test_turn_agentWithoutItsCompactCommand_reportsNoSize', async (t) => {
     const { result } = await turn(t, 'bob', { setup: { withoutCompact: true } });
 
+    const { result: failed } = await turn(t, 'bob', { setup: { withoutCompact: true }, text: 'failsAfterUsage' });
+
     assert.deepEqual([result.modelUsage, result.usage], [undefined, undefined]);
+    assert.deepEqual([failed.is_error, failed.modelUsage], [true, undefined]);
   });
 
   test('test_calls_argumentsNobodyNeeds_areNotKept', () => {
@@ -378,7 +448,11 @@ describe('agents', { concurrency: 8 }, () => {
     const scratch = temporary(t);
     const discovery = f.start([fileURLToPath(new URL('../scripts/codexbridge.js', import.meta.url)), 'add'], { TMPDIR: scratch });
     const ended = assert.rejects(discovery, { signal: 'SIGTERM' });
-    while (!f.record().some(({ method }) => method === 'session/new')) await new Promise((resolve) => setTimeout(resolve, 20));
+    let hasEnded = false;
+    ended.catch(() => {}).finally(() => { hasEnded = true; });
+    for (const deadline = Date.now() + 10_000; !f.record().some(({ method }) => method === 'session/new'); await new Promise((resolve) => setTimeout(resolve, 20))) {
+      if (hasEnded || Date.now() > deadline) { discovery.child.kill('SIGKILL'); assert.fail('The discovery never opened a session'); }
+    }
     assert.notDeepEqual(fs.readdirSync(scratch), []);
 
     discovery.child.kill('SIGTERM');

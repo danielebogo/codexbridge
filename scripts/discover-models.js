@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { connectionForModel, connectionsFromConfig, isProviderLogin, keyEnvironment, loginEnvironment, routeSlug, usesApiKey, withConnectionState } from '../src/connections.js';
-import { agentHome, agentLaunch, agentModels, agentTraits, effortOfChoice, isAcpAgent, requireCodexMode, sessionSelector } from '../src/acpAgents.js';
+import { SessionModes, agentHome, agentLaunch, agentModels, agentTraits, effortOfChoice, isAcpAgent, sessionSelector } from '../src/acpAgents.js';
 import { sessionChoices } from '../src/acpSession.js';
 import { providerRegistry, signInCommand } from '../src/providerRegistry.js';
 import { antigravityEnvironment, labelList, modelsFromConfig, providerCommands, providerLabels as LABELS } from '../src/modelConfig.js';
@@ -211,6 +211,7 @@ function copilotModels(session) {
  */
 function sessionCatalog(provider, { modelsOf, newSession = {} }) {
   const models = [];
+  const modes = isAcpAgent(provider) ? new SessionModes(provider) : undefined;
   let listed, modelSetting, sessionId;
   let position = 0;
   const select = (send) => send({ jsonrpc: '2.0', id: 3 + position, method: 'session/set_config_option', params: { sessionId, configId: modelSetting, value: listed[position].id } });
@@ -222,6 +223,7 @@ function sessionCatalog(provider, { modelsOf, newSession = {} }) {
     else finish(new Error('CLI returned no selectable models.'));
   };
   return (message, send, finish, cwd) => {
+    if (message.method === 'session/update') modes?.update(message.params);
     if (!Number.isInteger(message.id) || message.method) return;
     if (message.error && message.id < 3) return finish(message.id === 2 && message.error.code === -32000 ? signedOutError() : new Error('CLI model initialization failed.'));
     if (message.id === 1) {
@@ -234,8 +236,8 @@ function sessionCatalog(provider, { modelsOf, newSession = {} }) {
       // Devin opens a session without a login, but then offers no model.
       if (!listed?.length) return finish(isAcpAgent(provider) ? signedOutError() : new Error('CLI returned no model catalog.'));
       if (listed.some(({ id, name }) => typeof id !== 'string' || !id.trim() || typeof name !== 'string' || !name.trim())) return finish(new Error('CLI returned an invalid model catalog.'));
+      try { modes?.guard(sessionId, message.result, 'its models were not added'); } catch (error) { return finish(error); }
       if (listed[0].isFixed) {
-        try { requireCodexMode(provider, message.result.modes?.currentModeId, 'its model was not added'); } catch (error) { return finish(error); }
         add(listed[0], []);
         return finish(null, models);
       }
