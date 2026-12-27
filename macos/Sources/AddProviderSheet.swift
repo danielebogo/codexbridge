@@ -35,9 +35,13 @@ struct AddProviderSheet: View {
                     bridge: bridge
                 )
             } else {
+                // The scroll view clips its edges, so it leaves room for the borders and focus rings of the fields.
                 ScrollView {
-                    step.frame(maxWidth: .infinity, alignment: .topLeading)
+                    step
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(4)
                 }
+                .padding(-4)
             }
             if let issue = flow.issue {
                 Label(issue, systemImage: "exclamationmark.triangle.fill")
