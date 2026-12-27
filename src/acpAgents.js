@@ -97,6 +97,7 @@ const agents = Object.freeze({
     ],
     settings: { brave_mode: 'off' }, // It asks before every tool.
     tool: (call) => (call._meta?.is_mcp_tool_call === true && typeof call.title === 'string' ? call.title.replace(/^(?:mcp_+)?codex_+/, '') : undefined),
+    ownName: (call) => ([undefined, true].includes(call._meta?.is_mcp_tool_call) ? undefined : call.title ?? 'without a name'),
     titleIsName: true, leavesMarkOut: (call) => call._meta?.is_mcp_tool_call === undefined,
     compact: 'compress',
   },
@@ -308,14 +309,15 @@ export class SessionModes {
   update({ sessionId, update } = {}) {
     const mode = this.required && changedMode(update ?? {});
     if (mode === undefined) return;
-    this.reported.set(sessionId, mode);
+    // The two kinds of update must agree, so a later one replaces only its own kind.
+    this.reported.set(sessionId, { ...this.reported.get(sessionId), [update.sessionUpdate]: mode });
     if (sessionId === this.guarded) this.check([mode], 'Codex Bridge stopped this turn');
   }
 
   /** Refuses a session unless all it said about its mode agrees, then keeps refusing a change. */
   guard(sessionId, session, consequence) {
     this.guarded = sessionId;
-    const told = [this.reported.get(sessionId), session?.modes?.currentModeId, sessionSelector(session?.configOptions, 'mode')?.currentValue];
+    const told = [...Object.values(this.reported.get(sessionId) ?? {}), session?.modes?.currentModeId, sessionSelector(session?.configOptions, 'mode')?.currentValue];
     this.check(told.filter((mode) => mode !== undefined), consequence);
   }
 
@@ -356,6 +358,7 @@ export class AgentToolCalls {
 
   /** The tool a message names, or undefined when it leaves that out. A title to show is not a name. */
   identify(call) {
+    if (this.agent.titleIsName && call.name !== undefined && call.name !== call.title) return { name: String(call.name) };
     const tool = this.agent.tool(call);
     const name = tool ?? this.agent.ownName?.(call) ?? call.name ?? (this.agent.titleIsName ? call.title : undefined);
     return name === undefined ? undefined : { tool, name: String(name) };
@@ -364,7 +367,7 @@ export class AgentToolCalls {
   /** Whether a message names another tool than its call was announced with. */
   contradicts({ identity, title }, call) {
     const named = this.identify(call);
-    if (!identity || !named || (call.title === title && this.agent.leavesMarkOut?.(call))) return false;
+    if (!identity || !named || (call.title === title && call.name === undefined && this.agent.leavesMarkOut?.(call))) return false;
     return named.tool !== identity.tool || named.name !== identity.name;
   }
 
@@ -403,7 +406,8 @@ export class AgentToolCalls {
    * @throws When the agent runs a tool of its own, or a call turns out to be of another tool.
    */
   update({ status = 'pending', ...call }) {
-    const announced = this.announce(call);
+    // Without an ID it belongs to no other message, but still shows what the agent did.
+    const announced = typeof call.toolCallId === 'string' && call.toolCallId ? this.announce(call) : { identity: this.identify(call), title: call.title, isShown: true };
     const { label } = providerRegistry[this.provider];
     if (this.contradicts(announced, call)) {
       throw new Error(`${label} changed a call of ${shown(announced.identity.name)} to ${shown(this.identify(call).name)}, so Codex Bridge stopped this turn. Check what it did before you continue.`);

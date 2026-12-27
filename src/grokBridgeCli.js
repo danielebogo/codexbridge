@@ -429,7 +429,6 @@ class ClaudeEvents {
       if (update.content?.type !== 'text' || typeof update.content.text !== 'string') throw new Error(`${provider} returned unsupported non-text assistant content.`);
       this.chunk(update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking', update.content.text);
     } else if (agent && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
-      if (typeof update.toolCallId !== 'string' || !update.toolCallId) return;
       const tool = this.options.agentCalls.update(update);
       if (!tool) return;
       this.retainedBytes += update.toolCallId.length * 2 + 512;

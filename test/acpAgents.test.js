@@ -188,6 +188,13 @@ describe('agents', { concurrency: 8 }, () => {
       assert.match(result.result.result, /used its own tool Execute.*stopped/);
     });
 
+    test(`test_turn_${provider}OwnToolWithoutAnId_stopsTheTurn`, async (t) => {
+      const result = await turn(t, provider, { text: 'nativeWithoutId' });
+
+      assert.equal(result.code, 1);
+      assert.match(result.result.result, /used its own tool Execute.*stopped/);
+    });
+
     test(`test_turn_${provider}OwnToolRefusedByTheCli_goesOn`, async (t) => {
       const result = await turn(t, provider, { text: 'nativeRefused' });
 
@@ -340,7 +347,7 @@ describe('agents', { concurrency: 8 }, () => {
     assert.deepEqual(requests(before, 'session/prompt'), []);
   });
 
-  const conflicts = [{ earlierMode: 'agent' }, { earlierMode: 'codex-bridge', mode: 'agent' }];
+  const conflicts = [{ earlierMode: 'agent' }, { earlierMode: 'codex-bridge', mode: 'agent' }, { earlierOption: 'agent', earlierMode: 'codex-bridge' }];
 
   test('test_turn_bobThatSaysTwoModes_neverSendsThePrompt', async (t) => {
     for (const setup of conflicts) {
@@ -398,6 +405,20 @@ describe('agents', { concurrency: 8 }, () => {
     const unmarked = calls('junie');
     unmarked.update(marked(true));
     assert.equal(unmarked.permit({ toolCallId: 'c1', title: 'read_probe' }), true, 'it can leave the mark out');
+  });
+
+  test('test_calls_titleWithAnotherNameOrMark_isRefusedAndStopsTheTurn', () => {
+    for (const [provider, title, _meta] of [['junie', 'read_probe', { is_mcp_tool_call: true }], ['augment', 'read_probe_codex']]) {
+      const agent = calls(provider);
+      agent.update({ toolCallId: 'c1', title, _meta });
+      for (const extra of [{}, { _meta }]) {
+        assert.equal(agent.permit({ toolCallId: 'c1', title, name: 'Execute', ...extra }), false, provider);
+        assert.throws(() => agent.update({ toolCallId: 'c1', title, name: 'Execute', status: 'completed', ...extra }), /changed a call/);
+      }
+    }
+    const junie = calls('junie');
+    junie.update({ toolCallId: 'c1', title: 'read_probe', _meta: { is_mcp_tool_call: true } });
+    assert.throws(() => junie.update({ toolCallId: 'c1', status: 'completed', _meta: { is_mcp_tool_call: false } }), /changed a call/, 'without a title');
   });
 
   test('test_launch_turnFilesThatCannotBeWritten_leaveNoFolder', (t) => {
