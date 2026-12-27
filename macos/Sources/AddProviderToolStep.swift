@@ -41,7 +41,7 @@ struct AddProviderToolStep: View {
             AddProviderFormRow(label: "Billing", hint: listing.note) {
                 Text(listing.billingSummary(at: ""))
             }
-            if flow.canAddSeparateLogin, flow.account == listing.id, !flow.isLoginForAnotherHost {
+            if flow.canAddSeparateLogin, flow.account == listing.id, !flow.isLoginForAnotherHost, flow.hostRefusal == nil {
                 GridRow {
                     Color.clear.frame(width: 0, height: 0)
                     Button("Add another \(listing.name) login…", action: flow.startSeparateLogin)
