@@ -57,7 +57,7 @@
       <div>
         <span class="label">How it works</span>
         <h2>One chat.<br>Many providers.</h2>
-        <p>Pick a model in Codex. A small service on your Mac routes each message to the right provider, so you can switch mid-conversation without copying the thread.</p>
+        <p>Pick a model in Codex. A small service on your Mac routes each message to the right provider, so you can switch mid-conversation without copying the thread. The picker here shows a few of the connections you can use.</p>
       </div>
       <div class="demo">
         <div class="window">
@@ -101,7 +101,8 @@
       <div class="questions">
         <details>
           <summary>Which providers can I use?</summary>
-          <p>Claude, Gemini, Grok, and GitHub Copilot through their command-line tools. Qoder, JetBrains Junie, IBM Bob, Factory Droid, Augment Code, and Devin work the same way. You can also use an API key from about 60 providers, including DeepSeek, Mistral, Azure OpenAI, NVIDIA, and OpenRouter, or connect any OpenAI-compatible API.</p>
+          <p>Claude, Gemini, Grok, and GitHub Copilot through their command-line tools. Qoder, JetBrains Junie, IBM Bob, Factory Droid, Augment Code, and Devin also run through their tools, but each needs a separate sign-in from <strong>Settings → Providers → Add Provider</strong>, even if you already use it on this Mac.</p>
+          <p>You can also use an API key from about 60 providers, including DeepSeek, Mistral, Azure OpenAI, NVIDIA, and OpenRouter. Another OpenAI-compatible API works if it offers chat completions, a model list, and tool calls.</p>
           <p>Most of these are new in 0.3.0. So far, only the NVIDIA and OpenRouter keys have been tried with a real account, and Copilot and the six tools after it have not. If one doesn’t work, <a href="https://github.com/danielebogo/codexbridge/issues">open an issue</a>.</p>
         </details>
         <details>
@@ -118,7 +119,8 @@
         </details>
         <details>
           <summary>Where do my messages go?</summary>
-          <p>The bridge runs on your Mac. GPT requests go to OpenAI. For Claude, Gemini, Grok, and Copilot, the bridge uses the selected provider’s command-line tool. For models you add with another provider’s API key, it sends requests straight to that provider. API keys stay on your Mac, in a file only your user account can read. Switching providers can share earlier chat context with the new provider.</p>
+          <p>The bridge runs on your Mac and sends each message through the connection behind the model you pick. GPT with your ChatGPT login goes to OpenAI. Models from a command-line tool go through that tool. Models you add with an API key go to that key’s provider. The same model can take different routes: Gemini, for example, can go through Google Antigravity, the Gemini API, or a service such as OpenRouter.</p>
+          <p>The bridge keeps API keys on your Mac, in a file only your user account can read, and sends each key only to its own provider to authenticate your requests. Switching providers can share earlier chat context with the new provider.</p>
         </details>
         <details>
           <summary>Can I go back to using just GPT?</summary>
