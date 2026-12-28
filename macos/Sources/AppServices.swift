@@ -120,6 +120,11 @@ final class AppServices {
         return monitor.offeredModels.filter { !disabled.contains($0.id.account) }
     }
 
+    /// The models of an account that Models lists besides the configured ones: none while the account is turned off.
+    func offeredModels(of account: String) -> Set<String> {
+        Set((offeredModels + newModels).filter { $0.id.account == account }.map(\.id.model))
+    }
+
     /// Accounts in use whose CLI says that nobody is signed in.
     var signedOutAccounts: [BridgeConnection] {
         bridge.connections.filter { bridge.isEnabled($0) && monitor.accountStates[$0.id] == .signedOut }

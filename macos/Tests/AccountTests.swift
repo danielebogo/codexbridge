@@ -457,4 +457,14 @@ struct AccountTests {
         monitor.forget("claude")
         #expect(monitor.offeredModels.isEmpty)
     }
+
+    @Test func test_offeredModelsOfAccount_turnedOff_areNotCounted() async throws {
+        _ = await services.monitor.checkAccount("claude-work")
+        #expect(services.offeredModels(of: "claude-work") == ["opus", "fable"])
+        fixture.disabledAccounts = ["claude-work"]
+
+        await services.bridge.refresh()
+
+        #expect(services.offeredModels(of: "claude-work").isEmpty)
+    }
 }

@@ -19,6 +19,7 @@ import Testing
 // - A changed account checked twice, once by the user and once from the queue
 // - A skipped check still reported after a newer one answered
 // - A dismissed model of an account whose names were changed in Terminal, still offered
+// - Model names changed in Terminal during a discovery, which brings the old models back
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -536,6 +537,30 @@ struct BridgeMonitorTests {
         #expect(monitor.catalogs.isEmpty)
     }
 
+    /// A status with one account that names its own models.
+    private func bedrock(naming models: [String]) -> BridgeSnapshot {
+        var connection = BridgeConnection(
+            id: "bedrock",
+            provider: "bedrock",
+            name: "Bedrock",
+            method: "api",
+            billing: "metered"
+        )
+        connection.modelNames = models
+        return BridgeSnapshot(
+            state: "running",
+            port: nil,
+            pid: nil,
+            revision: nil,
+            uptimeSeconds: nil,
+            enabled: true,
+            verifiable: true,
+            modelsError: nil,
+            models: [],
+            connections: [connection]
+        )
+    }
+
     /// Reports Claude and Grok, both with models in Codex, as signed out.
     private func signOutBoth() {
         bridge.addedModels = [.init(provider: "claude", model: "opus"), .init(provider: "grok", model: "grok-5")]
@@ -722,29 +747,31 @@ struct BridgeMonitorTests {
         await discover(monitor, [catalog("bedrock", "a", "b", "c")])
         monitor.dismissNewModels()
         let relaunched = makeMonitor()
-        #expect(relaunched.offeredModels(of: "bedrock") == ["b", "c"])
-        var connection = BridgeConnection(
-            id: "bedrock",
-            provider: "bedrock",
-            name: "Bedrock",
-            method: "api",
-            billing: "metered"
-        )
-        connection.modelNames = ["a", "c"]
+        #expect(relaunched.offeredModels.map(\.id.model) == ["b", "c"])
 
-        relaunched.forgetAccounts(missingFrom: BridgeSnapshot(
-            state: "running",
-            port: nil,
-            pid: nil,
-            revision: nil,
-            uptimeSeconds: nil,
-            enabled: true,
-            verifiable: true,
-            modelsError: nil,
-            models: [],
-            connections: [connection]
-        ))
+        relaunched.forgetAccounts(missingFrom: bedrock(naming: ["a", "c"]))
 
-        #expect(relaunched.offeredModels(of: "bedrock") == ["c"])
+        #expect(relaunched.offeredModels.map(\.id.model) == ["c"])
+    }
+
+    @Test func test_forgetAccounts_modelNamesChangedDuringADiscovery_dropsItsResult() async {
+        let monitor = makeMonitor()
+        monitor.forgetAccounts(missingFrom: bedrock(naming: ["a", "b"]))
+        bridge.stubbedCatalogs = [catalog("bedrock", "a", "b")]
+        let suspension = MockSuspension()
+        bridge.duringDiscovery = { await suspension.hold() }
+        let discovery = Task { await monitor.checkAccount("bedrock") }
+        await suspension.reached()
+        bridge.duringDiscovery = {}
+
+        monitor.forgetAccounts(missingFrom: bedrock(naming: ["a"]))
+        suspension.release()
+        #expect(await discovery.value == nil)
+        #expect(monitor.offeredModels.isEmpty)
+        bridge.stubbedCatalogs = [catalog("bedrock", "a")]
+        monitor.forgetAccounts(missingFrom: bedrock(naming: ["a"]))
+        _ = await monitor.checkAccount("bedrock")
+
+        #expect(monitor.offeredModels.map(\.id.model) == ["a"])
     }
 }

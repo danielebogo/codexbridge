@@ -236,7 +236,7 @@ struct ConnectionSettings: View {
     /// How many of the known models Codex shows.
     private var modelCount: String {
         let configured = Set(bridge.models(of: connection).map(\.model))
-        let known = configured.union(monitor.offeredModels(of: connection.id))
+        let known = configured.union(services.offeredModels(of: connection.id))
         return "\(visible.count) of \(known.count) enabled"
     }
 

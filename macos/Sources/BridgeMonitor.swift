@@ -45,6 +45,9 @@ final class BridgeMonitor: ObservableObject {
     /// Changed accounts that wait for a check of their own.
     private var pendingChecks: Set<String> = []
 
+    /// The models each account names itself, as last read or changed.
+    private var modelNames: [String: Set<String>] = [:]
+
     /// The named accounts the last status that read the configuration listed.
     private var listedAccounts: Set<String> = []
 
@@ -227,6 +230,7 @@ final class BridgeMonitor: ObservableObject {
         of account: String,
         except names: Set<String>
     ) {
+        modelNames[account] = names
         let kept = catalogs.map { catalog in
             guard catalog.account == account else { return catalog }
             return ModelCatalog(
@@ -261,6 +265,7 @@ final class BridgeMonitor: ObservableObject {
     func forget(_ account: String) {
         accountGenerations[account, default: 0] += 1
         pendingChecks.remove(account)
+        modelNames[account] = nil
         catalogs.removeAll { $0.account == account }
         accountStates[account] = nil
         unannounced.removeAll { $0.id.account == account }
@@ -282,10 +287,12 @@ final class BridgeMonitor: ObservableObject {
     func forgetAccounts(missingFrom snapshot: BridgeSnapshot) -> Set<String> {
         guard snapshot.modelsError == nil, let connections = snapshot.connections else { return [] }
         for connection in connections {
-            guard let names = connection.modelNames else { continue }
+            guard let names = connection.modelNames.map({ Set($0) }) else { continue }
+            // A discovery that started with other names would bring the old models back.
+            if let previous = modelNames[connection.id], previous != names { accountGenerations[connection.id, default: 0] += 1 }
             dropOffers(
                 of: connection.id,
-                except: Set(names)
+                except: names
             )
         }
         let listed = Set(connections.map(\.id))
@@ -317,11 +324,6 @@ final class BridgeMonitor: ObservableObject {
     /// Everything the accounts offer: their latest catalogs, and the dismissed models of the ones not read since the
     /// app opened.
     var offeredModels: [DiscoveredModel] { catalogs.flatMap(\.discoveredModels) + (history.dismissed ?? []) }
-
-    /// The models an account offers, including new ones restored before its catalog is read again.
-    func offeredModels(of account: String) -> Set<String> {
-        Set((offeredModels + newModels).filter { $0.id.account == account }.map(\.id.model))
-    }
 
     /// Hides models the user does not want to add.
     func dismissNewModels() {
