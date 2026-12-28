@@ -18,7 +18,7 @@ export function noteProviderOutcome(connection, kind, { now = Date.now(), isCurr
   if (!PROBLEM_KINDS.includes(kind)) return;
   const previous = problems.get(connection);
   // The app compares the last failure with the moment a key was replaced or proved.
-  problems.set(connection, { kind, since: previous?.kind === kind ? previous.since : now, lastAt: now, isCurrent });
+  problems.set(connection, { kind, since: previous?.kind === kind && previous.isCurrent() ? previous.since : now, lastAt: now, isCurrent });
 }
 
 /**

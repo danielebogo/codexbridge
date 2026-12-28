@@ -227,7 +227,7 @@ final class BridgeMonitor: ObservableObject {
         of account: String,
         except names: Set<String>
     ) {
-        catalogs = catalogs.map { catalog in
+        let kept = catalogs.map { catalog in
             guard catalog.account == account else { return catalog }
             return ModelCatalog(
                 provider: catalog.provider,
@@ -236,6 +236,7 @@ final class BridgeMonitor: ObservableObject {
                 keyUnproved: catalog.keyUnproved
             )
         }
+        if kept != catalogs { catalogs = kept }
         history.keepOffers(
             of: account,
             named: names
@@ -274,11 +275,19 @@ final class BridgeMonitor: ObservableObject {
     /// nothing about the accounts.
     /// An account the previous status listed is forgotten too, even before anything is known about it, so that a
     /// discovery still running cannot bring it back.
+    /// An account that names its own models stops offering the ones it no longer names.
     /// - Parameter snapshot: The latest status.
     /// - Returns: The accounts forgotten.
     @discardableResult
     func forgetAccounts(missingFrom snapshot: BridgeSnapshot) -> Set<String> {
         guard snapshot.modelsError == nil, let connections = snapshot.connections else { return [] }
+        for connection in connections {
+            guard let names = connection.modelNames else { continue }
+            dropOffers(
+                of: connection.id,
+                except: Set(names)
+            )
+        }
         let listed = Set(connections.map(\.id))
         let unlisted = listedAccounts.subtracting(listed).filter { BridgeProvider.names[$0] == nil }
         listedAccounts = listed
@@ -308,6 +317,11 @@ final class BridgeMonitor: ObservableObject {
     /// Everything the accounts offer: their latest catalogs, and the dismissed models of the ones not read since the
     /// app opened.
     var offeredModels: [DiscoveredModel] { catalogs.flatMap(\.discoveredModels) + (history.dismissed ?? []) }
+
+    /// The models an account offers, including new ones restored before its catalog is read again.
+    func offeredModels(of account: String) -> Set<String> {
+        Set((offeredModels + newModels).filter { $0.id.account == account }.map(\.id.model))
+    }
 
     /// Hides models the user does not want to add.
     func dismissNewModels() {

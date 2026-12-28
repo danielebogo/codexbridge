@@ -27,6 +27,8 @@ import Testing
 // - A low credit macOS did not accept to announce, and never announced again
 // - A refusal settled by a check that comes back when the app restarts
 // - The same alert submitted twice while macOS reads the permission
+// - A problem macOS did not accept to announce, and never announced again
+// - A problem announced twice because another one ended while macOS read the permission
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -679,5 +681,35 @@ struct ProviderAlertsTests {
         await alerts.refreshCredits()
 
         #expect(notifier.notices == Array(repeating: .lowCredits(accounts: ["Lab", "OpenRouter"]), count: 2))
+    }
+
+    @Test func test_observe_refusedNotice_isAnnouncedAtTheNextStatus() async {
+        let alerts = makeAlerts()
+        let problem = ProviderProblem(connection: "custom-lab", kind: .credits)
+        notifier.stubbedDelivery = false
+        await alerts.observe([problem])
+        notifier.stubbedDelivery = true
+
+        await alerts.observe([problem])
+        await alerts.observe([problem])
+
+        #expect(notifier.notices.count == 2)
+    }
+
+    @Test func test_observe_secondProblemEndsWhileMacOSReadsThePermission_repeatsNothing() async {
+        let alerts = makeAlerts()
+        let lab = ProviderProblem(connection: "custom-lab", kind: .credits)
+        await alerts.observe([lab])
+        let permission = MockSuspension()
+        notifier.beforeNotice = { await permission.hold() }
+        let second = Task { await alerts.observe([lab, ProviderProblem(connection: "openrouter-work", kind: .auth)]) }
+        await permission.reached()
+        notifier.beforeNotice = {}
+
+        await alerts.observe([lab])
+        permission.release()
+        await second.value
+
+        #expect(notifier.notices == [.providerProblem(account: "Lab", kind: .credits)])
     }
 }

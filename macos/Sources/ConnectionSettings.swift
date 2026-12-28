@@ -236,8 +236,8 @@ struct ConnectionSettings: View {
     /// How many of the known models Codex shows.
     private var modelCount: String {
         let configured = Set(bridge.models(of: connection).map(\.model))
-        let offered = monitor.catalogs.first { $0.account == connection.id }?.models.map(\.model) ?? []
-        return "\(visible.count) of \(configured.union(offered).count) enabled"
+        let known = configured.union(monitor.offeredModels(of: connection.id))
+        return "\(visible.count) of \(known.count) enabled"
     }
 
     /// What removing the account changes, and what it leaves alone.

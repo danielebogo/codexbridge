@@ -48,3 +48,15 @@ test('test_noteProviderOutcome_replacedKey_neitherReportsNorClearsAnything', () 
 
   assert.deepEqual(kinds(), ['credits']);
 });
+
+test('test_noteProviderOutcome_sameProblemWithAnotherKey_startsAgain', () => {
+  let key = 'old';
+  const failWith = (used, now) => noteProviderOutcome('custom-swap', 'auth', { now, isCurrent: () => key === used });
+  failWith('old', 100);
+  key = 'new';
+
+  failWith('new', 200);
+
+  const [problem] = providerProblems((id) => id === 'custom-swap');
+  assert.deepEqual(problem, { connection: 'custom-swap', kind: 'auth', since: 200, lastAt: 200 });
+});

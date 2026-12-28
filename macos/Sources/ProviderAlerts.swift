@@ -116,9 +116,10 @@ final class ProviderAlerts: ObservableObject {
     /// Takes the problems from a bridge status and announces the ones that are new.
     ///
     /// Any change in the affected accounts or their problems replaces the notification, so it never names an account
-    /// that recovered.
+    /// that recovered. A notification macOS did not accept is tried again at the next status.
     func observe(_ reported: [ProviderProblem]) async {
-        problems = Dictionary(reported.filter { !isSettled($0) }.map { ($0.connection, $0.kind) }) { first, _ in first }
+        let current = Dictionary(reported.filter { !isSettled($0) }.map { ($0.connection, $0.kind) }) { first, _ in first }
+        if current != problems { problems = current }
         await problemUpdate.run { await updateProblemNotice() }
     }
 
@@ -133,6 +134,7 @@ final class ProviderAlerts: ObservableObject {
         // Described when macOS is ready, so the notification names the accounts affected by then.
         var submitted: [String: ProviderProblem.Kind] = [:]
         let accepted = await notifier.notify(.providerProblem) {
+            if problems == describedProblems { return nil }
             submitted = problems
             return problemNotice()
         }

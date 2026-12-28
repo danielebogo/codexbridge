@@ -18,6 +18,7 @@ import Testing
 // - Models an account no longer names, still offered while it cannot be checked
 // - A changed account checked twice, once by the user and once from the queue
 // - A skipped check still reported after a newer one answered
+// - A dismissed model of an account whose names were changed in Terminal, still offered
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -713,5 +714,37 @@ struct BridgeMonitorTests {
         _ = await monitor.discoverNow()
 
         #expect(monitor.answerCount(of: "claude") == 2)
+    }
+
+    @Test func test_forgetAccounts_modelNamesChangedInTerminal_dropsTheDismissedOnes() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("bedrock", "a")])
+        await discover(monitor, [catalog("bedrock", "a", "b", "c")])
+        monitor.dismissNewModels()
+        let relaunched = makeMonitor()
+        #expect(relaunched.offeredModels(of: "bedrock") == ["b", "c"])
+        var connection = BridgeConnection(
+            id: "bedrock",
+            provider: "bedrock",
+            name: "Bedrock",
+            method: "api",
+            billing: "metered"
+        )
+        connection.modelNames = ["a", "c"]
+
+        relaunched.forgetAccounts(missingFrom: BridgeSnapshot(
+            state: "running",
+            port: nil,
+            pid: nil,
+            revision: nil,
+            uptimeSeconds: nil,
+            enabled: true,
+            verifiable: true,
+            modelsError: nil,
+            models: [],
+            connections: [connection]
+        ))
+
+        #expect(relaunched.offeredModels(of: "bedrock") == ["c"])
     }
 }

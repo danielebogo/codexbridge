@@ -99,11 +99,11 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         .sink { [weak self] in self?.show($0) }
     }
 
-    /// Announces API account problems as statuses report them. A status that could not be read changes nothing.
+    /// Announces API account problems as statuses report them. A status that could not be read changes nothing, and
+    /// one that repeats a problem lets the alerts try again a notification macOS did not accept.
     private func observeProblems() {
         problemUpdates = services.bridge.$snapshot
             .compactMap { $0?.currentProblems }
-            .removeDuplicates()
             .sink { [weak self] problems in
                 Task { @MainActor in await self?.services.alerts.observe(problems) }
             }
@@ -112,7 +112,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Forgets accounts removed outside the app, so their new models leave the icon and the lists. A status that
     /// could not be read changes nothing.
     ///
-    /// Only a change in the accounts counts, so a removed default login that is being signed in again in Add
+    /// Only a change in the accounts, or in the models they name, counts, so a removed default login that is being signed in again in Add
     /// Provider keeps what its check found until its models are added.
     private func observeAccounts() {
         accountUpdates = services.bridge.$snapshot
@@ -120,6 +120,7 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             .removeDuplicates {
                 $0.modelsError == $1.modelsError
                     && $0.connections?.map(\.id) == $1.connections?.map(\.id)
+                    && $0.connections?.map(\.modelNames) == $1.connections?.map(\.modelNames)
                     && $0.removedLogins == $1.removedLogins
             }
             .sink { [weak self] snapshot in
