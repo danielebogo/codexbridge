@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Switch between Claude, Gemini, Grok, and GPT in one Codex conversation on macOS. Use your existing Claude Code, Google Antigravity, and Grok Build logins.">
+  <meta name="description" content="Switch between Claude, Gemini, Grok, GPT, and more in one Codex conversation on macOS. Use your existing Claude Code, Google Antigravity, Grok Build, and GitHub Copilot logins, or your own API keys.">
   <title>CodexBridge — Claude, Gemini, Grok &amp; GPT in Codex</title>
   <link rel="icon" href="assets/favicon.png">
   <link rel="stylesheet" href="style.css">
@@ -32,14 +32,14 @@
   <main>
     <section class="hero" aria-labelledby="title">
       <div class="intro">
-        <a class="announcement" href="#how"><img src="assets/antigravity-color.svg" alt="">Gemini via Google Antigravity <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        <a class="announcement" href="#how"><img src="assets/githubcopilot.svg" alt="">Now with Copilot and API keys <svg aria-hidden="true"><use href="#arrow"/></svg></a>
         <h1 id="title">More models <span>in Codex.</span></h1>
-        <p>Switch between Claude, Gemini, Grok, and GPT.<br> Stay in the same chat and use your existing logins.</p>
+        <p>Switch between Claude, Gemini, Grok, GPT, and more.<br> Stay in the same chat and use your logins or API keys.</p>
         <div class="actions">
-          <a class="button primary" data-download href="https://github.com/danielebogo/codexbridge/releases/download/v0.2.0/Codex.Bridge-0.2.0-arm64.dmg"><img src="assets/apple.svg" alt="">Download for Mac</a>
+          <a class="button primary" data-download href="https://github.com/danielebogo/codexbridge/releases/download/v0.3.0/Codex.Bridge-0.3.0-arm64.dmg"><img src="assets/apple.svg" alt="">Download for Mac</a>
           <a class="button secondary" href="#install"><svg aria-hidden="true"><use href="#terminal"/></svg>Install with Homebrew</a>
         </div>
-        <small><a data-release href="https://github.com/danielebogo/codexbridge/releases/tag/v0.2.0">v0.2.0</a> <span>·</span> macOS 13+ <span>·</span> Apple Silicon</small>
+        <small><a data-release href="https://github.com/danielebogo/codexbridge/releases/tag/v0.3.0">v0.3.0</a> <span>·</span> macOS 13+ <span>·</span> Apple Silicon</small>
       </div>
       <div class="art" aria-hidden="true">
         <canvas></canvas>
@@ -56,7 +56,7 @@
     <section id="how" class="wrap split reveal">
       <div>
         <span class="label">How it works</span>
-        <h2>One chat.<br>Four providers.</h2>
+        <h2>One chat.<br>Many providers.</h2>
         <p>Pick a model in Codex. A small service on your Mac routes each message to the right provider, so you can switch mid-conversation without copying the thread.</p>
       </div>
       <div class="demo">
@@ -64,8 +64,10 @@
           <div class="bar"><i></i><i></i><i></i>Model picker</div>
           <div role="group" aria-label="Explore how each model connects">
             <button aria-pressed="false"><img src="assets/claude-color.svg" alt="">Claude</button>
-            <button id="gemini" aria-pressed="true"><img src="assets/antigravity-color.svg" alt="">Gemini</button>
+            <button aria-pressed="true"><img src="assets/antigravity-color.svg" alt="">Gemini</button>
             <button aria-pressed="false"><img src="assets/grok.svg" alt="">Grok</button>
+            <button id="copilot" aria-pressed="false"><img src="assets/githubcopilot.svg" alt="">Copilot</button>
+            <button aria-pressed="false"><img src="assets/nvidia-color.svg" alt="">Nemotron</button>
             <button aria-pressed="false"><img src="assets/openai.svg" alt="">GPT</button>
           </div>
           <p id="route" aria-live="polite"></p>
@@ -76,7 +78,7 @@
       <div>
         <span class="label">Installation</span>
         <h2>Get started<br>on your Mac.</h2>
-        <p>Sign in to Codex with ChatGPT. Then install and sign in to at least one CLI on your Mac — Claude Code, Google Antigravity, or Grok Build.</p>
+        <p>Sign in to Codex with ChatGPT. Then connect at least one provider: sign in to its CLI, such as Claude Code, Google Antigravity, Grok Build, or GitHub Copilot, or use an API key.</p>
       </div>
       <div class="instructions">
         <h3>Install with Homebrew</h3>
@@ -85,9 +87,9 @@
           <button aria-label="Copy Homebrew command"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg></button>
           <span role="status"></span>
         </div>
-        <p>Prefer a disk image? <a data-download href="https://github.com/danielebogo/codexbridge/releases/download/v0.2.0/Codex.Bridge-0.2.0-arm64.dmg">Download the DMG</a> and drag Codex Bridge to Applications.</p>
+        <p>Prefer a disk image? <a data-download href="https://github.com/danielebogo/codexbridge/releases/download/v0.3.0/Codex.Bridge-0.3.0-arm64.dmg">Download the DMG</a> and drag Codex Bridge to Applications.</p>
         <h3>Connect your models</h3>
-        <p>Open Codex Bridge from Applications. Choose <strong>Install Bridge</strong> in the menu bar, then quit and reopen Codex. Your models will appear alongside GPT.</p>
+        <p>Open Codex Bridge from Applications. Choose <strong>Install Bridge</strong> in the menu bar. To use an API key, add it in <strong>Settings → Providers</strong> and pick its models. Then quit and reopen Codex. Your models will appear alongside GPT.</p>
         <a class="guide" href="https://github.com/danielebogo/codexbridge#macos-menu-bar-app-apple-silicon">Read the setup guide <svg aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
     </section>
@@ -98,8 +100,13 @@
       </div>
       <div class="questions">
         <details>
+          <summary>Which providers can I use?</summary>
+          <p>Claude, Gemini, Grok, and GitHub Copilot through their command-line tools. Qoder, JetBrains Junie, IBM Bob, Factory Droid, Augment Code, and Devin work the same way. You can also use an API key from about 60 providers, including DeepSeek, Mistral, Azure OpenAI, NVIDIA, and OpenRouter, or connect any OpenAI-compatible API.</p>
+          <p>Most of these are new in 0.3.0. So far, only the NVIDIA and OpenRouter keys have been tried with a real account, and Copilot and the six tools after it have not. If one doesn’t work, <a href="https://github.com/danielebogo/codexbridge/issues">open an issue</a>.</p>
+        </details>
+        <details>
           <summary>How do I add Gemini to Codex?</summary>
-          <p>Install the <a href="https://antigravity.google/docs/getting-started/?tab=cli">Google Antigravity CLI</a> and run <code>agy login</code> in Terminal. In the Codex Bridge menu bar app, choose <strong>Models → Add Models</strong>. Run <code>agy models</code> to see which Gemini models and reasoning levels your Google account supports.</p>
+          <p>Install the <a href="https://antigravity.google/docs/getting-started/?tab=cli">Google Antigravity CLI</a> and run <code>agy login</code> in Terminal. In Codex Bridge, open <strong>Settings → Models</strong> and turn on the models you want. Run <code>agy models</code> to see which Gemini models and reasoning levels your Google account supports.</p>
         </details>
         <details>
           <summary>Is CodexBridge free?</summary>
@@ -107,11 +114,11 @@
         </details>
         <details>
           <summary>Do I need an account with every provider?</summary>
-          <p>No. You only need one supported command-line tool signed in. To add another later, open Models in the menu bar app and choose Add Models.</p>
+          <p>No. You only need one, either a supported command-line tool signed in or an API key. To add another later, open <strong>Settings → Providers</strong> and choose <strong>Add Provider</strong>.</p>
         </details>
         <details>
           <summary>Where do my messages go?</summary>
-          <p>The bridge runs on your Mac. GPT requests go to OpenAI. For Claude, Gemini, and Grok, the bridge uses the selected provider’s command-line tool. Switching providers can share earlier chat context with the new provider.</p>
+          <p>The bridge runs on your Mac. GPT requests go to OpenAI. For Claude, Gemini, Grok, and Copilot, the bridge uses the selected provider’s command-line tool. For models you add with another provider’s API key, it sends requests straight to that provider. API keys stay on your Mac, in a file only your user account can read. Switching providers can share earlier chat context with the new provider.</p>
         </details>
         <details>
           <summary>Can I go back to using just GPT?</summary>
@@ -122,7 +129,7 @@
   </main>
   <footer class="wrap">
     <a class="brand" href="#top"><img src="assets/wave.svg" alt="">CodexBridge</a>
-    <small>Independent project. Unaffiliated with OpenAI, Anthropic, Google, or xAI.</small>
+    <small>Independent project. Unaffiliated with OpenAI, Anthropic, Google, xAI, GitHub, NVIDIA, or any other provider.</small>
     <a class="guide" href="#top">Back to top <svg aria-hidden="true"><use href="#arrow"/></svg></a>
   </footer>
 </body>

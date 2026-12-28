@@ -14,6 +14,8 @@ const routes = {
   Claude: 'Claude Code handles the request using your Claude login.',
   Gemini: 'Gemini requests go through the Google Antigravity CLI using your Google login.',
   Grok: 'Grok Build handles the request using your Grok login.',
+  Copilot: 'The Copilot CLI handles the request using your GitHub login and your Copilot plan.',
+  Nemotron: 'The bridge sends the request to NVIDIA or OpenRouter using your API key. Other providers’ keys work the same way.',
   GPT: 'The bridge forwards the request to OpenAI using your ChatGPT login.',
 };
 
@@ -23,7 +25,7 @@ function selectModel(button) {
   document.querySelector('#route').textContent = routes[button.textContent];
 }
 selectModel(document.querySelector('.window button[aria-pressed=true]'));
-document.querySelector('.announcement').addEventListener('click', () => selectModel(document.querySelector('#gemini')));
+document.querySelector('.announcement').addEventListener('click', () => selectModel(document.querySelector('#copilot')));
 for (const button of models) {
   button.addEventListener('click', () => selectModel(button));
 }
