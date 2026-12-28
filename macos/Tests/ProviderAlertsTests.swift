@@ -20,6 +20,7 @@ import Testing
 // - A balance read before the first status, for an account removed meanwhile
 // - An older status applied after a newer one while a notification is delivered
 // - An older read that ends last and replaces a newer balance, or restores one a newer read left out
+// - An account whose amount left is unknown, told to top up a balance that is not low
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -430,5 +431,45 @@ struct ProviderAlertsTests {
 
         #expect(alerts.credits["custom-lab"] == nil)
         #expect(notifier.notices.isEmpty)
+    }
+
+    @Test func test_refreshCredits_otherRecoversAndTheCapIsUnreadable_doesNotCallTheBalanceLow() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+        await alerts.refreshCredits()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 100, keyProblem: "failed"),
+            ProviderCredit(account: "custom-lab", remaining: 30),
+        ]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.last == .creditUnverified(accounts: ["OpenRouter"]))
+    }
+
+    @Test func test_refreshCredits_anotherAccountTurnsLow_namesOnlyTheOneKnownToBeLow() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1)]
+        await alerts.refreshCredits()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 100, keyProblem: "failed"),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.last == .lowCredit(account: "Lab", remaining: 1, cap: nil))
+    }
+
+    @Test func test_creditUnverified_text_asksForACheckInsteadOfATopUp() {
+        let notice = BridgeNotice.creditUnverified(accounts: ["OpenRouter"])
+
+        #expect(notice.title == "Could not check the credit of OpenRouter")
+        #expect(notice.body == "It was low when it was last read, and what is left now could not be read. Check it with the provider.")
+        #expect(BridgeNotice.creditUnverified(accounts: ["Lab", "OpenRouter"]).body.hasPrefix("They were low when they were last read"))
+        #expect(notice.destination == .providers)
     }
 }

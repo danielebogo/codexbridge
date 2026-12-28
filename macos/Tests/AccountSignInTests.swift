@@ -7,6 +7,7 @@ import Testing
 // - Waiting that never ends, or continues after the user gives up
 // - Waiting that continues for an account removed in Terminal
 // - A past removal cancelling a new sign-in when another account changes
+// - A sign-in that could not open, explained under another account or after it opened
 @MainActor
 struct AccountSignInTests {
     /// Isolates the controller from the real home and service.
@@ -143,7 +144,30 @@ struct AccountSignInTests {
 
         services.signIn.start("claude")
 
-        #expect(services.signIn.issue == "Could not open Terminal.")
+        #expect(services.signIn.issue(of: "claude") == "Could not open Terminal.")
+        #expect(services.signIn.issue(of: "grok") == nil)
         #expect(services.signIn.waiting.isEmpty)
+    }
+
+    @Test func test_start_anotherAccountOpens_keepsTheIssueUntilTheFirstIsTriedAgain() {
+        var opens = false
+        let services = AppServices.isolated(
+            bridge: fixture.makeController(),
+            openTerminal: {
+                if opens { try? FileManager.default.removeItem(at: $0) }
+                return opens
+            }
+        )
+        services.signIn.start("claude")
+        opens = true
+
+        services.signIn.start("grok")
+        #expect(services.signIn.issue(of: "claude") == "Could not open Terminal.")
+        services.signIn.start("claude")
+
+        #expect(services.signIn.issue(of: "claude") == nil)
+        #expect(services.signIn.waiting == ["claude", "grok"])
+        services.signIn.stop("claude")
+        services.signIn.stop("grok")
     }
 }

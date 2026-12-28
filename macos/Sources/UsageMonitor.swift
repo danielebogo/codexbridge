@@ -24,6 +24,7 @@ final class UsageMonitor: ObservableObject {
                 budgetRevision += 1
                 defaults.removeObject(forKey: Self.announcedKey)
                 defaults.removeObject(forKey: Self.pausedKey)
+                defaults.removeObject(forKey: Self.unannouncedPauseKey)
             }
             saveBudget()
         }
@@ -51,8 +52,11 @@ final class UsageMonitor: ObservableObject {
     /// Reads again while the app runs.
     private var timer: Timer?
 
-    /// Whether paid accounts are being paused, so that a read meanwhile does not pause them again.
-    private var isPausing = false
+    /// Whether the budget is being checked, so that a read meanwhile neither pauses nor announces anything twice.
+    private var isCheckingBudget = false
+
+    /// Whether a record was read since the last check of the budget started.
+    private var needsBudgetCheck = false
 
     /// Counts the changes of the limit, so that a pause that outlived its limit is not recorded for the new one.
     private var budgetRevision = 0
@@ -77,6 +81,9 @@ final class UsageMonitor: ObservableObject {
 
     /// Stores the month in which every paid account was paused, such as `2026-12`.
     private static let pausedKey = "usagePausedMonth"
+
+    /// Stores the month of a pause no notification has told the user about yet, such as `2026-12`.
+    private static let unannouncedPauseKey = "usageUnannouncedPauseMonth"
 
     /// Restores the saved budget without reading anything yet.
     init(
@@ -169,48 +176,71 @@ final class UsageMonitor: ObservableObject {
         }
     }
 
+    /// Checks the budget, one check at a time.
+    ///
+    /// A read that ends during a check makes it run once more, so that a slow pause or notification is neither
+    /// repeated nor left with older spending.
+    private func checkBudget() async {
+        needsBudgetCheck = true
+        if isCheckingBudget { return }
+        isCheckingBudget = true
+        defer { isCheckingBudget = false }
+        while needsBudgetCheck {
+            needsBudgetCheck = false
+            await enforceBudget()
+        }
+    }
+
     /// Announces the highest threshold reached this month, unless it already was, and pauses the paid accounts
     /// when the budget is reached and the user chose so.
     ///
-    /// A pause that failed is tried again at the next read, and announced once it succeeds.
-    private func checkBudget() async {
-        let spent = monthSpent
-        guard let percent = budget.reachedPercent(spent: spent), let limit = budget.monthlyLimit else { return }
+    /// A pause that failed is tried again at the next read, and announced once it succeeds. A notification macOS did
+    /// not accept is tried again too.
+    private func enforceBudget() async {
+        guard let percent = budget.reachedPercent(spent: monthSpent) else { return }
         let key = monthKey
-        let announced = (defaults.string(forKey: Self.announcedKey) ?? "").split(separator: ":")
-        let isNew = !(announced.count == 2 && announced[0] == key && (Int(announced[1]) ?? 0) >= percent)
-        let pauseDue = percent == 100 && budget.pausesPaidAccounts && defaults.string(forKey: Self.pausedKey) != key && !isPausing
-        if !isNew && !pauseDue { return }
-        // Saved first, so a slow notification cannot be repeated by the next read.
-        if isNew { defaults.set("\(key):\(percent)", forKey: Self.announcedKey) }
-        var paused = false
-        if pauseDue {
-            let revision = budgetRevision
-            isPausing = true
+        let revision = budgetRevision
+        if percent == 100 && budget.pausesPaidAccounts && defaults.string(forKey: Self.pausedKey) != key {
             // Checked again once nothing else runs: the user may have raised the limit or stopped the pause meanwhile,
             // or a new month may have started with nothing spent.
-            paused = await pausePaidAccounts {
+            let paused = await pausePaidAccounts {
                 revision == self.budgetRevision
                     && self.budget.pausesPaidAccounts
                     && self.monthKey == key
                     && self.budget.reachedPercent(spent: self.monthSpent) == 100
             }
-            isPausing = false
             // A new limit has thresholds of its own: the next read checks it.
             if revision != budgetRevision { return }
-            if paused { defaults.set(key, forKey: Self.pausedKey) }
+            if paused {
+                defaults.set(key, forKey: Self.pausedKey)
+                defaults.set(key, forKey: Self.unannouncedPauseKey)
+            }
         }
-        // A month that ended during the pause starts again from nothing spent.
-        if monthKey != key { return }
-        if !isNew && !paused { return }
-        _ = await notifier.notify(.budget) {
-            .budget(
+        let isPauseUnannounced = defaults.string(forKey: Self.unannouncedPauseKey) == key
+        if isAnnounced(percent, in: key) && !isPauseUnannounced { return }
+        // Described when macOS is ready: the limit, the month or the spending may have changed by then.
+        let isCurrent = { revision == self.budgetRevision && self.monthKey == key }
+        let accepted = await notifier.notify(.budget) {
+            guard isCurrent(), let limit = budget.monthlyLimit, budget.reachedPercent(spent: monthSpent) == percent else { return nil }
+            return .budget(
                 percent: percent,
-                spent: spent,
+                spent: monthSpent,
                 limit: limit,
-                paused: paused
+                paused: isPauseUnannounced
             )
         }
+        guard accepted, isCurrent() else { return }
+        defaults.set("\(key):\(percent)", forKey: Self.announcedKey)
+        if isPauseUnannounced { defaults.removeObject(forKey: Self.unannouncedPauseKey) }
+    }
+
+    /// Whether a threshold, or a higher one, was announced in a month such as `2026-12`.
+    private func isAnnounced(
+        _ percent: Int,
+        in month: String
+    ) -> Bool {
+        let announced = (defaults.string(forKey: Self.announcedKey) ?? "").split(separator: ":")
+        return announced.count == 2 && announced[0] == month && (Int(announced[1]) ?? 0) >= percent
     }
 
     /// Adds up a record with this monitor's clock and calendar.

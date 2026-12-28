@@ -81,9 +81,10 @@ final class BridgeMenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             services.updates.$offer,
             services.monitor.$newModels
         )
-        .map { isUnresponsive, snapshot, offer, newModels in
-            // Read from the published values: the services still hold the previous ones while these arrive.
-            let disabled = Set((snapshot?.connections ?? []).filter { !$0.isEnabled }.map(\.id))
+        .map { [bridge = services.bridge] isUnresponsive, snapshot, offer, newModels in
+            // Read from the published values: the services still hold the previous ones while these arrive. Without a
+            // status, the bridge still knows the accounts.
+            let disabled = Set((snapshot?.connections ?? bridge.connections).filter { !$0.isEnabled }.map(\.id))
             return BridgeIndicator(
                 isUnresponsive: isUnresponsive,
                 isStopped: snapshot?.enabled == false,

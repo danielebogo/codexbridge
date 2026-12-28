@@ -86,7 +86,7 @@ struct EditModelNamesSheet: View {
                 return
             }
             dismiss()
-            _ = await monitor.checkAccount(connection.id)
+            await monitor.checkChangedAccount(connection.id)
         }
     }
 }

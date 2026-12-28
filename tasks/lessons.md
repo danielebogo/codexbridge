@@ -72,3 +72,6 @@
 - A sign-in open in Terminal outlives the app's wait, the window and the app itself. Save what it was opened for with the account, and never give its identifier or folder to another one.
 - Check a tool's identity in every message about its call, not only in the first: a later update, a permission after the end, or the same title can belong to another tool. Compare identifiers, and use a title only where the CLI has nothing else. A request never vouches for itself, and two statements that disagree mean no.
 - Isolate every launch of an agent's CLI, including its version and help checks. When it shares a settings file with the bridge, treat an unreadable file as an error, never as an empty one.
+- State read before an `await` is old after it. Build a notification from the current state once macOS is ready, record it as announced only when macOS accepted it, and take it back when an account it names recovers or is removed.
+- Keep one error per subject. A message shared by accounts, or by reads and exports, shows up in the wrong place or disappears at the next refresh. A failed read must not empty the list whose details are open.
+- A check that is skipped because another one runs must be queued when its answer matters, and the running one must not answer for it. Test a key replaced during a discovery.

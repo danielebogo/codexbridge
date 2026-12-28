@@ -23,6 +23,8 @@ import Testing
 // - A key typed for Claude that signs in to a plan, or an account created for one that stays after choosing the other
 // - A login of one host used for another one typed on screen
 // - A login checked here and never added, whose models stay offered after a cancel
+// - A chosen model the provider stopped offering, left out without a word
+// - An account created with a name typed after the user confirmed another
 @MainActor
 struct AddProviderFlowTests {
     /// Isolates the controller from the real home and service.
@@ -713,5 +715,43 @@ struct AddProviderFlowTests {
 
         #expect(services.monitor.catalogs.allSatisfy { $0.account != "antigravity" })
         #expect(services.monitor.accountStates["antigravity"] == nil)
+    }
+
+    @Test func test_addModels_choiceNoLongerOffered_addsNothingAndExplains() async {
+        await flow.load()
+        await flow.choose(.fixture("antigravity"))
+        flow.chosenModels = ["opus", "fable"]
+        fixture.catalog = ["opus", "sonnet"]
+        await flow.checkAccount()
+
+        let account = await flow.addModels()
+
+        #expect(account == nil)
+        #expect(fixture.addedModels.isEmpty)
+        #expect(flow.issue == "No longer offered: fable. Check your choice, then add the models again.")
+        #expect(flow.chosenModels == ["opus"])
+        #expect(await flow.addModels() == "antigravity")
+        #expect(fixture.addedModels == [["antigravity", "opus"]])
+    }
+
+    @Test func test_createAccount_nameEditedMeanwhile_usesTheConfirmedOne() async {
+        await flow.load()
+        await flow.choose(.fixture("claude"))
+        flow.accountName = "Work"
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { _ in await suspension.hold() }
+        let refresh = Task { await services.bridge.refresh() }
+        await suspension.reached()
+        fixture.beforeAnswer = { _ in }
+        let creation = Task { await flow.createAccount() }
+        while !flow.isBusy { await Task.yield() }
+
+        flow.accountName = "Personal"
+        suspension.release()
+        await refresh.value
+        await creation.value
+
+        #expect(fixture.accountCommands == [["add", "claude", "Work"]])
+        services.signIn.stop("claude-work")
     }
 }

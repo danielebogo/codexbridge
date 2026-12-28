@@ -81,11 +81,11 @@ struct BridgeSnapshot: Decodable {
     ///
     /// Such a status lists no accounts, which says nothing about them: keeping the last ones known stops their
     /// details from closing and their alerts from being withdrawn. Without an earlier status they are unknown.
-    /// - Parameter previous: The status read before this one, if any.
-    func keepingAccounts(of previous: BridgeSnapshot?) -> BridgeSnapshot {
+    /// - Parameter known: The accounts of the last status that read the configuration, if any.
+    func keepingAccounts(_ known: [BridgeConnection]?) -> BridgeSnapshot {
         guard modelsError != nil else { return self }
         var kept = self
-        kept.connections = previous?.connections
+        kept.connections = known
         return kept
     }
 
@@ -113,6 +113,11 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
     }
 
     @Published private(set) var snapshot: BridgeSnapshot?
+
+    /// The accounts of the last status that read the configuration, or nil before one. A status that fails says
+    /// nothing about them, so their details stay open.
+    @Published private var knownConnections: [BridgeConnection]?
+
     @Published private(set) var installation: Installation = .missing
 
     /// Whether launchd starts the bridge at login and after an error, as saved in the LaunchAgent.
@@ -208,8 +213,8 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
             && snapshot.connections?.isEmpty == true && snapshot.models.isEmpty
     }
 
-    /// The accounts and endpoints in use.
-    var connections: [BridgeConnection] { snapshot?.connections ?? [] }
+    /// The accounts and endpoints in use, as the last status that could read them listed them.
+    var connections: [BridgeConnection] { knownConnections ?? [] }
 
     /// The configured models of one connection, including hidden ones.
     func models(of connection: BridgeConnection) -> [BridgeModel] {
@@ -354,7 +359,7 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         let installed = readInstallation()
         guard let current = try? await loadSnapshot(timeout: 15), started == operations, !Task.isCancelled else { return .inconclusive }
         installation = installed
-        snapshot = current.keepingAccounts(of: snapshot)
+        show(current)
         return BridgeHealth(
             installation: installed,
             snapshot: current
@@ -863,12 +868,19 @@ final class BridgeController: ObservableObject, BridgeMonitoring {
         return nil
     }
 
+    /// Publishes a status and remembers the accounts it lists.
+    private func show(_ current: BridgeSnapshot) {
+        let shown = current.keepingAccounts(knownConnections)
+        snapshot = shown
+        knownConnections = shown.connections
+    }
+
     private func readSnapshot() async {
         installation = readInstallation()
         keepsRunning = readAgent()?["KeepAlive"] as? Bool ?? true
         do {
             let current = try await loadSnapshot()
-            snapshot = current.keepingAccounts(of: snapshot)
+            show(current)
             healthObserver?(
                 BridgeHealth(
                     installation: installation,

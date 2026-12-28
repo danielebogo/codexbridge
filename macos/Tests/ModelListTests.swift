@@ -6,6 +6,7 @@ import Testing
 // - A dismissed model that can no longer be found
 // - A filter that hides matches in the alias or the account name
 // - A comparison of a single route, or one that leaves out a hidden route
+// - An API model that reads images, hidden by the Images filter until it is added
 struct ModelListTests {
     /// Builds a configured model.
     private func route(
@@ -43,6 +44,18 @@ struct ModelListTests {
         )
     }
 
+    /// Builds what an account offers.
+    private func catalog(
+        _ models: [String],
+        connection: String? = nil
+    ) -> ModelCatalog {
+        ModelCatalog(
+            provider: "claude",
+            connection: connection,
+            models: models.map { .init(model: $0, name: $0.uppercased()) }
+        )
+    }
+
     /// Two accounts with the same model, a hidden route, a new model and a dismissed one.
     private var entries: [ModelListEntry] {
         ModelListEntry.entries(
@@ -51,7 +64,10 @@ struct ModelListTests {
                 route("work--opus", connection: "work", model: "opus"),
                 route("haiku", model: "haiku", visible: false),
             ],
-            offered: [offer("opus"), offer("haiku"), offer("fable"), offer("sonnet"), offer("fable", connection: "work")],
+            catalogs: [
+                catalog(["opus", "haiku", "fable", "sonnet"]),
+                catalog(["fable"], connection: "work"),
+            ],
             new: [offer("fable"), offer("haiku")]
         )
     }
@@ -117,5 +133,35 @@ struct ModelListTests {
         #expect(apply(ModelFilter(scope: .all, search: "work fab")) == ["work/fable"])
         #expect(apply(ModelFilter(scope: .all, search: "  ")).count == entries.count)
         #expect(apply(ModelFilter(scope: .all, search: "gpt")).isEmpty)
+    }
+
+    @Test func test_entries_apiModelNotAdded_keepsWhatItsCatalogReports() throws {
+        let pricing = ModelPricing(input: 0.4, output: 1.6)
+        let catalog = ModelCatalog(
+            provider: "openrouter",
+            connection: "openrouter-work",
+            models: [
+                .init(model: "vision", name: "Vision", contextWindow: 256_000, images: true, pricing: pricing),
+                .init(model: "text", name: "Text"),
+            ]
+        )
+
+        let entries = ModelListEntry.entries(
+            routes: [],
+            catalogs: [catalog],
+            new: catalog.discoveredModels
+        )
+        let withImages = ModelFilter(scope: .all, capability: .images).apply(
+            to: entries,
+            isEnabled: { _ in false },
+            accountName: { $0.identity.account }
+        )
+
+        let vision = try #require(withImages.first)
+        #expect(withImages.count == 1)
+        #expect(vision.identity.model == "vision")
+        #expect(vision.contextSummary == "256K")
+        #expect(vision.pricing == pricing)
+        #expect(entries.last?.capabilities.isEmpty == true)
     }
 }

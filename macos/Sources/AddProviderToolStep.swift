@@ -74,7 +74,7 @@ struct AddProviderToolStep: View {
                     Button("Add a Separate Login…", action: flow.startSeparateLogin)
                         .disabled(flow.isBusy)
                 }
-            } else if monitor.accountStates[account] == .signedOut || signIn.waiting.contains(account) {
+            } else if monitor.accountStates[account] == .signedOut || signIn.waiting.contains(account) || signIn.issue(of: account) != nil {
                 card(
                     "Sign in to \(flow.accountName.isEmpty || account == tool.provider ? tool.name : flow.accountName)",
                     detail: listing.signInExplanation
@@ -86,7 +86,7 @@ struct AddProviderToolStep: View {
                         Text("Waiting for sign-in…").foregroundStyle(.secondary)
                     }
                 }
-                if let issue = signIn.issue { Text(issue).foregroundStyle(.orange) }
+                if let issue = signIn.issue(of: account) { Text(issue).foregroundStyle(.orange) }
             } else if monitor.isDiscovering {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -109,6 +109,7 @@ struct AddProviderToolStep: View {
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)
+                    .disabled(flow.isBusy)
                     .onSubmit { Task { await flow.createAccount() } }
                 Button("Create and Sign In") { Task { await flow.createAccount() } }
                     .disabled(flow.isBusy || flow.accountName.trimmingCharacters(in: .whitespaces).isEmpty)

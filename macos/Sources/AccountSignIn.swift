@@ -8,8 +8,8 @@ final class AccountSignIn: ObservableObject {
     /// Accounts whose sign-in was opened and has not succeeded yet.
     @Published private(set) var waiting: Set<String> = []
 
-    /// Why the last sign-in could not be opened.
-    @Published private(set) var issue: String?
+    /// Why the last sign-in of an account could not be opened, by account.
+    @Published private var issues: [String: String] = [:]
 
     /// Knows the server each login belongs to.
     private let hosts: SignInHostStore
@@ -51,9 +51,12 @@ final class AccountSignIn: ObservableObject {
     /// The server an account's login belongs to, or nil when no sign-in was opened.
     func host(of account: String) -> String? { hosts.host(of: account) }
 
+    /// Why the last sign-in of an account could not be opened, or nil when it opened or none was asked for.
+    func issue(of account: String) -> String? { issues[account] }
+
     /// Opens the sign-in and checks the account until it succeeds. Opening it again restarts the wait.
     ///
-    /// An API account has no sign-in: nothing opens, and `issue` points to its key instead.
+    /// An API account has no sign-in: nothing opens, and `issue(of:)` points to its key instead.
     ///
     /// - Parameter host: The server to sign in to, for a tool that can use more than one. Nothing opens when the login
     ///   already belongs to another. Without it, a login returns to its own.
@@ -62,15 +65,14 @@ final class AccountSignIn: ObservableObject {
         host: String? = nil
     ) {
         stop(account)
-        issue = nil
         if let connection = bridge.connections.first(where: { $0.id == account }), connection.usesApiKey {
-            issue = "\(connection.name) uses an API key, not a sign-in. Replace its key in Providers."
+            issues[account] = "\(connection.name) uses an API key, not a sign-in. Replace its key in Providers."
             return
         }
         do {
             let server = try host.map { try hosts.bind(account, to: $0) } ?? hosts.host(of: account)
             if let host, server != host {
-                issue = "This login signs in to \(server ?? "another host"). Add a separate login for \(host)."
+                issues[account] = "This login signs in to \(server ?? "another host"). Add a separate login for \(host)."
                 return
             }
             let command = bridge.signInCommand(
@@ -83,21 +85,22 @@ final class AccountSignIn: ObservableObject {
             )
             if !open(script) {
                 try? FileManager.default.removeItem(at: script)
-                issue = "Could not open Terminal."
+                issues[account] = "Could not open Terminal."
                 return
             }
         } catch {
-            issue = "Could not prepare the sign-in: \(error.localizedDescription)"
+            issues[account] = "Could not prepare the sign-in: \(error.localizedDescription)"
             return
         }
         waiting.insert(account)
         checks[account] = Task { await wait(for: account) }
     }
 
-    /// Stops waiting for an account. A sign-in open in Terminal is not affected.
+    /// Stops waiting for an account and forgets why its sign-in could not be opened. A sign-in open in Terminal is not affected.
     func stop(_ account: String) {
         checks.removeValue(forKey: account)?.cancel()
         waiting.remove(account)
+        issues[account] = nil
     }
 
     /// Checks an account until it is signed in, the wait is stopped or too much time passes.

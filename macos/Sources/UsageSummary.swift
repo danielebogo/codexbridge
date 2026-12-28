@@ -129,6 +129,9 @@ struct UsageSummary {
         var id: String { slug }
     }
 
+    /// The whole days of the period.
+    let interval: DateInterval
+
     /// The period and filter added up.
     let totals: Totals
 
@@ -153,6 +156,7 @@ struct UsageSummary {
         calendar: Calendar
     ) {
         let interval = period.interval(endingAt: now, calendar: calendar)
+        self.interval = interval
         let entries = record.entries(calendar: calendar).filter(filter.includes)
         let current = entries.filter { interval.contains($0.day) && $0.day < interval.end }
         let earlier = Self.previous(of: interval, period: period, calendar: calendar)

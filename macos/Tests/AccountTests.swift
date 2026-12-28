@@ -44,7 +44,7 @@ struct AccountTests {
         #expect(await services.monitor.checkAccount("claude-work") == .signedIn)
 
         #expect(services.signedOutAccounts.isEmpty)
-        #expect(services.offeredModels.map(\.id.account) == ["claude-work", "claude-work"])
+        #expect(services.offeredCatalogs.map(\.account) == ["claude-work"])
     }
 
     @Test func test_decode_unknownReason_isNotASignOut() throws {
@@ -68,7 +68,7 @@ struct AccountTests {
             )
         }
         #expect(services.signedOutAccounts.isEmpty)
-        #expect(services.offeredModels.isEmpty)
+        #expect(services.offeredCatalogs.isEmpty)
         #expect(try !services.bridge.isEnabled(account("claude")))
 
         await services.bridge.setEnabled(
@@ -98,7 +98,7 @@ struct AccountTests {
         #expect(await services.remove(try account("claude-work")))
 
         #expect(services.bridge.connections.map(\.id) == ["claude"])
-        #expect(services.offeredModels.isEmpty)
+        #expect(services.offeredCatalogs.isEmpty)
         #expect(services.monitor.accountStates.isEmpty)
     }
 
@@ -219,7 +219,7 @@ struct AccountTests {
 
         #expect(!isOpened)
         #expect(signIn.waiting.isEmpty)
-        #expect(signIn.issue == "This login signs in to acme.ghe.com. Add a separate login for other.ghe.com.")
+        #expect(signIn.issue(of: "copilot-work") == "This login signs in to acme.ghe.com. Add a separate login for other.ghe.com.")
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["copilot-work"], "no draft stays behind")
     }
 
@@ -361,7 +361,7 @@ struct AccountTests {
         services.signIn.start("openrouter-work")
 
         #expect(services.signIn.waiting.isEmpty)
-        #expect(services.signIn.issue == "openrouter-work uses an API key, not a sign-in. Replace its key in Providers.")
+        #expect(services.signIn.issue(of: "openrouter-work") == "openrouter-work uses an API key, not a sign-in. Replace its key in Providers.")
     }
 
     @Test func test_checkAccount_reportWithoutTheAccount_isNoLongerSignedIn() async {

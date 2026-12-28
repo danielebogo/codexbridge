@@ -8,6 +8,8 @@ import Testing
 // - An automatic check the user turned off, or a manual one blocked with it
 // - A version announced again after every check or relaunch, or although the user saw it in the app
 // - Repeated panel openings or a manual check during the automatic check interval
+// - An older version announced after a newer one, or taken for the last one announced
+// - An installation that starts while the bridge changes
 @MainActor
 struct BridgeUpdatesTests {
     /// Keeps choices out of the real preferences.
@@ -18,6 +20,9 @@ struct BridgeUpdatesTests {
     private final class Publication {
         /// Whether the next check finds the package.
         var hasPackage: Bool
+
+        /// The version published.
+        var version = "9999.0.0"
 
         /// Whether the release can be fetched.
         var isPublished = true
@@ -40,11 +45,14 @@ struct BridgeUpdatesTests {
             findRelease: {
                 publication.checks += 1
                 if !publication.isPublished { throw UpdateFailure.releaseUnavailable }
-                return try UpdateRelease.newer(hasPackage: publication.hasPackage)
+                return try UpdateRelease.newer(
+                    publication.version,
+                    hasPackage: publication.hasPackage
+                )
             },
             verify: { _ in
                 VerifiedUpdate(
-                    version: "9999.0.0",
+                    version: publication.version,
                     archive: publication.hasPackage ? UpdateRelease.archive : nil
                 )
             },
@@ -166,5 +174,61 @@ struct BridgeUpdatesTests {
 
         #expect(updates.lastChecked != nil)
         #expect(makeUpdates(publication).lastChecked == updates.lastChecked)
+    }
+
+    @Test func test_check_newerVersionFoundBeforeTheNotice_announcesOnlyThatOne() async throws {
+        let publication = Publication(hasPackage: true)
+        let updates = makeUpdates(publication)
+        let permission = MockSuspension()
+        notifier.beforeNotice = { await permission.hold() }
+        let launch = Task { await updates.check(.launch) }
+        await permission.reached()
+        publication.version = "9999.1.0"
+
+        await updates.check(.manual)
+        permission.release()
+        await launch.value
+
+        #expect(updates.offer?.version == "9999.1.0")
+        #expect(notifier.notices.isEmpty, "the user already saw the newer one")
+    }
+
+    @Test func test_check_newerVersionFoundDuringDelivery_isNotAnnouncedAgain() async {
+        let publication = Publication(hasPackage: true)
+        let updates = makeUpdates(publication)
+        let delivery = MockSuspension()
+        notifier.whileDelivering = { await delivery.hold() }
+        let launch = Task { await updates.check(.launch) }
+        await delivery.reached()
+        notifier.whileDelivering = {}
+        publication.version = "9999.1.0"
+        await updates.check(.manual)
+        delivery.release()
+        await launch.value
+
+        await makeUpdates(publication).check(.launch)
+
+        #expect(notifier.notices == [.update(version: "9999.0.0")])
+    }
+
+    @Test func test_canInstall_bridgeChanging_waitsForIt() async throws {
+        let updates = makeUpdates(Publication(hasPackage: true))
+        let fixture = try BridgeControllerFixture()
+        let bridge = fixture.makeController()
+        await bridge.refresh()
+        #expect(!updates.canInstall(over: bridge), "nothing is offered yet")
+        await updates.check(.manual)
+        #expect(updates.canInstall(over: bridge))
+        let suspension = MockSuspension()
+        fixture.beforeAnswer = { _ in await suspension.hold() }
+        let change = Task { await bridge.connectCodex() }
+        await suspension.reached()
+        fixture.beforeAnswer = { _ in }
+
+        #expect(!updates.canInstall(over: bridge))
+        suspension.release()
+        await change.value
+
+        #expect(updates.canInstall(over: bridge))
     }
 }

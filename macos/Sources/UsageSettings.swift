@@ -105,7 +105,10 @@ struct UsageSettings: View {
             )
         }
         missingData(totals)
-        UsageChart(days: summary.days)
+        UsageChart(
+            days: summary.days,
+            interval: summary.interval
+        )
         HStack(alignment: .top, spacing: 16) {
             accounts(summary.accounts)
                 .frame(maxWidth: .infinity, alignment: .topLeading)

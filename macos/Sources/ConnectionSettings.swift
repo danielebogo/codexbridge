@@ -178,7 +178,7 @@ struct ConnectionSettings: View {
                 if isChecking || signIn.waiting.contains(connection.id) { ProgressView().controlSize(.small) }
                 result
             }
-            if let issue = signIn.issue { Text(issue).font(.callout).foregroundStyle(.orange) }
+            if state != .signedIn, let issue = signIn.issue(of: connection.id) { Text(issue).font(.callout).foregroundStyle(.orange) }
         }
     }
 

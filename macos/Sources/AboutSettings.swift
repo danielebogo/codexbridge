@@ -37,7 +37,10 @@ struct AboutSettings: View {
                 .padding(.vertical, 8)
             }
             Section {
-                UpdateStatusRow(updates: updates)
+                UpdateStatusRow(
+                    updates: updates,
+                    bridge: bridge
+                )
             } header: {
                 Text("Software Update")
             } footer: {

@@ -17,8 +17,11 @@ final class DiagnosticsMonitor: ObservableObject {
     /// Resource use over the last five minutes, oldest first.
     @Published private(set) var samples: [DiagnosticsSample] = []
 
-    /// Why the last read or export failed, or nil after a successful one.
+    /// Why the last read failed, or nil after a successful one.
     @Published private(set) var issue: String?
+
+    /// Why the last export failed. The reads that follow keep it; the next export or closing the page clears it.
+    @Published private(set) var exportIssue: String?
 
     /// Reads the report, or nil when it could not be read.
     private let read: () async -> BridgeDiagnostics?
@@ -72,6 +75,7 @@ final class DiagnosticsMonitor: ObservableObject {
         timer?.invalidate()
         timer = nil
         generation += 1
+        exportIssue = nil
     }
 
     /// Reads the report and adds a sample while the bridge runs. A failed read keeps the last report.
@@ -112,17 +116,18 @@ final class DiagnosticsMonitor: ObservableObject {
 
     /// Writes a redacted diagnostics report to the file the user chose.
     ///
-    /// - Returns: Whether the file was written. `issue` explains a failure.
+    /// - Returns: Whether the file was written. `exportIssue` explains a failure.
     func export(to file: URL) async -> Bool {
+        exportIssue = nil
         guard let data = await exportReport() else {
-            issue = "Could not create the diagnostics report. See Log."
+            exportIssue = "Could not create the diagnostics report. See Log."
             return false
         }
         do {
             try data.write(to: file, options: .atomic)
             return true
         } catch {
-            issue = "Could not save the diagnostics report: \(error.localizedDescription)"
+            exportIssue = "Could not save the diagnostics report: \(error.localizedDescription)"
             return false
         }
     }

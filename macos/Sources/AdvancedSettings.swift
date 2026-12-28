@@ -18,7 +18,7 @@ struct AdvancedSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let issue = diagnostics.issue {
+                ForEach([diagnostics.issue, diagnostics.exportIssue].compactMap { $0 }, id: \.self) { issue in
                     Label(issue, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 if diagnostics.report?.running == false {

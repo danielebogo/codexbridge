@@ -6,10 +6,14 @@ extension UpdateRelease {
 
     /// A release newer than any installed version.
     ///
+    /// - Parameter version: Its version.
     /// - Parameter hasPackage: Whether its archive has been published.
-    static func newer(hasPackage: Bool) throws -> UpdateRelease {
+    static func newer(
+        _ version: String = "9999.0.0",
+        hasPackage: Bool
+    ) throws -> UpdateRelease {
         let asset = #"{"name":"\#(archive.lastPathComponent)","state":"uploaded","url":"https://api.github.com/assets/1","browser_download_url":"\#(archive)"}"#
-        let json = #"{"tag_name":"v9999.0.0","html_url":"https://github.com/danielebogo/codexbridge/releases/tag/v9999.0.0","assets":[\#(hasPackage ? asset : "")]}"#
+        let json = #"{"tag_name":"v\#(version)","html_url":"https://github.com/danielebogo/codexbridge/releases/tag/v\#(version)","assets":[\#(hasPackage ? asset : "")]}"#
         return try JSONDecoder().decode(UpdateRelease.self, from: Data(json.utf8))
     }
 }

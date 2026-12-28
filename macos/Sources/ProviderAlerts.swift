@@ -235,8 +235,16 @@ final class ProviderAlerts: ObservableObject {
     }
 
     /// The notification for the accounts that are low on credit now, or nil when none is.
+    ///
+    /// An account that was low, and may have recovered because what is left could not be read, is named only when no
+    /// other is known to be low, and never as one that needs a top-up.
     private func lowCreditNotice() -> BridgeNotice? {
-        let low = lowAccounts.sorted { accountName($0) < accountName($1) }
+        let affected = lowAccounts.sorted { accountName($0) < accountName($1) }
+        let low = affected.filter { account in credits[account]?.dollarsLeft.map { $0.amount < lowCreditThreshold } ?? false }
+        if low.isEmpty {
+            let unverified = affected.filter { credits[$0]?.dollarsLeft?.isUpperBound ?? true }
+            return unverified.isEmpty ? nil : .creditUnverified(accounts: unverified.map(accountName))
+        }
         if low.count == 1, let account = low.first, let left = credits[account]?.dollarsLeft {
             if left.isUpperBound, let cap = left.cap {
                 return .lowCreditCap(
@@ -250,6 +258,6 @@ final class ProviderAlerts: ObservableObject {
                 cap: left.cap
             )
         }
-        return low.isEmpty ? nil : .lowCredits(accounts: low.map(accountName))
+        return .lowCredits(accounts: low.map(accountName))
     }
 }

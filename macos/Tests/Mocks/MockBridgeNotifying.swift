@@ -10,6 +10,9 @@ final class MockBridgeNotifying: BridgeNotifying {
     /// Whether notifications are accepted.
     var stubbedDelivery = true
 
+    /// Awaited before the notice is built, as macOS reads the permission, so that a test can change what it says.
+    var beforeNotice: () async -> Void = {}
+
     /// Runs while a notification is being delivered.
     var duringDelivery: () -> Void = {}
 
@@ -31,6 +34,7 @@ final class MockBridgeNotifying: BridgeNotifying {
         _ event: NotificationEvent,
         _ notice: () -> BridgeNotice?
     ) async -> Bool {
+        await beforeNotice()
         guard let notice = notice() else { return false }
         notices.append(notice)
         duringDelivery()

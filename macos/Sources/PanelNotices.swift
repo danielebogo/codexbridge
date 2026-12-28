@@ -56,9 +56,9 @@ struct PanelNotices: View {
                 title: "Version \(version) is available",
                 message: bridge.installation == .bundled ? updateConsequence : nil
             ) {
-                Button("Install and Relaunch") { updates.install() }
+                Button("Install and Relaunch") { updates.install(over: bridge) }
                     .buttonStyle(PanelButtonStyle(prominence: .primary))
-                    .disabled(updates.busy || bridge.operation != nil)
+                    .disabled(!updates.canInstall(over: bridge))
             }
         case .releaseOnly(let version, let page):
             PanelNotice(

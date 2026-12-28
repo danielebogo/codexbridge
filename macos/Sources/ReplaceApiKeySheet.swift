@@ -77,7 +77,7 @@ struct ReplaceApiKeySheet: View {
             key = ""
             dismiss()
             await alerts.replacedKey(of: connection.id)
-            _ = await monitor.checkAccount(connection.id)
+            await monitor.checkChangedAccount(connection.id)
         }
     }
 }

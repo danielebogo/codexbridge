@@ -525,4 +525,25 @@ struct BridgeControllerTests {
         #expect(controller.connections.map(\.id) == ["claude", "custom-lab"])
         #expect(controller.snapshot?.currentProblems == [ProviderProblem(connection: "custom-lab", kind: .auth)])
     }
+
+    @Test func test_refresh_statusUnreadable_keepsTheAccountsUntilTheNextOne() async throws {
+        let fixture = try BridgeControllerFixture()
+        fixture.connections = ["claude", "custom-lab"]
+        let controller = fixture.makeController()
+        await controller.refresh()
+        fixture.statusExitCode = 1
+
+        await controller.refresh()
+
+        #expect(controller.snapshot == nil)
+        #expect(controller.connections.map(\.id) == ["claude", "custom-lab"])
+        fixture.statusExitCode = 0
+        fixture.modelsError = "The bridge model configuration could not be read."
+        await controller.refresh()
+        #expect(controller.connections.map(\.id) == ["claude", "custom-lab"])
+        fixture.modelsError = nil
+        fixture.connections = ["claude"]
+        await controller.refresh()
+        #expect(controller.connections.map(\.id) == ["claude"])
+    }
 }

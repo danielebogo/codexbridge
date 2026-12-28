@@ -35,8 +35,12 @@ final class BridgeMonitor: ObservableObject {
     /// Whether provider catalogs are being read.
     @Published private(set) var isDiscovering = false
 
-    /// Accounts forgotten while a discovery runs, whose results it drops when it ends.
-    private var forgottenDuringDiscovery: Set<String> = []
+    /// Counts, by account, the removals and the changed keys or model names, so that a discovery that started before
+    /// one drops that account's results.
+    private var accountGenerations: [String: Int] = [:]
+
+    /// Changed accounts that wait for a check of their own.
+    private var pendingChecks: Set<String> = []
 
     /// The named accounts the last status that read the configuration listed.
     private var listedAccounts: Set<String> = []
@@ -82,6 +86,9 @@ final class BridgeMonitor: ObservableObject {
             if reportedSignedOut != oldValue { defaults.set(reportedSignedOut.sorted(), forKey: Self.signedOutKey) }
         }
     }
+
+    /// Whether macOS is being asked to show a sign-in notice, so that another check does not submit a second one.
+    private var isAnnouncingSignedOut = false
 
     /// New models no notification covers yet. One being submitted owns its models and returns them if it fails.
     private var unannounced: [DiscoveredModel] = []
@@ -148,6 +155,7 @@ final class BridgeMonitor: ObservableObject {
     func check(at date: Date = Date()) async {
         await checkHealth()
         if Task.isCancelled { return }
+        await runPendingChecks()
         if isDiscoveryDue(at: date) { await discoverModels(at: date) }
         await announceModels()
         await announceSignedOut()
@@ -186,13 +194,41 @@ final class BridgeMonitor: ObservableObject {
         catalogs.first { $0.account == account }?.keyUnproved ?? false
     }
 
+    /// Checks an account whose key or model names changed, as soon as no other discovery runs.
+    ///
+    /// What the previous checks found no longer applies: the state is dropped, and so is the result of a discovery
+    /// still running. A check the bridge is too busy for is tried again by the next periodic one.
+    /// - Parameter account: The changed account.
+    func checkChangedAccount(_ account: String) async {
+        accountGenerations[account, default: 0] += 1
+        accountStates[account] = nil
+        pendingChecks.insert(account)
+        await runPendingChecks()
+    }
+
+    /// Checks the changed accounts one at a time, unless a discovery runs: they are checked when it ends.
+    private func runPendingChecks() async {
+        while !isDiscovering, let account = pendingChecks.first {
+            let generation = accountGenerations[account]
+            let answered = await readModels(
+                at: Date(),
+                account: account
+            )
+            // Changed again meanwhile, and still waiting, or removed, and no longer waiting.
+            if generation != accountGenerations[account] { continue }
+            if answered == nil { return }
+            pendingChecks.remove(account)
+        }
+    }
+
     /// Drops what is known about an account the user removed.
     func forget(_ account: String) {
-        if isDiscovering { forgottenDuringDiscovery.insert(account) }
+        accountGenerations[account, default: 0] += 1
+        pendingChecks.remove(account)
         catalogs.removeAll { $0.account == account }
         accountStates[account] = nil
         unannounced.removeAll { $0.id.account == account }
-        reportedSignedOut.remove(account)
+        takeBackSignInNotice(naming: [account])
         history.forget(account)
     }
 
@@ -323,9 +359,9 @@ final class BridgeMonitor: ObservableObject {
         }
     }
 
-    /// Compares provider catalogs with the baseline and queues additions to be announced together.
+    /// Reads the catalogs, then checks the accounts that changed meanwhile.
     ///
-    /// Runs one discovery at a time, because each one launches every provider CLI.
+    /// Those checks have a task of their own, so neither the caller waits for them nor its cancellation stops them.
     /// - Parameter account: The only account to ask, or nil for all of them.
     /// - Returns: Whether any account answered, or nil when the discovery did not run or was cancelled.
     @discardableResult
@@ -334,18 +370,36 @@ final class BridgeMonitor: ObservableObject {
         account: String? = nil
     ) async -> Bool? {
         if isDiscovering { return nil }
+        let answered = await readModels(
+            at: date,
+            account: account
+        )
+        if !pendingChecks.isEmpty { Task { await runPendingChecks() } }
+        return answered
+    }
+
+    /// Compares provider catalogs with the baseline and queues additions to be announced together.
+    ///
+    /// Runs one discovery at a time, because each one launches every provider CLI.
+    /// - Parameter account: The only account to ask, or nil for all of them.
+    /// - Returns: Whether any account answered, or nil when the discovery did not run or was cancelled.
+    private func readModels(
+        at date: Date,
+        account: String?
+    ) async -> Bool? {
+        if isDiscovering { return nil }
         isDiscovering = true
-        forgottenDuringDiscovery = []
+        let started = accountGenerations
         defer { isDiscovering = false }
         let read = await bridge.readCatalogs(of: account)
         guard let read, !Task.isCancelled else { return nil }
-        // An account removed while its CLI answered must not come back with that answer.
-        let forgotten = forgottenDuringDiscovery
+        // An account removed or changed while its CLI answered must not get that answer.
+        let isCurrent = { (account: String) in self.accountGenerations[account] == started[account] }
         let report = ModelCatalog.Report(
-            catalogs: read.catalogs.filter { !forgotten.contains($0.account) },
-            problems: read.problems?.filter { !forgotten.contains($0.account) }
+            catalogs: read.catalogs.filter { isCurrent($0.account) },
+            problems: read.problems?.filter { isCurrent($0.account) }
         )
-        if let account, forgotten.contains(account) { return nil }
+        if let account, !isCurrent(account) { return nil }
         let catalogs = report.catalogs
         if account == nil { lastDiscovery = date }
         for catalog in catalogs { accountStates[catalog.account] = .signedIn }
@@ -358,10 +412,7 @@ final class BridgeMonitor: ObservableObject {
             accountStates[account] = .failed
         }
         let answered = Set(catalogs.map(\.account))
-        if !reportedSignedOut.isDisjoint(with: answered) {
-            reportedSignedOut.subtract(answered)
-            if reportedSignedOut.isEmpty { notifier.withdraw(.signIn) }
-        }
+        takeBackSignInNotice(naming: answered)
         self.catalogs = self.catalogs.filter { !answered.contains($0.account) } + catalogs
         unannounced += history.record(
             catalogs,
@@ -390,24 +441,49 @@ final class BridgeMonitor: ObservableObject {
         if !accepted { unannounced = submitted + unannounced }
     }
 
-    /// Announces accounts that signed out while Codex offers their models, once until they answer again.
+    /// Withdraws the sign-in notice when it names an account that answered or was removed.
+    ///
+    /// The other accounts it names count as not reported again, so the next check announces the ones still signed out.
+    private func takeBackSignInNotice(naming accounts: Set<String>) {
+        if reportedSignedOut.isDisjoint(with: accounts) { return }
+        reportedSignedOut = []
+        notifier.withdraw(.signIn)
+    }
+
+    /// Announces accounts that signed out while Codex offers their models, once until one of them answers again.
+    ///
+    /// The notice replaces the one before, so it names every signed-out account, including those already reported.
     private func announceSignedOut() async {
-        if unreportedSignedOut.isEmpty { return }
+        if isAnnouncingSignedOut || unreportedSignedOut.isEmpty { return }
+        isAnnouncingSignedOut = true
+        defer { isAnnouncingSignedOut = false }
         var submitted: Set<String> = []
+        var named: Set<String> = []
         let accepted = await notifier.notify(.signIn) {
             if Task.isCancelled || !bridge.isModelListCurrent { return nil }
             submitted = unreportedSignedOut
+            if submitted.isEmpty { return nil }
+            named = signedOut
             // Taken off the list at once, so a check that starts before macOS answers does not repeat it.
             reportedSignedOut.formUnion(submitted)
-            return submitted.isEmpty ? nil : .signIn(accounts: submitted.map(bridge.accountName).sorted())
+            return .signIn(accounts: named.map(bridge.accountName).sorted())
         }
-        if !accepted { reportedSignedOut.subtract(submitted) }
+        if !accepted {
+            reportedSignedOut.subtract(submitted)
+        } else if !named.isSubset(of: reportedSignedOut) {
+            // An account answered or was removed before macOS showed the notice, which an earlier withdrawal missed.
+            reportedSignedOut = []
+            notifier.withdraw(.signIn)
+        }
+    }
+
+    /// Signed-out accounts with models in the picker.
+    private var signedOut: Set<String> {
+        Set(bridge.addedModels.map(\.account)).filter { accountStates[$0] == .signedOut }
     }
 
     /// Signed-out accounts with models in the picker that the user has not been told about.
-    private var unreportedSignedOut: Set<String> {
-        Set(bridge.addedModels.map(\.account)).filter { accountStates[$0] == .signedOut && !reportedSignedOut.contains($0) }
-    }
+    private var unreportedSignedOut: Set<String> { signedOut.subtracting(reportedSignedOut) }
 
     /// Persists a changed baseline and refreshes the panel.
     private func saveHistory(replacing previous: ModelHistory) {

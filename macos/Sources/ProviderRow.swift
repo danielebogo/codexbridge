@@ -39,6 +39,9 @@ struct ProviderRow: View {
                         Text(detail)
                             .font(.callout)
                             .foregroundStyle(needsAttention ? .orange : .secondary)
+                        if isSignedOut, let issue = signIn.issue(of: connection.id) {
+                            Text(issue).font(.callout).foregroundStyle(.orange)
+                        }
                     }
                     Spacer()
                     if !isSignedOut { modelCount }

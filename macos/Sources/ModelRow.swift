@@ -68,10 +68,10 @@ struct ModelRow: View {
                 Text(isAdding ? "Adding…" : "Not added").foregroundStyle(.secondary)
             }
         } context: {
-            Text(context ?? "—")
+            Text(entry.contextSummary ?? "—")
                 .font(.callout.monospacedDigit())
-                .foregroundStyle(context == nil ? .tertiary : .primary)
-                .accessibilityLabel(context.map { "Context \($0)" } ?? "Context unknown")
+                .foregroundStyle(entry.contextSummary == nil ? .tertiary : .primary)
+                .accessibilityLabel(entry.contextSummary.map { "Context \($0)" } ?? "Context unknown")
         } capabilities: {
             capabilities
         } price: {
@@ -118,17 +118,14 @@ struct ModelRow: View {
         return connection.knownMethod
     }
 
-    /// The context window, or nil until the model is added.
-    private var context: String? { entry.route?.contextSummary }
-
     /// The route's price per million tokens, or who pays when the provider lists no price.
     @ViewBuilder private var price: some View {
         let connection = bridge.connections.first { $0.id == entry.identity.account }
-        if let pricing = entry.route?.pricing, !pricing.isFree {
+        if let pricing = entry.pricing, !pricing.isFree {
             Text(pricing.summary)
                 .font(.callout.monospacedDigit())
                 .accessibilityLabel("\(pricing.detail) per million tokens")
-        } else if entry.route?.pricing?.isFree == true || connection?.billing == "free" {
+        } else if entry.pricing?.isFree == true || connection?.billing == "free" {
             StatusChip(text: "Free · may log", tint: .orange)
                 .help("Free endpoints may record prompts and responses.")
         } else if let billing = connection?.billingName {
@@ -138,14 +135,16 @@ struct ModelRow: View {
         }
     }
 
-    /// Dims what the model does not support, so the icons stay aligned.
+    /// Dims what the model does not support, so the icons stay aligned. Before the model is added, what its catalog
+    /// does not report is unknown and is left out.
     @ViewBuilder private var capabilities: some View {
-        if entry.route != nil {
+        if entry.route != nil || !entry.capabilities.isEmpty {
             HStack(spacing: 7) {
                 ForEach(ModelCapability.allCases) { capability in
                     let isSupported = entry.capabilities.contains(capability)
                     Image(systemName: capability.symbol)
                         .foregroundStyle(isSupported ? .secondary : .quaternary)
+                        .opacity(isSupported || entry.route != nil ? 1 : 0)
                         .accessibilityHidden(!isSupported)
                         .accessibilityLabel(capability.rawValue)
                 }

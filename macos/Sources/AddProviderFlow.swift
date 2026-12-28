@@ -318,12 +318,13 @@ final class AddProviderFlow: ObservableObject {
     /// while it remains, so the flow never leaves an account behind unseen.
     func createAccount() async {
         guard let provider, canAddSeparateLogin, account == nil, hostRefusal == nil, !isBusy else { return }
+        let name = accountName
         isBusy = true
         defer { isBusy = false }
         issue = nil
         guard await discardCreatedAccount() else { return }
         await bridge.waitUntilIdle()
-        guard let created = await bridge.addAccount(provider: provider, name: accountName) else {
+        guard let created = await bridge.addAccount(provider: provider, name: name) else {
             issue = bridge.issue ?? "Could not add the account."
             return
         }
@@ -361,6 +362,7 @@ final class AddProviderFlow: ObservableObject {
 
     /// Adds the chosen models to Codex.
     ///
+    /// Nothing is added when the provider stopped offering one of them: `issue` names it, and the rest stays chosen.
     /// - Returns: The connected account, or nil when it failed and the step stays open.
     func addModels() async -> String? {
         guard let account, !chosenModels.isEmpty, !isBusy else { return nil }
@@ -368,7 +370,15 @@ final class AddProviderFlow: ObservableObject {
         defer { isBusy = false }
         issue = nil
         await bridge.waitUntilIdle()
-        let models = offeredModels.map(\.model).filter(chosenModels.contains)
+        let offered = offeredModels.map(\.model)
+        let withdrawn = chosenModels.subtracting(offered)
+        // The list can change while it is on screen. A model it no longer shows could not be taken out by hand.
+        if !withdrawn.isEmpty {
+            chosenModels.subtract(withdrawn)
+            issue = "No longer offered: \(withdrawn.sorted().joined(separator: ", ")). Check your choice, then add the models again."
+            return nil
+        }
+        let models = offered.filter(chosenModels.contains)
         guard await bridge.addModels(models, from: account) else {
             issue = bridge.issue ?? "Could not add the models."
             return nil

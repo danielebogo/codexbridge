@@ -104,9 +104,9 @@ final class AppServices {
     }
 
     /// Everything the accounts that are turned on reported.
-    var offeredModels: [DiscoveredModel] {
+    var offeredCatalogs: [ModelCatalog] {
         let disabled = bridge.disabledAccounts
-        return monitor.catalogs.filter { !disabled.contains($0.account) }.flatMap(\.discoveredModels)
+        return monitor.catalogs.filter { !disabled.contains($0.account) }
     }
 
     /// Accounts in use whose CLI says that nobody is signed in.

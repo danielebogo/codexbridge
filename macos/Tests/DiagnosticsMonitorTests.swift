@@ -9,6 +9,7 @@ import Testing
 // - An export that reports success when the file could not be written
 // - Reads that overlap, or one that finishes after the page closed
 // - A page opened and closed at once that still reads
+// - An export that failed, whose explanation the next read of the page clears
 @MainActor
 struct DiagnosticsMonitorTests {
     /// What the next read returns.
@@ -139,7 +140,7 @@ struct DiagnosticsMonitorTests {
 
         #expect(!saved)
         #expect(!FileManager.default.fileExists(atPath: file.path))
-        #expect(monitor.issue == "Could not create the diagnostics report. See Log.")
+        #expect(monitor.exportIssue == "Could not create the diagnostics report. See Log.")
     }
 
     @Test func test_refresh_whileAReadRuns_doesNotReadAgain() async throws {
@@ -182,5 +183,22 @@ struct DiagnosticsMonitorTests {
         for _ in 0..<20 { await Task.yield() }
 
         #expect(source.reads == 0)
+    }
+
+    @Test func test_refresh_afterAFailedExport_keepsItsExplanation() async throws {
+        let monitor = makeMonitor()
+        source.report = try .fixture()
+        source.export = nil
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = await monitor.export(to: file)
+
+        await monitor.refresh()
+
+        #expect(monitor.exportIssue == "Could not create the diagnostics report. See Log.")
+        #expect(monitor.issue == nil)
+        source.export = Data("{}".utf8)
+        #expect(await monitor.export(to: file))
+        #expect(monitor.exportIssue == nil)
     }
 }

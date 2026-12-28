@@ -13,6 +13,8 @@ import Testing
 // - Codex's configuration edited for a moment, unreadable, or changed by an intentional stop
 // - An account that never signed in, stays signed out across relaunches, or signs out again
 // - New models of an account removed while the app was closed
+// - A sign-in notice that still names an account after it answered or was removed, even while macOS takes the notice
+// - A key replaced during a discovery and never checked, or checked after the account was removed
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -528,5 +530,141 @@ struct BridgeMonitorTests {
 
         #expect(forgotten == ["claude-work"])
         #expect(monitor.catalogs.isEmpty)
+    }
+
+    /// Reports Claude and Grok, both with models in Codex, as signed out.
+    private func signOutBoth() {
+        bridge.addedModels = [.init(provider: "claude", model: "opus"), .init(provider: "grok", model: "grok-5")]
+        bridge.stubbedProblems = [
+            AccountProblem(provider: "claude", reason: .signedOut),
+            AccountProblem(provider: "grok", reason: .signedOut),
+        ]
+    }
+
+    @Test func test_signIn_oneOfTwoAnswers_isReplacedByOneThatNamesTheOther() async {
+        signOutBoth()
+        let monitor = makeMonitor()
+        await discover(monitor, [])
+        #expect(notifier.notices == [.signIn(accounts: ["Claude Code", "Grok"])])
+        bridge.stubbedProblems = [AccountProblem(provider: "grok", reason: .signedOut)]
+
+        await discover(monitor, [catalog("claude", "opus")])
+
+        #expect(notifier.withdrawn == [.signIn])
+        #expect(notifier.notices.last == .signIn(accounts: ["Grok"]))
+        #expect(notifier.notices.count == 2)
+    }
+
+    @Test func test_signIn_accountRemoved_isTakenBack() async {
+        signOutBoth()
+        bridge.stubbedProblems.removeLast()
+        let monitor = makeMonitor()
+        await discover(monitor, [])
+
+        monitor.forget("claude")
+
+        #expect(notifier.withdrawn == [.signIn])
+    }
+
+    @Test func test_signIn_anotherAccountSignsOut_namesBoth() async {
+        signOutBoth()
+        let grok = bridge.stubbedProblems.removeLast()
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("grok", "grok-5")])
+        bridge.stubbedProblems.append(grok)
+
+        await discover(monitor, [])
+
+        #expect(notifier.notices.last == .signIn(accounts: ["Claude Code", "Grok"]))
+    }
+
+    @Test func test_signIn_accountRemovedDuringDelivery_isTakenBackAndNamesTheOther() async {
+        signOutBoth()
+        let monitor = makeMonitor()
+        notifier.duringDelivery = { monitor.forget("claude") }
+        await discover(monitor, [])
+        notifier.duringDelivery = {}
+        #expect(notifier.withdrawn == [.signIn, .signIn], "once at the removal, and once macOS has the notification")
+
+        bridge.stubbedProblems.removeFirst()
+        await discover(monitor, [])
+
+        #expect(notifier.notices.last == .signIn(accounts: ["Grok"]))
+    }
+
+    @Test func test_checkChangedAccount_duringADiscovery_dropsTheOldResultAndChecksAgain() async {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        bridge.stubbedCatalogs = []
+        bridge.stubbedProblems = [AccountProblem(provider: "claude", reason: .signedOut)]
+        bridge.duringDiscovery = { await suspension.hold() }
+        let discovery = Task { await monitor.discoverNow() }
+        await suspension.reached()
+
+        var states: [AccountState] = []
+        let observation = monitor.$accountStates.sink { states += [$0["claude"]].compactMap { $0 } }
+        await monitor.checkChangedAccount("claude")
+        #expect(bridge.receivedAccounts == [nil], "the check waits")
+        bridge.duringDiscovery = { [bridge, catalog = catalog("claude", "opus")] in
+            bridge.stubbedCatalogs = [catalog]
+            bridge.stubbedProblems = []
+        }
+        suspension.release()
+        _ = await discovery.value
+        while bridge.catalogCallCount < 2 || monitor.isDiscovering { await Task.yield() }
+
+        #expect(bridge.receivedAccounts == [nil, "claude"])
+        #expect(monitor.accountStates["claude"] == .signedIn)
+        #expect(!states.contains(.signedOut), "the old key's answer does not count")
+        observation.cancel()
+    }
+
+    @Test func test_checkChangedAccount_changedAgainDuringItsCheck_isCheckedOnceMore() async {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        bridge.stubbedCatalogs = [catalog("claude", "opus")]
+        bridge.duringDiscovery = { await suspension.hold() }
+        let first = Task { await monitor.checkChangedAccount("claude") }
+        await suspension.reached()
+        bridge.duringDiscovery = {}
+
+        await monitor.checkChangedAccount("claude")
+        suspension.release()
+        await first.value
+
+        #expect(bridge.receivedAccounts == ["claude", "claude"])
+        #expect(monitor.accountStates["claude"] == .signedIn)
+    }
+
+    @Test func test_checkChangedAccount_removedWhileItWaits_isNotChecked() async {
+        let monitor = makeMonitor()
+        let suspension = MockSuspension()
+        bridge.duringDiscovery = { await suspension.hold() }
+        let discovery = Task { await monitor.discoverNow() }
+        await suspension.reached()
+        bridge.duringDiscovery = {}
+        await monitor.checkChangedAccount("claude-work")
+
+        monitor.forget("claude-work")
+        suspension.release()
+        _ = await discovery.value
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(bridge.receivedAccounts == [nil])
+        #expect(monitor.accountStates["claude-work"] == nil)
+    }
+
+    @Test func test_checkChangedAccount_bridgeBusy_isCheckedByTheNextPeriodicCheck() async {
+        let monitor = makeMonitor()
+        bridge.stubbedCatalogs = nil
+        await monitor.checkChangedAccount("claude")
+        #expect(monitor.accountStates["claude"] == nil)
+        bridge.stubbedCatalogs = [catalog("claude", "opus")]
+
+        await monitor.check()
+        await monitor.check()
+
+        #expect(bridge.receivedAccounts == ["claude", "claude", nil])
+        #expect(monitor.accountStates["claude"] == .signedIn)
     }
 }

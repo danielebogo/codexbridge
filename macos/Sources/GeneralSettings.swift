@@ -32,7 +32,10 @@ struct GeneralSettings: View {
                         detail: lastCheck
                     )
                 }
-                UpdateStatusRow(updates: updates)
+                UpdateStatusRow(
+                    updates: updates,
+                    bridge: bridge
+                )
             }
             if let port = bridge.snapshot?.port, bridge.installation != .missing {
                 Section("Connection") {

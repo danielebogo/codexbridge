@@ -169,15 +169,24 @@ final class BridgeUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private func announceOffer(after trigger: Trigger) async {
         guard let version = offer?.version, version != defaults.string(forKey: Self.announcedKey) else { return }
         if trigger == .launch || trigger == .scheduled {
-            let accepted = await notifier?.notify(.update) { offer.map { .update(version: $0.version) } }
-            guard accepted == true else { return }
+            // A check that ends while macOS answers can offer another version, or show this one in the app.
+            let accepted = await notifier?.notify(.update) {
+                offer?.version == version && version != defaults.string(forKey: Self.announcedKey) ? .update(version: version) : nil
+            }
+            guard accepted == true, offer?.version == version else { return }
         }
         defaults.set(version, forKey: Self.announcedKey)
     }
 
+    /// Whether the offered update can be installed now. Relaunching the app would interrupt a change of the bridge.
+    func canInstall(over bridge: BridgeController) -> Bool {
+        guard case .installable = offer else { return false }
+        return !busy && bridge.operation == nil
+    }
+
     /// Opens Sparkle to verify, confirm and install the offered update.
-    func install() {
-        guard !busy, case .installable = offer, controller.updater.canCheckForUpdates else { return }
+    func install(over bridge: BridgeController) {
+        guard canInstall(over: bridge), controller.updater.canCheckForUpdates else { return }
         busy = true
         status = nil
         controller.updater.checkForUpdates()

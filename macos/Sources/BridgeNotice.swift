@@ -39,6 +39,10 @@ enum BridgeNotice: Equatable {
     /// The names of several prepaid accounts low on credit, announced together so that none replaces another.
     case lowCredits(accounts: [String])
 
+    /// The names of accounts that were low on credit when they were last read, while what is left now could not be
+    /// read: they may have recovered.
+    case creditUnverified(accounts: [String])
+
     /// The first line.
     var title: String {
         switch self {
@@ -61,6 +65,7 @@ enum BridgeNotice: Equatable {
         case .lowCreditCap(let account, _): return "\(account)’s API key is near its spending cap"
         case .providerProblems(let accounts): return "\(Self.list(accounts)) need attention"
         case .lowCredits(let accounts): return "\(Self.list(accounts)) are low on credit"
+        case .creditUnverified(let accounts): return "Could not check the credit of \(Self.list(accounts))"
         }
     }
 
@@ -94,6 +99,9 @@ enum BridgeNotice: Equatable {
             return "At most \(Self.dollars(cap)) is available on this key, because what is left of its cap could not be read. Raise its limit with the provider so its models keep answering."
         case .providerProblems: return "Their models don’t answer normally in Codex. Open Providers to see what each account needs."
         case .lowCredits: return "Add credit, or raise a key’s limit, with each provider so their models keep answering."
+        case .creditUnverified(let accounts):
+            let state = accounts.count == 1 ? "It was low when it was last read" : "They were low when they were last read"
+            return "\(state), and what is left now could not be read. Check it with the provider."
         }
     }
 
@@ -103,7 +111,7 @@ enum BridgeNotice: Equatable {
         case .newModels: return .newModels
         case .update: return .updates
         case .stopped, .unresponsive, .disconnected: return .panel
-        case .signIn, .providerProblem, .lowCredit, .lowCreditCap, .providerProblems, .lowCredits: return .providers
+        case .signIn, .providerProblem, .lowCredit, .lowCreditCap, .providerProblems, .lowCredits, .creditUnverified: return .providers
         case .budget: return .usage
         }
     }

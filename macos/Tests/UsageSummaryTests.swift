@@ -8,6 +8,7 @@ import Testing
 // - A filter that leaves other providers, accounts or models in the totals
 // - Subscription routes given a cost, or unpriced and unreported turns hidden
 // - A record from another day format that crashes instead of being skipped
+// - A chart that starts at the first day with turns instead of the first of the period
 struct UsageSummaryTests {
     private let now = Date.fixture("2026-12-22")
 
@@ -126,5 +127,12 @@ struct UsageSummaryTests {
 
         #expect(result.totals.cacheHitRate == 0.6)
         #expect(summary([:]).totals.cacheHitRate == nil)
+    }
+
+    @Test func test_summary_interval_coversTheWholePeriod() {
+        let result = summary(["2026-12-20": ["opus": opus]])
+
+        #expect(result.interval.start == result.days.first?.date)
+        #expect(result.interval.end == Calendar.fixture.startOfDay(for: .fixture("2026-12-23")))
     }
 }

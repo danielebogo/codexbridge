@@ -18,6 +18,9 @@ import Testing
 // - A pause cancelled halfway because the Usage page that read the record closed
 // - Days read in the system's calendar when it is not Gregorian, as the bridge writes them
 // - A limit too small to show that pauses at zero spending, or a share too large to describe
+// - A threshold announced after the user raised the limit, while macOS read the permission
+// - A threshold macOS did not accept that is never announced again, or one announced twice at once
+// - A pause whose notification failed, later announced as if the accounts were still on
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -381,5 +384,67 @@ struct UsageMonitorTests {
 
         #expect(spent < 1)
         #expect(percent == 100)
+    }
+
+    @Test func test_refresh_limitRaisedBeforeTheNoticeIsBuilt_announcesNothing() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 10)
+        spend(8)
+        notifier.beforeNotice = { monitor.budget = UsageBudget(monthlyLimit: 100) }
+
+        await monitor.refresh()
+
+        #expect(notifier.notices.isEmpty)
+    }
+
+    @Test func test_refresh_refusedNotice_isAnnouncedAtTheNextRead() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 10)
+        spend(8)
+        notifier.stubbedDelivery = false
+        await monitor.refresh()
+        notifier.stubbedDelivery = true
+
+        await monitor.refresh()
+        await monitor.refresh()
+
+        #expect(notifier.notices == Array(repeating: .budget(percent: 80, spent: 8, limit: 10, paused: false), count: 2))
+    }
+
+    @Test func test_refresh_refusedNoticeAfterAPause_stillSaysTheAccountsArePaused() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60, pausesPaidAccounts: true)
+        spend(60)
+        notifier.stubbedDelivery = false
+        await monitor.refresh()
+        notifier.stubbedDelivery = true
+
+        await monitor.refresh()
+        await monitor.refresh()
+
+        #expect(source.pauses == 1)
+        #expect(notifier.notices == Array(repeating: .budget(percent: 100, spent: 60, limit: 60, paused: true), count: 2))
+    }
+
+    @Test func test_refresh_moreSpentWhileANoticeIsDelivered_announcesEachThresholdOnce() async {
+        let monitor = makeMonitor()
+        monitor.budget = UsageBudget(monthlyLimit: 60)
+        spend(31)
+        let delivery = MockSuspension()
+        notifier.whileDelivering = { await delivery.hold() }
+        let first = Task { await monitor.refresh() }
+        await delivery.reached()
+        notifier.whileDelivering = {}
+
+        await monitor.refresh()
+        spend(50)
+        await monitor.refresh()
+        delivery.release()
+        await first.value
+
+        #expect(notifier.notices == [
+            .budget(percent: 50, spent: 31, limit: 60, paused: false),
+            .budget(percent: 80, spent: 50, limit: 60, paused: false),
+        ])
     }
 }

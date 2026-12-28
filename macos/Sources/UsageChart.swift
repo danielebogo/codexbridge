@@ -24,6 +24,9 @@ struct UsageChart: View {
     /// Every day of the period, including days without turns.
     let days: [UsageSummary.Day]
 
+    /// The whole period, which the chart covers even when its first or last days have no turns.
+    let interval: DateInterval
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Tokens per day").font(.headline)
@@ -34,6 +37,7 @@ struct UsageChart: View {
                 )
                 .foregroundStyle(by: .value("Kind", segment.kind))
             }
+            .chartXScale(domain: interval.start...interval.end)
             .chartForegroundStyleScale(domain: Self.kinds.map(\.key), range: Self.kinds.map(\.value))
             .chartLegend(position: .top, alignment: .trailing)
             .chartYAxis {
