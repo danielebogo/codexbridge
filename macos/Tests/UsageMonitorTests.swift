@@ -21,6 +21,7 @@ import Testing
 // - A threshold announced after the user raised the limit, while macOS read the permission
 // - A threshold macOS did not accept that is never announced again, or one announced twice at once
 // - A pause whose notification failed, later announced as if the accounts were still on
+// - A late notice that calls accounts paused after the user turned them on again
 @MainActor
 struct UsageMonitorTests {
     private let notifier = MockBridgeNotifying()
@@ -231,7 +232,7 @@ struct UsageMonitorTests {
         let notice = BridgeNotice.budget(percent: 100, spent: 60.5, limit: 60, paused: true)
 
         #expect(notice.title == "Monthly budget reached")
-        #expect(notice.body == "$60.50 of $60.00 this month on metered and credit routes. Their accounts are paused, with the chats that use them, until you turn them on in Providers.")
+        #expect(notice.body == "$60.50 of $60.00 this month on metered and credit routes. Their accounts were paused, with the chats that use them. You can turn them on again in Providers.")
         #expect(notice.destination == .usage)
     }
 

@@ -20,7 +20,7 @@ enum BridgeNotice: Equatable {
     /// The names of the accounts that are signed out.
     case signIn(accounts: [String])
 
-    /// The share of the monthly budget that paid routes reached, and whether their accounts were turned off.
+    /// The share of the monthly budget that paid routes reached, and whether their accounts were turned off then.
     case budget(percent: Int, spent: Double, limit: Double, paused: Bool)
 
     /// The name of an API account and what went wrong with its latest turn.
@@ -82,7 +82,7 @@ enum BridgeNotice: Equatable {
             return "\(accounts.count == 1 ? "Its" : "Their") models don’t answer in Codex until you sign in."
         case .budget(_, let spent, let limit, let paused):
             let amounts = "\(Self.dollars(spent)) of \(Self.dollars(limit)) this month on metered and credit routes."
-            return paused ? "\(amounts) Their accounts are paused, with the chats that use them, until you turn them on in Providers." : amounts
+            return paused ? "\(amounts) Their accounts were paused, with the chats that use them. You can turn them on again in Providers." : amounts
         case .providerProblem(_, let kind):
             switch kind {
             case .auth: return "Its models don’t answer in Codex until you replace the key in Providers."

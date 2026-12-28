@@ -76,8 +76,11 @@ struct ReplaceApiKeySheet: View {
             }
             key = ""
             dismiss()
-            await alerts.replacedKey(of: connection.id)
+            // The monitor learns about the new key at once, not after the balance was read: by then the account can
+            // have another key, or be gone.
+            async let credits: Void = alerts.replacedKey(of: connection.id)
             await monitor.checkChangedAccount(connection.id)
+            await credits
         }
     }
 }

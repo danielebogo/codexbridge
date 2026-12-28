@@ -44,18 +44,6 @@ struct ModelListTests {
         )
     }
 
-    /// Builds what an account offers.
-    private func catalog(
-        _ models: [String],
-        connection: String? = nil
-    ) -> ModelCatalog {
-        ModelCatalog(
-            provider: "claude",
-            connection: connection,
-            models: models.map { .init(model: $0, name: $0.uppercased()) }
-        )
-    }
-
     /// Two accounts with the same model, a hidden route, a new model and a dismissed one.
     private var entries: [ModelListEntry] {
         ModelListEntry.entries(
@@ -64,10 +52,7 @@ struct ModelListTests {
                 route("work--opus", connection: "work", model: "opus"),
                 route("haiku", model: "haiku", visible: false),
             ],
-            catalogs: [
-                catalog(["opus", "haiku", "fable", "sonnet"]),
-                catalog(["fable"], connection: "work"),
-            ],
+            offered: [offer("opus"), offer("haiku"), offer("fable"), offer("sonnet"), offer("fable", connection: "work")],
             new: [offer("fable"), offer("haiku")]
         )
     }
@@ -148,8 +133,8 @@ struct ModelListTests {
 
         let entries = ModelListEntry.entries(
             routes: [],
-            catalogs: [catalog],
-            new: catalog.discoveredModels
+            offered: catalog.discoveredModels,
+            new: []
         )
         let withImages = ModelFilter(scope: .all, capability: .images).apply(
             to: entries,

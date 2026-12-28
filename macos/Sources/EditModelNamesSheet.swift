@@ -86,7 +86,11 @@ struct EditModelNamesSheet: View {
                 return
             }
             dismiss()
-            await monitor.checkChangedAccount(connection.id)
+            let saved = submitted.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            await monitor.checkChangedAccount(
+                connection.id,
+                modelNames: Set(saved)
+            )
         }
     }
 }

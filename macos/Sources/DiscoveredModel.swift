@@ -20,6 +20,9 @@ struct DiscoveredModel: Codable, Equatable {
 
     /// The name shown to the user.
     let name: String
+
+    /// What the catalog said about the model, or nil for one saved by an earlier version of the app.
+    var offer: ModelCatalog.Entry?
 }
 
 /// Filters shared by every place that counts the new models.

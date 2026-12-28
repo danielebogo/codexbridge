@@ -31,6 +31,9 @@ struct ModelHistory: Codable, Equatable {
             }
             known[account, default: []].formUnion(current)
             unseen.removeAll { $0.id.account == account && !current.contains($0.id.model) }
+            // A model that still waits takes the price and the limits of the latest catalog.
+            let latest = Dictionary(catalog.discoveredModels.map { ($0.id, $0) }) { first, _ in first }
+            unseen = unseen.map { latest[$0.id] ?? $0 }
         }
         fresh.removeAll { added.contains($0.id) }
         unseen += fresh

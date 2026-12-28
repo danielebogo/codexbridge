@@ -78,6 +78,19 @@ struct ProviderCredit: Decodable, Equatable {
         )
     }
 
+    /// Only what the last read found, without the amounts kept from an earlier one.
+    var confirmed: ProviderCredit {
+        ProviderCredit(
+            account: account,
+            currency: currency,
+            remaining: isBalanceFromAnEarlierRead ? nil : remaining,
+            problem: problem,
+            keyLimit: isCapFromAnEarlierRead ? nil : keyLimit,
+            keyRemaining: isCapFromAnEarlierRead ? nil : keyRemaining,
+            keyProblem: keyProblem
+        )
+    }
+
     /// The ISO code of the balance, dollars unless the provider bills in another currency.
     var currencyCode: String { currency ?? "USD" }
 

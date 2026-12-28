@@ -21,6 +21,10 @@ import Testing
 // - An older status applied after a newer one while a notification is delivered
 // - An older read that ends last and replaces a newer balance, or restores one a newer read left out
 // - An account whose amount left is unknown, told to top up a balance that is not low
+// - A refused key still shown after another one was saved or proved, or a later refusal hidden
+// - A low credit confirmed after a notice said it could not be checked, and never announced
+// - An amount of an earlier read announced as the one left now
+// - A low credit macOS did not accept to announce, and never announced again
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -471,5 +475,132 @@ struct ProviderAlertsTests {
         #expect(notice.body == "It was low when it was last read, and what is left now could not be read. Check it with the provider.")
         #expect(BridgeNotice.creditUnverified(accounts: ["Lab", "OpenRouter"]).body.hasPrefix("They were low when they were last read"))
         #expect(notice.destination == .providers)
+    }
+
+    @Test func test_keyVerified_refusedKey_isNoLongerAProblemUntilItFailsAgain() async {
+        let alerts = makeAlerts()
+        let verified = Date(timeIntervalSince1970: 100)
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .auth, lastAt: 90_000)])
+
+        await alerts.keyVerified(of: "custom-lab", at: verified)
+        #expect(alerts.problems.isEmpty)
+        #expect(notifier.withdrawn == [.providerProblem])
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .auth, lastAt: 90_000), ProviderProblem(connection: "openrouter-work", kind: .credits)])
+        #expect(alerts.problems == ["openrouter-work": .credits])
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .auth, lastAt: 110_000)])
+
+        #expect(alerts.problems == ["custom-lab": .auth])
+    }
+
+    @Test func test_keyVerified_accountOutOfCredit_keepsItsProblem() async {
+        let alerts = makeAlerts()
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .credits, lastAt: 1)])
+
+        await alerts.keyVerified(of: "custom-lab")
+
+        #expect(alerts.problems == ["custom-lab": .credits])
+    }
+
+    @Test func test_replacedKey_refusedKey_isNoLongerAProblem() async {
+        let alerts = makeAlerts()
+        await alerts.observe([ProviderProblem(connection: "custom-lab", kind: .auth, lastAt: 1)])
+
+        await alerts.replacedKey(of: "custom-lab")
+
+        #expect(alerts.problems.isEmpty)
+    }
+
+    @Test func test_refreshCredits_unverifiedCreditConfirmedLow_isAnnouncedOnce() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 10, keyRemaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+        await alerts.refreshCredits()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 100, keyProblem: "failed"),
+            ProviderCredit(account: "custom-lab", remaining: 30),
+        ]
+        await alerts.refreshCredits()
+        #expect(notifier.notices.last == .creditUnverified(accounts: ["OpenRouter"]))
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 50, keyLimit: 100, keyRemaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 30),
+        ]
+
+        await alerts.refreshCredits()
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.last == .lowCredit(account: "OpenRouter", remaining: 1, cap: 100))
+        #expect(notifier.notices.count == 3)
+    }
+
+    @Test func test_refreshCredits_otherRecoversAndTheBalanceIsUnreadable_doesNotAnnounceTheOldAmount() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+        await alerts.refreshCredits()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", problem: "failed"),
+            ProviderCredit(account: "custom-lab", remaining: 30),
+        ]
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.last == .creditUnverified(accounts: ["OpenRouter"]))
+        #expect(alerts.credits["openrouter-work"]?.remaining == 1)
+    }
+
+    @Test func test_refreshCredits_refusedNotice_isAnnouncedAtTheNextRead() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1)]
+        notifier.stubbedDelivery = false
+        await alerts.refreshCredits()
+        notifier.stubbedDelivery = true
+
+        await alerts.refreshCredits()
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.count == 2)
+    }
+
+    @Test func test_refreshCredits_toppedUpDuringDelivery_isTakenBack() async {
+        let alerts = makeAlerts()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 1)]
+        let delivery = MockSuspension()
+        notifier.whileDelivering = { await delivery.hold() }
+        let first = Task { await alerts.refreshCredits() }
+        await delivery.reached()
+        source.credits = [ProviderCredit(account: "openrouter-work", remaining: 30)]
+        await alerts.refreshCredits()
+
+        delivery.release()
+        await first.value
+
+        #expect(notifier.withdrawn == [.lowCredit, .lowCredit], "once at the top-up, and once macOS has the notification")
+    }
+
+    @Test func test_refreshCredits_refusedReplacement_isTriedAgain() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+        await alerts.refreshCredits()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 30),
+        ]
+        notifier.stubbedDelivery = false
+        await alerts.refreshCredits()
+        notifier.stubbedDelivery = true
+
+        await alerts.refreshCredits()
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices.suffix(2) == Array(repeating: .lowCredit(account: "OpenRouter", remaining: 1, cap: nil), count: 2))
+        #expect(notifier.notices.count == 3)
     }
 }

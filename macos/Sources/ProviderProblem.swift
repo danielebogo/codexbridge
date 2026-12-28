@@ -41,12 +41,17 @@ struct ProviderProblem: Decodable, Equatable {
     /// What went wrong.
     let kind: Kind
 
+    /// When it last happened, in milliseconds since 1970, or nil when an older bridge does not report it.
+    let lastAt: Double?
+
     /// Creates a problem, as tests and previews describe it.
     init(
         connection: String,
-        kind: Kind
+        kind: Kind,
+        lastAt: Double? = nil
     ) {
         self.connection = connection
         self.kind = kind
+        self.lastAt = lastAt
     }
 }

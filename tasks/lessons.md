@@ -75,3 +75,5 @@
 - State read before an `await` is old after it. Build a notification from the current state once macOS is ready, record it as announced only when macOS accepted it, and take it back when an account it names recovers or is removed.
 - Keep one error per subject. A message shared by accounts, or by reads and exports, shows up in the wrong place or disappears at the next refresh. A failed read must not empty the list whose details are open.
 - A check that is skipped because another one runs must be queued when its answer matters, and the running one must not answer for it. Test a key replaced during a discovery.
+- A value kept from an earlier read is for display only. Never announce it as current, and announce the current one once a later read confirms it.
+- Follow a replaced key through every place that remembers the old one: the check, the credit, the last refusal and the offered models. Register the change before anything waits.

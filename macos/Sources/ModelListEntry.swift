@@ -35,16 +35,15 @@ struct ModelListEntry: Identifiable {
     /// Lists configured routes first, then the models that could be added.
     ///
     /// - Parameter routes: The configured models, including hidden ones.
-    /// - Parameter catalogs: Everything the providers reported.
+    /// - Parameter offered: Everything the providers reported.
     /// - Parameter new: Models waiting for a decision. They are listed even before a catalog is read again.
     static func entries(
         routes: [BridgeModel],
-        catalogs: [ModelCatalog],
+        offered: [DiscoveredModel],
         new: [DiscoveredModel]
     ) -> [ModelListEntry] {
         let newIdentities = Set(new.map(\.id))
-        let offered = catalogs.flatMap { catalog in zip(catalog.discoveredModels, catalog.models).map { (model: $0, offer: $1) } }
-        let offers = Dictionary(offered.map { ($0.model.id, $0.offer) }) { first, _ in first }
+        let offers = Dictionary((offered + new).compactMap { model in model.offer.map { (model.id, $0) } }) { first, _ in first }
         var listed = Set(routes.map(\.identity))
         let configured = routes.map {
             ModelListEntry(
@@ -56,7 +55,7 @@ struct ModelListEntry: Identifiable {
                 isNew: newIdentities.contains($0.identity)
             )
         }
-        let available = (new + offered.map(\.model)).filter { listed.insert($0.id).inserted }.map {
+        let available = (new + offered).filter { listed.insert($0.id).inserted }.map {
             ModelListEntry(
                 // A route ID cannot contain a line break, so the two kinds never collide.
                 id: "\($0.id.account)\n\($0.id.model)",

@@ -26,8 +26,9 @@ struct ConnectionSettings: View {
     /// Whether the user asked for a check that is still running.
     @State private var isChecking = false
 
-    /// Whether the last requested check could not run.
-    @State private var checkWasSkipped = false
+    /// How many checks had answered when the last requested one could not run, or nil when it ran. A later answer
+    /// makes the message out of date.
+    @State private var answersBeforeSkippedCheck: Int?
 
     /// Whether the removal is waiting for confirmation.
     @State private var isConfirmingRemoval = false
@@ -166,7 +167,9 @@ struct ConnectionSettings: View {
                 Button(isChecking ? "Checking…" : "Check Connection") {
                     isChecking = true
                     Task {
-                        checkWasSkipped = await monitor.checkAccount(connection.id) == nil
+                        let answers = monitor.answerCount(of: connection.id)
+                        let state = await monitor.checkAccount(connection.id)
+                        answersBeforeSkippedCheck = state == nil ? answers : nil
                         isChecking = false
                     }
                 }
@@ -187,7 +190,7 @@ struct ConnectionSettings: View {
         if signIn.waiting.contains(connection.id) {
             Text("Waiting for sign-in…").foregroundStyle(.secondary)
         } else if !isChecking {
-            if checkWasSkipped {
+            if answersBeforeSkippedCheck == monitor.answerCount(of: connection.id) {
                 Text("The bridge was busy. Try again.").foregroundStyle(.secondary)
             } else {
                 switch state {

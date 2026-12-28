@@ -39,6 +39,9 @@ final class BridgeMonitor: ObservableObject {
     /// one drops that account's results.
     private var accountGenerations: [String: Int] = [:]
 
+    /// How many checks of each account ended with an answer or a problem.
+    private var answerCounts: [String: Int] = [:]
+
     /// Changed accounts that wait for a check of their own.
     private var pendingChecks: Set<String> = []
 
@@ -59,6 +62,9 @@ final class BridgeMonitor: ObservableObject {
 
     /// Stores the model baseline.
     private let defaults: UserDefaults
+
+    /// Receives each account whose key or sign-in a check proved. `AppServices` sets it.
+    var provedKeyObserver: ((String) -> Void)?
 
     /// The provider models the user already knows about.
     private var history: ModelHistory {
@@ -194,16 +200,43 @@ final class BridgeMonitor: ObservableObject {
         catalogs.first { $0.account == account }?.keyUnproved ?? false
     }
 
+    /// How many checks of an account ended with an answer or a problem, so that a message about a skipped check can
+    /// end when a later one answers.
+    func answerCount(of account: String) -> Int { answerCounts[account] ?? 0 }
+
     /// Checks an account whose key or model names changed, as soon as no other discovery runs.
     ///
     /// What the previous checks found no longer applies: the state is dropped, and so is the result of a discovery
     /// still running. A check the bridge is too busy for is tried again by the next periodic one.
     /// - Parameter account: The changed account.
-    func checkChangedAccount(_ account: String) async {
+    /// - Parameter modelNames: The only models it has now, when the user names them, so that the others are no longer
+    ///   offered. Nil when only the key changed.
+    func checkChangedAccount(
+        _ account: String,
+        modelNames: Set<String>? = nil
+    ) async {
         accountGenerations[account, default: 0] += 1
         accountStates[account] = nil
+        if let modelNames { dropOffers(of: account, except: modelNames) }
         pendingChecks.insert(account)
         await runPendingChecks()
+    }
+
+    /// Stops offering an account's models that are not among the given ones. They stay known, so none is news again.
+    private func dropOffers(
+        of account: String,
+        except names: Set<String>
+    ) {
+        catalogs = catalogs.map { catalog in
+            guard catalog.account == account else { return catalog }
+            return ModelCatalog(
+                provider: catalog.provider,
+                connection: catalog.connection,
+                models: catalog.models.filter { names.contains($0.model) },
+                keyUnproved: catalog.keyUnproved
+            )
+        }
+        history.removeUnseen(Set(history.unseen.map(\.id).filter { $0.account == account && !names.contains($0.model) }))
     }
 
     /// Checks the changed accounts one at a time, unless a discovery runs: they are checked when it ends.
@@ -217,7 +250,6 @@ final class BridgeMonitor: ObservableObject {
             // Changed again meanwhile, and still waiting, or removed, and no longer waiting.
             if generation != accountGenerations[account] { continue }
             if answered == nil { return }
-            pendingChecks.remove(account)
         }
     }
 
@@ -402,6 +434,10 @@ final class BridgeMonitor: ObservableObject {
         if let account, !isCurrent(account) { return nil }
         let catalogs = report.catalogs
         if account == nil { lastDiscovery = date }
+        let checked = Set(catalogs.map(\.account) + (report.problems ?? []).map(\.account) + [account].compactMap { $0 })
+        for account in checked { answerCounts[account, default: 0] += 1 }
+        // Whoever asked for it, this check used the latest key.
+        pendingChecks.subtract(checked)
         for catalog in catalogs { accountStates[catalog.account] = .signedIn }
         for problem in report.problems ?? [] { accountStates[problem.account] = problem.reason }
         // A check of one account that neither lists it nor reports a problem, such as after the CLI removed it,
@@ -413,6 +449,7 @@ final class BridgeMonitor: ObservableObject {
         }
         let answered = Set(catalogs.map(\.account))
         takeBackSignInNotice(naming: answered)
+        for catalog in catalogs where catalog.keyUnproved != true { provedKeyObserver?(catalog.account) }
         self.catalogs = self.catalogs.filter { !answered.contains($0.account) } + catalogs
         unannounced += history.record(
             catalogs,
@@ -431,7 +468,8 @@ final class BridgeMonitor: ObservableObject {
         var submitted: [DiscoveredModel] = []
         let accepted = await notifier.notify(.newModels) {
             if Task.isCancelled || !bridge.isModelListCurrent { return nil }
-            submitted = unannounced.filter { history.unseen.contains($0) }.waiting(
+            let unseen = Set(history.unseen.map(\.id))
+            submitted = unannounced.filter { unseen.contains($0.id) }.waiting(
                 added: bridge.addedModels,
                 disabledAccounts: bridge.disabledAccounts
             )

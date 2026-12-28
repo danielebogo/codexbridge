@@ -3,7 +3,7 @@ import Foundation
 /// The models one signed-in provider account reported. Providers that are not ready are left out.
 struct ModelCatalog: Decodable, Equatable {
     /// A catalog entry as printed by `app-state.js catalogs`.
-    struct Entry: Decodable, Equatable {
+    struct Entry: Codable, Equatable {
         /// The provider's model identifier.
         let model: String
 
@@ -59,7 +59,8 @@ struct ModelCatalog: Decodable, Equatable {
                     connection: connection,
                     model: $0.model
                 ),
-                name: $0.name
+                name: $0.name,
+                offer: $0
             )
         }
     }

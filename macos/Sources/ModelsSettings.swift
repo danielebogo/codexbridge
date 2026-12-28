@@ -81,7 +81,7 @@ struct ModelsSettings: View {
     private var entries: [ModelListEntry] {
         ModelListEntry.entries(
             routes: bridge.snapshot?.models ?? [],
-            catalogs: services.offeredCatalogs,
+            offered: services.offeredModels,
             new: services.newModels
         )
     }

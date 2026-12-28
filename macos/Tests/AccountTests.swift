@@ -44,7 +44,7 @@ struct AccountTests {
         #expect(await services.monitor.checkAccount("claude-work") == .signedIn)
 
         #expect(services.signedOutAccounts.isEmpty)
-        #expect(services.offeredCatalogs.map(\.account) == ["claude-work"])
+        #expect(services.offeredModels.map(\.id.account) == ["claude-work", "claude-work"])
     }
 
     @Test func test_decode_unknownReason_isNotASignOut() throws {
@@ -68,7 +68,7 @@ struct AccountTests {
             )
         }
         #expect(services.signedOutAccounts.isEmpty)
-        #expect(services.offeredCatalogs.isEmpty)
+        #expect(services.offeredModels.isEmpty)
         #expect(try !services.bridge.isEnabled(account("claude")))
 
         await services.bridge.setEnabled(
@@ -98,7 +98,7 @@ struct AccountTests {
         #expect(await services.remove(try account("claude-work")))
 
         #expect(services.bridge.connections.map(\.id) == ["claude"])
-        #expect(services.offeredCatalogs.isEmpty)
+        #expect(services.offeredModels.isEmpty)
         #expect(services.monitor.accountStates.isEmpty)
     }
 
@@ -412,5 +412,26 @@ struct AccountTests {
 
         #expect(ended)
         #expect(services.alerts.credits.isEmpty)
+    }
+
+    @Test func test_checkAccount_provedKey_endsItsRefusal() async {
+        fixture.connections = ["openrouter-work"]
+        await services.alerts.observe([ProviderProblem(connection: "openrouter-work", kind: .auth, lastAt: 1)])
+
+        _ = await services.monitor.checkAccount("openrouter-work")
+        for _ in 0..<20 where !services.alerts.problems.isEmpty { await Task.yield() }
+
+        #expect(services.alerts.problems.isEmpty)
+    }
+
+    @Test func test_checkAccount_unprovedKey_keepsItsRefusal() async {
+        fixture.connections = ["openrouter-work"]
+        fixture.unprovedKeys = ["openrouter-work"]
+        await services.alerts.observe([ProviderProblem(connection: "openrouter-work", kind: .auth, lastAt: 1)])
+
+        _ = await services.monitor.checkAccount("openrouter-work")
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(services.alerts.problems == ["openrouter-work": .auth])
     }
 }

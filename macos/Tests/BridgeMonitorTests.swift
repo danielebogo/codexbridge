@@ -15,6 +15,9 @@ import Testing
 // - New models of an account removed while the app was closed
 // - A sign-in notice that still names an account after it answered or was removed, even while macOS takes the notice
 // - A key replaced during a discovery and never checked, or checked after the account was removed
+// - Models an account no longer names, still offered while it cannot be checked
+// - A changed account checked twice, once by the user and once from the queue
+// - A skipped check still reported after a newer one answered
 @MainActor
 struct BridgeMonitorTests {
     private let bridge = MockBridgeMonitoring()
@@ -666,5 +669,49 @@ struct BridgeMonitorTests {
 
         #expect(bridge.receivedAccounts == ["claude", "claude", nil])
         #expect(monitor.accountStates["claude"] == .signedIn)
+    }
+
+    @Test func test_checkChangedAccount_modelNamesChanged_dropsTheOthersAtOnce() async {
+        let monitor = makeMonitor()
+        await discover(monitor, [catalog("claude", "opus")])
+        await discover(monitor, [catalog("claude", "opus", "fable", "sonnet")])
+        #expect(monitor.newModels.map(\.id.model) == ["fable", "sonnet"])
+        bridge.stubbedCatalogs = []
+        bridge.stubbedProblems = [AccountProblem(provider: "claude", reason: .failed)]
+
+        await monitor.checkChangedAccount(
+            "claude",
+            modelNames: ["opus", "sonnet"]
+        )
+
+        #expect(monitor.catalogs.flatMap(\.models).map(\.model) == ["opus", "sonnet"])
+        #expect(monitor.newModels.map(\.id.model) == ["sonnet"])
+    }
+
+    @Test func test_checkAccount_whileAChangedOneWaits_answersForIt() async {
+        let monitor = makeMonitor()
+        bridge.stubbedCatalogs = nil
+        await monitor.checkChangedAccount("claude")
+        bridge.stubbedCatalogs = [catalog("claude", "opus")]
+
+        #expect(await monitor.checkAccount("claude") == .signedIn)
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(bridge.receivedAccounts == ["claude", "claude"])
+    }
+
+    @Test func test_answerCount_onlyAnsweredChecks_areCounted() async {
+        let monitor = makeMonitor()
+        bridge.stubbedCatalogs = nil
+        _ = await monitor.checkAccount("claude")
+        #expect(monitor.answerCount(of: "claude") == 0)
+
+        bridge.stubbedCatalogs = [catalog("claude", "opus")]
+        _ = await monitor.checkAccount("claude")
+        bridge.stubbedCatalogs = []
+        bridge.stubbedProblems = [AccountProblem(provider: "claude", reason: .signedOut)]
+        _ = await monitor.discoverNow()
+
+        #expect(monitor.answerCount(of: "claude") == 2)
     }
 }

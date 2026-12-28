@@ -1,3 +1,5 @@
+import Foundation
+
 /// The state shared by the menu bar panel and the Settings window.
 @MainActor
 final class AppServices {
@@ -57,6 +59,15 @@ final class AppServices {
         self.usage = usage
         self.diagnostics = diagnostics
         self.alerts = alerts
+        monitor.provedKeyObserver = { [weak alerts] account in
+            let date = Date()
+            Task {
+                await alerts?.keyVerified(
+                    of: account,
+                    at: date
+                )
+            }
+        }
     }
 
     /// Creates the services that manage the current user's bridge.
@@ -104,9 +115,9 @@ final class AppServices {
     }
 
     /// Everything the accounts that are turned on reported.
-    var offeredCatalogs: [ModelCatalog] {
+    var offeredModels: [DiscoveredModel] {
         let disabled = bridge.disabledAccounts
-        return monitor.catalogs.filter { !disabled.contains($0.account) }
+        return monitor.catalogs.filter { !disabled.contains($0.account) }.flatMap(\.discoveredModels)
     }
 
     /// Accounts in use whose CLI says that nobody is signed in.

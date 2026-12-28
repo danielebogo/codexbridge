@@ -3,7 +3,7 @@ import Foundation
 /// What a model costs through one route, in US dollars per million tokens, as the provider lists it.
 ///
 /// Only API routes report prices. A command-line tool runs on the user's subscription.
-struct ModelPricing: Decodable, Equatable {
+struct ModelPricing: Codable, Equatable {
     /// Dollars per million prompt tokens.
     let input: Double
 
