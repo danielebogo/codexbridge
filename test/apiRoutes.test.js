@@ -5,6 +5,7 @@
 // - Compaction that replaces the history without a summary of it
 // - Usage and cost lost, or estimated when the provider reported its own cost
 // - A provider problem the app cannot see, or one that stays after the provider answers again
+// - A refusal of a key replaced during the turn, blamed on the new key
 // - An account paused by the budget that still runs turns
 // - A Claude account with an API key whose turns cost nothing, or the whole session again
 // - A Claude turn whose cost is lost because the CLI reported no tokens, or that failed and counts as completed
@@ -42,6 +43,7 @@ let provider;
 let providerRequests = [];
 let providerReplies = [];
 let providerStatuses = [];
+let duringRequest = () => {};
 let bridge;
 let port;
 
@@ -50,6 +52,7 @@ before(async () => {
     let body = '';
     for await (const chunk of req) body += chunk;
     providerRequests.push({ url: req.url, headers: req.headers, body: JSON.parse(body) });
+    duringRequest();
     const status = providerStatuses.shift();
     if (status) {
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -251,6 +254,27 @@ test('test_apiRoute_exhaustedCredit_isReportedUntilTheProviderAnswersAgain', asy
   assert.match(failed.find((event) => event.type === 'response.failed').response.error.message, /Lab has run out of credit/);
   assert.deepEqual(during.problems.map(({ connection, kind }) => ({ connection, kind })), [{ connection: 'custom-lab', kind: 'credits' }]);
   assert.deepEqual(after.problems, []);
+});
+
+test('test_apiRoute_keyReplacedDuringATurn_itsRefusalIsNotReported', async (t) => {
+  const connection = { id: 'custom-lab', baseUrl: `http://127.0.0.1:${provider.address().port}/v1` };
+  const save = (key) => saveCredential(tmp, connection, key, { exclude: () => {} });
+  t.after(() => { duringRequest = () => {}; save(apiKey); });
+  const turn = { model: 'lab--model', input: [userTurn('Hi')], tools: [shellTool], stream: true };
+  providerStatuses = [401, 401];
+  duringRequest = () => save('sk-test-replaced');
+
+  await postTurn(turn);
+  const afterOldKey = await statusSnapshot();
+  duringRequest = () => {};
+  await postTurn(turn);
+  const afterNewKey = await statusSnapshot();
+  save('sk-test-replaced-again');
+  const afterReplacement = await statusSnapshot();
+
+  assert.deepEqual(afterOldKey.problems, []);
+  assert.deepEqual(afterNewKey.problems.map(({ kind }) => kind), ['auth']);
+  assert.deepEqual(afterReplacement.problems, []);
 });
 
 test('test_cliAndApiTurns_atTheSameTime_eachUsesOnlyItsOwnRoute', async (t) => {

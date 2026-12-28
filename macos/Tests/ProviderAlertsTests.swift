@@ -25,6 +25,8 @@ import Testing
 // - A low credit confirmed after a notice said it could not be checked, and never announced
 // - An amount of an earlier read announced as the one left now
 // - A low credit macOS did not accept to announce, and never announced again
+// - A refusal settled by a check that comes back when the app restarts
+// - The same alert submitted twice while macOS reads the permission
 @MainActor
 struct ProviderAlertsTests {
     private let notifier = MockBridgeNotifying()
@@ -579,7 +581,7 @@ struct ProviderAlertsTests {
         delivery.release()
         await first.value
 
-        #expect(notifier.withdrawn == [.lowCredit, .lowCredit], "once at the top-up, and once macOS has the notification")
+        #expect(notifier.withdrawn == [.lowCredit])
     }
 
     @Test func test_refreshCredits_refusedReplacement_isTriedAgain() async {
@@ -602,5 +604,80 @@ struct ProviderAlertsTests {
 
         #expect(notifier.notices.suffix(2) == Array(repeating: .lowCredit(account: "OpenRouter", remaining: 1, cap: nil), count: 2))
         #expect(notifier.notices.count == 3)
+    }
+
+    @Test func test_keyVerified_afterARelaunch_staysSettled() async {
+        let refusal = ProviderProblem(connection: "custom-lab", kind: .auth, lastAt: 90_000)
+        await makeAlerts().keyVerified(of: "custom-lab", at: Date(timeIntervalSince1970: 100))
+
+        let relaunched = makeAlerts()
+        await relaunched.observe([refusal])
+
+        #expect(relaunched.problems.isEmpty)
+        #expect(notifier.notices.isEmpty)
+    }
+
+    @Test func test_forget_lowAccountWhileMacOSReadsThePermission_announcesTheOtherOnce() async {
+        let alerts = makeAlerts()
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 2),
+        ]
+        let permission = MockSuspension()
+        notifier.beforeNotice = { await permission.hold() }
+        let read = Task { await alerts.refreshCredits() }
+        await permission.reached()
+        notifier.beforeNotice = {}
+
+        await alerts.forget("openrouter-work")
+        permission.release()
+        await read.value
+
+        #expect(notifier.notices == [.lowCredit(account: "Lab", remaining: 2, cap: nil)])
+    }
+
+    @Test func test_observe_problemEndsWhileMacOSReadsThePermission_announcesTheOtherOnce() async {
+        let alerts = makeAlerts()
+        let lab = ProviderProblem(connection: "custom-lab", kind: .credits)
+        let permission = MockSuspension()
+        notifier.beforeNotice = { await permission.hold() }
+        let first = Task { await alerts.observe([lab, ProviderProblem(connection: "openrouter-work", kind: .auth)]) }
+        await permission.reached()
+        notifier.beforeNotice = {}
+
+        await alerts.observe([lab])
+        permission.release()
+        await first.value
+
+        #expect(notifier.notices == [.providerProblem(account: "Lab", kind: .credits)])
+    }
+
+    @Test func test_refreshCredits_allRecoverBeforeTheReplacementIsBuilt_announcesTheNextLowOnes() async {
+        let alerts = makeAlerts()
+        let low = [
+            ProviderCredit(account: "openrouter-work", remaining: 1),
+            ProviderCredit(account: "custom-lab", remaining: 1),
+        ]
+        source.credits = low
+        await alerts.refreshCredits()
+        source.credits = [low[0], ProviderCredit(account: "custom-lab", remaining: 30)]
+        let permission = MockSuspension()
+        notifier.beforeNotice = { await permission.hold() }
+        let replacement = Task { await alerts.refreshCredits() }
+        await permission.reached()
+        notifier.beforeNotice = {}
+        source.credits = [
+            ProviderCredit(account: "openrouter-work", remaining: 30),
+            ProviderCredit(account: "custom-lab", remaining: 30),
+        ]
+        await alerts.refreshCredits()
+        permission.release()
+        await replacement.value
+        #expect(notifier.withdrawn == [.lowCredit])
+        source.credits = low
+
+        await alerts.refreshCredits()
+
+        #expect(notifier.notices == Array(repeating: .lowCredits(accounts: ["Lab", "OpenRouter"]), count: 2))
     }
 }

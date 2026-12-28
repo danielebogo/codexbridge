@@ -344,9 +344,11 @@ export function createBridge(initialConfig, state = new State(), runtime = null)
       stream.fail(`${connection.name} has no API key. Add it in Codex Bridge, then try again.`);
       return;
     }
+    // A key that cannot be read now proves nothing, so the outcome counts.
+    const isCurrentKey = () => { try { return readCredential(BRIDGE_HOME, connection) === apiKey; } catch { return true; } };
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, efforts: modelCfg.reasoningEfforts ?? [], signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000, onProblem: (kind) => noteProviderOutcome(connection.id, kind) });
+    await runApiTurn({ body, stream, connection, apiKey, model: modelCfg.model, efforts: modelCfg.reasoningEfforts ?? [], signal: controller.signal, keepAliveMs: config.keepAliveSeconds * 1000, onProblem: (kind) => noteProviderOutcome(connection.id, kind, { isCurrent: isCurrentKey }) });
     stream.end(); // A turn Codex cancelled ends here without a reply, and counts as incomplete.
   }
 

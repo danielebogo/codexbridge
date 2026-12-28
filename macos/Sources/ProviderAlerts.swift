@@ -41,8 +41,20 @@ final class ProviderAlerts: ObservableObject {
     /// The accounts the low-credit notification on screen names: as low, and as ones that could not be checked.
     private var namedAccounts: (low: Set<String>, unverified: Set<String>) = ([], [])
 
-    /// When each account's key was last replaced or proved. A refusal before that concerns another key.
-    private var keyDates: [String: Date] = [:]
+    /// The problems the notification on screen describes.
+    private var describedProblems: [String: ProviderProblem.Kind] = [:]
+
+    /// Updates each notification one state at a time, so that none is submitted twice while macOS answers.
+    private let lowCreditUpdate = SerialUpdate()
+
+    /// Does the same for the notification about problems.
+    private let problemUpdate = SerialUpdate()
+
+    /// When each account's key was last replaced or proved, in seconds since 1970. A refusal before that is settled,
+    /// also after the app restarts, because the bridge reports it until the next answered turn.
+    private var keyDates: [String: Double] {
+        didSet { defaults.set(keyDates, forKey: Self.keyDatesKey) }
+    }
 
     /// Reads balances again while the app runs.
     private var timer: Timer?
@@ -62,6 +74,9 @@ final class ProviderAlerts: ObservableObject {
     /// account is neither kept nor announced, even from a read that started earlier.
     private var listedAccounts: Set<String>?
 
+    /// Stores when the keys were replaced or proved.
+    private static let keyDatesKey = "apiKeyDates"
+
     /// Stores the threshold.
     private static let thresholdKey = "lowCreditThreshold"
 
@@ -76,6 +91,7 @@ final class ProviderAlerts: ObservableObject {
         self.notifier = notifier
         self.defaults = defaults
         self.accountName = accountName
+        keyDates = defaults.object(forKey: Self.keyDatesKey) as? [String: Double] ?? [:]
         lowCreditThreshold = (defaults.object(forKey: Self.thresholdKey) as? NSNumber)?.doubleValue ?? Self.defaultThreshold
     }
 
@@ -102,21 +118,31 @@ final class ProviderAlerts: ObservableObject {
     /// Any change in the affected accounts or their problems replaces the notification, so it never names an account
     /// that recovered.
     func observe(_ reported: [ProviderProblem]) async {
-        let previous = problems
         problems = Dictionary(reported.filter { !isSettled($0) }.map { ($0.connection, $0.kind) }) { first, _ in first }
-        if problems == previous { return }
+        await problemUpdate.run { await updateProblemNotice() }
+    }
+
+    /// Replaces the notification about problems when it no longer describes them, or withdraws it when none is left.
+    private func updateProblemNotice() async {
+        if problems == describedProblems { return }
         if problems.isEmpty {
+            describedProblems = [:]
             notifier.withdraw(.providerProblem)
             return
         }
         // Described when macOS is ready, so the notification names the accounts affected by then.
-        _ = await notifier.notify(.providerProblem) { problemNotice() }
+        var submitted: [String: ProviderProblem.Kind] = [:]
+        let accepted = await notifier.notify(.providerProblem) {
+            submitted = problems
+            return problemNotice()
+        }
+        if accepted { describedProblems = submitted }
     }
 
     /// Whether a refusal concerns a key the account no longer uses, or one a later check proved.
     private func isSettled(_ problem: ProviderProblem) -> Bool {
         guard problem.kind == .auth, let lastAt = problem.lastAt, let date = keyDates[problem.connection] else { return false }
-        return lastAt <= date.timeIntervalSince1970 * 1000
+        return lastAt <= date * 1000
     }
 
     /// Ends the refusal of an account whose key was proved. Its other problems need an answered turn.
@@ -135,7 +161,7 @@ final class ProviderAlerts: ObservableObject {
         of account: String,
         at date: Date
     ) -> Bool {
-        keyDates[account] = date
+        keyDates[account] = date.timeIntervalSince1970
         guard problems[account] == .auth else { return false }
         problems[account] = nil
         return true
@@ -186,7 +212,7 @@ final class ProviderAlerts: ObservableObject {
             }
         }
         lowAccounts.formIntersection(credits.keys)
-        await updateLowCreditNotice()
+        await lowCreditUpdate.run { await updateLowCreditNotice() }
     }
 
     /// Forgets the balance and the alert of an account whose key was replaced, then reads the balances again.
@@ -240,6 +266,7 @@ final class ProviderAlerts: ObservableObject {
             creditGenerations[account, default: 0] += 1
             credits[account] = nil
             if lowAccounts.remove(account) != nil { changed.low = true }
+            if withProblems { keyDates[account] = nil }
             if withProblems, problems.removeValue(forKey: account) != nil { changed.problems = true }
         }
         return changed
@@ -247,14 +274,8 @@ final class ProviderAlerts: ObservableObject {
 
     /// Updates or withdraws the notifications a change affected. Each one describes the state when macOS shows it.
     private func announce(_ changed: (low: Bool, problems: Bool)) async {
-        if changed.low { await updateLowCreditNotice() }
-        if changed.problems {
-            if problems.isEmpty {
-                notifier.withdraw(.providerProblem)
-            } else {
-                _ = await notifier.notify(.providerProblem) { problemNotice() }
-            }
-        }
+        if changed.low { await lowCreditUpdate.run { await updateLowCreditNotice() } }
+        if changed.problems { await problemUpdate.run { await updateProblemNotice() } }
     }
 
     /// Announces the accounts known to be low that no notification named yet, and stops naming the recovered ones.
@@ -269,24 +290,22 @@ final class ProviderAlerts: ObservableObject {
             notifier.withdraw(.lowCredit)
             return
         }
-        let isAnyRecovered = !namedAccounts.low.union(namedAccounts.unverified).isSubset(of: lowAccounts)
-        if knownLowAccounts.isSubset(of: namedAccounts.low) && !isAnyRecovered { return }
-        let previous = namedAccounts
-        var submitted = previous
-        // Described when macOS is ready, so the notification names the accounts that are low by then.
+        if !isLowCreditNoticeDue { return }
+        var submitted = namedAccounts
+        // Decided and described when macOS is ready, so the notification names the accounts that are low by then.
         let accepted = await notifier.notify(.lowCredit) {
+            if !isLowCreditNoticeDue { return nil }
             let low = knownLowAccounts
             submitted = (low, low.isEmpty ? unverifiedAccounts : [])
-            namedAccounts = submitted
             return lowCreditNotice()
         }
-        if !accepted {
-            // The notification before this one is still on screen, unless a newer one took its place meanwhile.
-            if namedAccounts == submitted { namedAccounts = previous }
-        } else if lowAccounts.isEmpty {
-            // Every account recovered before macOS showed the notification, which the withdrawal then missed.
-            notifier.withdraw(.lowCredit)
-        }
+        if accepted { namedAccounts = submitted }
+    }
+
+    /// Whether a low account was never named as low, or the notification on screen names one that recovered.
+    private var isLowCreditNoticeDue: Bool {
+        let named = namedAccounts.low.union(namedAccounts.unverified)
+        return !knownLowAccounts.isSubset(of: namedAccounts.low) || !named.isSubset(of: lowAccounts)
     }
 
     /// Accounts whose last read shows less than the threshold. An amount kept from an earlier read proves nothing.

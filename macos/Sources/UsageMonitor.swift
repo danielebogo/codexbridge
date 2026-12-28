@@ -52,11 +52,9 @@ final class UsageMonitor: ObservableObject {
     /// Reads again while the app runs.
     private var timer: Timer?
 
-    /// Whether the budget is being checked, so that a read meanwhile neither pauses nor announces anything twice.
-    private var isCheckingBudget = false
-
-    /// Whether a record was read since the last check of the budget started.
-    private var needsBudgetCheck = false
+    /// Checks the budget one record at a time, so that a read during a slow pause or notification neither pauses nor
+    /// announces anything twice.
+    private let budgetCheck = SerialUpdate()
 
     /// Counts the changes of the limit, so that a pause that outlived its limit is not recorded for the new one.
     private var budgetRevision = 0
@@ -168,26 +166,11 @@ final class UsageMonitor: ObservableObject {
             appliedRead = number
             self.record = record
             if number > failedRead { issue = nil }
-            await Task { await checkBudget() }.value
+            await Task { await budgetCheck.run { await enforceBudget() } }.value
         case .failure(let error):
             guard !Task.isCancelled, number > failedRead else { return }
             failedRead = number
             issue = error.message
-        }
-    }
-
-    /// Checks the budget, one check at a time.
-    ///
-    /// A read that ends during a check makes it run once more, so that a slow pause or notification is neither
-    /// repeated nor left with older spending.
-    private func checkBudget() async {
-        needsBudgetCheck = true
-        if isCheckingBudget { return }
-        isCheckingBudget = true
-        defer { isCheckingBudget = false }
-        while needsBudgetCheck {
-            needsBudgetCheck = false
-            await enforceBudget()
         }
     }
 

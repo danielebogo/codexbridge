@@ -77,3 +77,5 @@
 - A check that is skipped because another one runs must be queued when its answer matters, and the running one must not answer for it. Test a key replaced during a discovery.
 - A value kept from an earlier read is for display only. Never announce it as current, and announce the current one once a later read confirms it.
 - Follow a replaced key through every place that remembers the old one: the check, the credit, the last refusal and the offered models. Register the change before anything waits.
+- Bind the outcome of a turn to the key it started with. The time it ends says nothing about which key failed.
+- Serialize an update that waits for macOS and decide again when it can act, instead of saving a state to roll back. Reservations and rollbacks for each case leave a gap at the next one.

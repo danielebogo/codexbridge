@@ -13,6 +13,7 @@ import Testing
 // - A balance read that ends after its account was removed, in Terminal or by a cancelled Add Provider
 // - A removal that closes another account the user opened meanwhile
 // - A removed account left selected in the Models filter
+// - A dismissed API model that leaves the list because its catalog was read before the app restarted
 @MainActor
 struct AccountTests {
     /// Isolates the controller from the real home and service.
@@ -433,5 +434,27 @@ struct AccountTests {
         for _ in 0..<20 { await Task.yield() }
 
         #expect(services.alerts.problems == ["openrouter-work": .auth])
+    }
+
+    @Test func test_dismissNewModels_withoutACatalog_staysOffered() {
+        let defaults = MockUserDefaults()
+        let vision = ModelCatalog.Entry(model: "vision", name: "Vision", images: true)
+        var history = ModelHistory()
+        _ = history.record([ModelCatalog(provider: "claude", models: [.init(model: "opus", name: "Opus")])], added: [])
+        _ = history.record([ModelCatalog(provider: "claude", models: [.init(model: "opus", name: "Opus"), vision])], added: [])
+        defaults.set(try? JSONEncoder().encode(history), forKey: "modelHistory")
+        let monitor = BridgeMonitor(
+            bridge: MockBridgeMonitoring(),
+            notifier: MockBridgeNotifying(),
+            defaults: defaults
+        )
+        #expect(monitor.newModels.map(\.offer) == [vision])
+
+        monitor.dismissNewModels()
+
+        #expect(monitor.newModels.isEmpty)
+        #expect(monitor.offeredModels.map(\.offer) == [vision])
+        monitor.forget("claude")
+        #expect(monitor.offeredModels.isEmpty)
     }
 }

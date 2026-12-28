@@ -236,7 +236,10 @@ final class BridgeMonitor: ObservableObject {
                 keyUnproved: catalog.keyUnproved
             )
         }
-        history.removeUnseen(Set(history.unseen.map(\.id).filter { $0.account == account && !names.contains($0.model) }))
+        history.keepOffers(
+            of: account,
+            named: names
+        )
     }
 
     /// Checks the changed accounts one at a time, unless a discovery runs: they are checked when it ends.
@@ -295,12 +298,16 @@ final class BridgeMonitor: ObservableObject {
     @discardableResult
     func forgetAccounts(notIn accounts: Set<String>) -> Set<String> {
         let remembered = Set(history.known.keys)
-            .union(history.unseen.map(\.id.account))
+            .union((history.unseen + (history.dismissed ?? [])).map(\.id.account))
             .union(catalogs.map(\.account))
         let forgotten = remembered.subtracting(accounts).filter { BridgeProvider.names[$0] == nil }
         for account in forgotten { forget(account) }
         return forgotten
     }
+
+    /// Everything the accounts offer: their latest catalogs, and the dismissed models of the ones not read since the
+    /// app opened.
+    var offeredModels: [DiscoveredModel] { catalogs.flatMap(\.discoveredModels) + (history.dismissed ?? []) }
 
     /// Hides models the user does not want to add.
     func dismissNewModels() {

@@ -10,6 +10,10 @@ struct ModelHistory: Codable, Equatable {
     /// New models the user has neither added nor dismissed.
     private(set) var unseen: [DiscoveredModel] = []
 
+    /// Models the user dismissed, which stay offered even before their catalog is read again. Nil in a record saved
+    /// by an earlier version of the app.
+    private(set) var dismissed: [DiscoveredModel]?
+
     /// Adds the latest catalogs and returns the models that appeared since the previous ones.
     ///
     /// Known models are never forgotten, so a provider outage or a model that comes back is not news.
@@ -30,10 +34,14 @@ struct ModelHistory: Codable, Equatable {
                 }
             }
             known[account, default: []].formUnion(current)
-            unseen.removeAll { $0.id.account == account && !current.contains($0.id.model) }
+            keepOffers(
+                of: account,
+                named: current
+            )
             // A model that still waits takes the price and the limits of the latest catalog.
             let latest = Dictionary(catalog.discoveredModels.map { ($0.id, $0) }) { first, _ in first }
             unseen = unseen.map { latest[$0.id] ?? $0 }
+            dismissed = dismissed?.map { latest[$0.id] ?? $0 }
         }
         fresh.removeAll { added.contains($0.id) }
         unseen += fresh
@@ -49,11 +57,25 @@ struct ModelHistory: Codable, Equatable {
     /// Drops everything about an account, so its next catalog is a new baseline.
     mutating func forget(_ account: String) {
         known[account] = nil
-        unseen.removeAll { $0.id.account == account }
+        keepOffers(
+            of: account,
+            named: []
+        )
+    }
+
+    /// Drops the new and the dismissed models of an account that it no longer offers. They stay known.
+    mutating func keepOffers(
+        of account: String,
+        named names: Set<String>
+    ) {
+        let isWithdrawn = { (model: DiscoveredModel) in model.id.account == account && !names.contains(model.id.model) }
+        unseen.removeAll(where: isWithdrawn)
+        dismissed?.removeAll(where: isWithdrawn)
     }
 
     /// Drops every announced model without adding it.
     mutating func dismissUnseen() {
+        dismissed = (dismissed ?? []) + unseen
         unseen = []
     }
 }
