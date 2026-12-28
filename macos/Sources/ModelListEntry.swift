@@ -27,10 +27,10 @@ struct ModelListEntry: Identifiable {
     }
 
     /// The context window, or nil when neither the route nor the catalog reports it.
-    var contextSummary: String? { route.map(\.contextSummary) ?? offer?.contextSummary }
+    var contextSummary: String? { route?.contextSummary ?? offer?.contextSummary }
 
-    /// The price of the route, or the one the catalog lists before the model is added.
-    var pricing: ModelPricing? { route.map(\.pricing) ?? offer?.pricing }
+    /// The price of the route, or the one the catalog lists when the route has none.
+    var pricing: ModelPricing? { route?.pricing ?? offer?.pricing }
 
     /// Lists configured routes first, then the models that could be added.
     ///

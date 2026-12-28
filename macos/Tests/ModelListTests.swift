@@ -149,4 +149,19 @@ struct ModelListTests {
         #expect(vision.pricing == pricing)
         #expect(entries.last?.capabilities.isEmpty == true)
     }
+
+    @Test func test_entries_routeWithoutContext_usesTheOneInItsCatalog() {
+        let offer = ModelCatalog(
+            provider: "claude",
+            models: [.init(model: "opus", name: "Opus", contextWindow: 256_000)]
+        ).discoveredModels
+
+        let entries = ModelListEntry.entries(
+            routes: [route("opus", model: "opus")],
+            offered: offer,
+            new: []
+        )
+
+        #expect(entries.map(\.contextSummary) == ["256K"])
+    }
 }

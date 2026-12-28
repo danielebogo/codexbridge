@@ -23,6 +23,9 @@ final class DiagnosticsMonitor: ObservableObject {
     /// Why the last export failed. The reads that follow keep it; the next export or closing the page clears it.
     @Published private(set) var exportIssue: String?
 
+    /// Whether a report is being exported, also after the page closed, so that a second export never overlaps it.
+    @Published private(set) var isExporting = false
+
     /// Reads the report, or nil when it could not be read.
     private let read: () async -> BridgeDiagnostics?
 
@@ -116,8 +119,12 @@ final class DiagnosticsMonitor: ObservableObject {
 
     /// Writes a redacted diagnostics report to the file the user chose.
     ///
+    /// Does nothing while another export runs.
     /// - Returns: Whether the file was written. `exportIssue` explains a failure.
     func export(to file: URL) async -> Bool {
+        if isExporting { return false }
+        isExporting = true
+        defer { isExporting = false }
         exportIssue = nil
         guard let data = await exportReport() else {
             exportIssue = "Could not create the diagnostics report. See Log."

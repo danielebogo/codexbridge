@@ -12,9 +12,6 @@ struct AdvancedSettings: View {
     /// Reads the resources and saves reports.
     @ObservedObject var diagnostics: DiagnosticsMonitor
 
-    /// Whether a report is being created.
-    @State private var isExporting = false
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -155,8 +152,8 @@ struct AdvancedSettings: View {
                     detail: "Resources, settings and the last 500 log lines. Keys, addresses and your name are removed."
                 )
                 Spacer()
-                if isExporting { ProgressView().controlSize(.small) }
-                Button("Export…", action: export).disabled(isExporting)
+                if diagnostics.isExporting { ProgressView().controlSize(.small) }
+                Button("Export…", action: export).disabled(diagnostics.isExporting)
             }
             Divider()
             HStack {
@@ -221,10 +218,8 @@ struct AdvancedSettings: View {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "Codex Bridge diagnostics \(Date().formatted(.iso8601.year().month().day())).json"
         guard panel.runModal() == .OK, let file = panel.url else { return }
-        isExporting = true
         Task {
             if await diagnostics.export(to: file) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-            isExporting = false
         }
     }
 

@@ -10,6 +10,7 @@ import Testing
 // - Reads that overlap, or one that finishes after the page closed
 // - A page opened and closed at once that still reads
 // - An export that failed, whose explanation the next read of the page clears
+// - An export that outlives the page and fails over the next one
 @MainActor
 struct DiagnosticsMonitorTests {
     /// What the next read returns.
@@ -19,6 +20,8 @@ struct DiagnosticsMonitorTests {
         var now = Date(timeIntervalSince1970: 1_000_000)
         var reads = 0
         var duringRead: () async -> Void = {}
+        var exports = 0
+        var duringExport: () async -> Void = {}
     }
 
     private let source = Source()
@@ -30,7 +33,11 @@ struct DiagnosticsMonitorTests {
                 await source.duringRead()
                 return source.report
             },
-            export: { [source] in source.export },
+            export: { [source] in
+                source.exports += 1
+                await source.duringExport()
+                return source.export
+            },
             now: { [source] in source.now }
         )
     }
@@ -199,6 +206,26 @@ struct DiagnosticsMonitorTests {
         #expect(monitor.issue == nil)
         source.export = Data("{}".utf8)
         #expect(await monitor.export(to: file))
+        #expect(monitor.exportIssue == nil)
+    }
+
+    @Test func test_export_whileAnotherRuns_doesNothingEvenAfterThePageReopens() async {
+        let monitor = makeMonitor()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let suspension = MockSuspension()
+        source.duringExport = { await suspension.hold() }
+        let first = Task { await monitor.export(to: file) }
+        await suspension.reached()
+        monitor.stop()
+        #expect(monitor.isExporting)
+
+        #expect(await !monitor.export(to: file))
+        suspension.release()
+
+        #expect(await first.value)
+        #expect(source.exports == 1)
+        #expect(!monitor.isExporting)
         #expect(monitor.exportIssue == nil)
     }
 }
